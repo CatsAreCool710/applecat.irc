@@ -2,7 +2,7 @@
 
 An IRC client library for .NET 11. It has no interface code, no Windows code and no packages it depends on. AppleCat is built on it, but it knows nothing about AppleCat.
 
-Status: written, with automatic tests passing on Windows. Not yet tried against a real server, or on Mac or Linux.
+Status: written, with automatic tests passing on Windows, some of them against a real Ergo server. Not yet tried with ZNC or soju, or on Mac or Linux.
 
 ## Using it
 
@@ -64,6 +64,8 @@ scripts/check.sh
 ```
 
 This runs every check and test. The tests use the [public IRC parser tests](https://github.com/ircdocs/parser-tests), which keep their own license notes, a pretend server with a pretend clock, local sockets with real encryption and proxies, and random lines. Nothing leaves the computer.
+
+Tests against a real [Ergo](https://github.com/ergochat/ergo) server run when `APPLECAT_ERGO` holds the path of its program. They start it for themselves, where only this computer can reach it, and are skipped otherwise.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for branches, commits and hooks, and [CHANGELOG.md](CHANGELOG.md) for what changed.
 

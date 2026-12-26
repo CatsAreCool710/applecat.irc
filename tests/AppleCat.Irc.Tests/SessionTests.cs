@@ -479,4 +479,12 @@ public sealed class SessionTests
             t.Clear();
         }
     }
+
+    [Fact]
+    public void Actions_go_out_as_actions()
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.Say("#a", "waves", MessageKind.Action, null).Effects);
+        Assert.Equal("PRIVMSG #a :\u0001ACTION waves\u0001", Assert.Single(t.Sent, l => l.StartsWith("PRIVMSG", StringComparison.Ordinal)));
+    }
 }

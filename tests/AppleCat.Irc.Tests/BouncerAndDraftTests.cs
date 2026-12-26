@@ -725,7 +725,7 @@ public sealed class BouncerAndDraftTests
         [
             "#a", "#b", "me", "ann", "*", "", "+1", "-1", "+2", "-2", "chathistory", "draft/multiline", "draft/chathistory-targets",
             "soju.im/search", "netsplit", "TARGETS", "NETWORK", "42", "a=b;c;=;state=x", "timestamp=2026-12-25T10:00:00.000Z", "timestamp=",
-            "+o-v", "717", "BATCH", "CHATHISTORY", "SUCCESS", "\x01ACTION x\x01", "@#a", "MONITOR=0", "WATCH", "CASEMAPPING=ascii", "PREFIX=",
+            "+o-v", "717", "BATCH", "CHATHISTORY", "SUCCESS", "\u0001ACTION x\x01", "@#a", "MONITOR=0", "WATCH", "CASEMAPPING=ascii", "PREFIX=",
             "NICKLEN=0", "CHATHISTORY=-5", "MSGREFTYPES=", "CLIENTTAGDENY=*",
         ];
         string[] tags =

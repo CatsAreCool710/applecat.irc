@@ -55,12 +55,12 @@ internal sealed partial class IrcSession
         // This character marks requests to people's programs. Pasted text mustn't make one.
         text = text.Replace(Ctcp.ToString(), "", StringComparison.Ordinal).Replace("\0", "", StringComparison.Ordinal);
         var command = kind == MessageKind.Notice ? "NOTICE" : "PRIVMSG";
-        var wrapping = kind == MessageKind.Action ? "\x01ACTION \x01".Length : 0;
+        var wrapping = kind == MessageKind.Action ? "\u0001ACTION \x01".Length : 0;
         var room = Rules.LineLength - 2 - OwnPrefixLength() - command.Length - 3
             - _options.Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
         room = Math.Max(room, 64);
-        IrcMessage One(string piece) => new(command, target, kind == MessageKind.Action ? $"\x01ACTION {piece}\x01" : piece);
+        IrcMessage One(string piece) => new(command, target, kind == MessageKind.Action ? $"\u0001ACTION {piece}\x01" : piece);
         var messages = (kind == MessageKind.Action ? null : Together(command, target, text, room))
             ?? [.. MessageSplitter.Split(text, room, _options.Encoding).Select(p => (p, ImmutableArray.Create(One(p))))];
         _typingTo = null;
