@@ -1,0 +1,243 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Text;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>What goes with messages: typing, reactions, deleting, read markers and long messages.</summary>
+internal sealed partial class IrcSession
+{
+    private const string Multiline = "draft/multiline";
+    private const string Concatenated = "draft/multiline-concat";
+    private static readonly TimeSpan TypingEvery = TimeSpan.FromSeconds(3);
+
+    private string? _typingTo;
+    private TypingState _typingState;
+    private long _typingSaidAt;
+
+    // ---- Doing it.
+
+    /// <summary>Says that the user is typing, as often as is polite. Call it on every change to the text.</summary>
+    public ImmutableArray<SessionEffect> Type(string target, TypingState state)
+    {
+        CheckTarget(target);
+        var isSame = _typingTo is not null && Same(_typingTo, target);
+        var isNews = !isSame || state != _typingState;
+        var isTooSoon = isSame && _options.Clock.GetElapsedTime(_typingSaidAt) < TypingEvery;
+        if (!CanTag("typing") || (!isSame && state != TypingState.Active)
+            || (state == TypingState.Active ? isTooSoon : !isNews || _typingState == TypingState.Done))
+        {
+            return Take();
+        }
+
+        (_typingTo, _typingState, _typingSaidAt) = (target, state, _options.Clock.GetTimestamp());
+        _effects.Add(new SendEffect(
+            new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
+        return Take();
+    }
+
+    public ImmutableArray<SessionEffect> React(string target, string messageId, string reaction, bool isAdded)
+    {
+        CheckTarget(target);
+        if (!CanTag("draft/react"))
+        {
+            throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass on reactions.");
+        }
+
+        var message = Replying(new IrcMessage("TAGMSG", target), messageId)
+            .WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
+        _effects.Add(new SendEffect(message, SendPriority.User));
+        return Take();
+    }
+
+    /// <summary>True when the server passes on this tag between programs. Its name goes without the +.</summary>
+    public bool CanTag(string name) => Has("message-tags") && Rules.AllowsTag(name);
+
+    // The newer name is the standard's; many programs still know only the older one.
+    private IrcMessage Replying(IrcMessage message, string messageId)
+    {
+        message = Rules.AllowsTag("reply") ? message.WithTag("+reply", messageId) : message;
+        return Rules.AllowsTag("draft/reply") ? message.WithTag("+draft/reply", messageId) : message;
+    }
+
+    /// <summary>
+    /// Puts a long text, or one of several lines, together as messages that arrive as one.
+    /// Returns one list of lines for each, or null when the server can't or it isn't needed.
+    /// </summary>
+    private List<(string Text, ImmutableArray<IrcMessage> Lines)>? Together(string command, string target, string text, int room)
+    {
+        if (!Has(Multiline) || !Has("batch") || !Has("message-tags"))
+        {
+            return null;
+        }
+
+        var limits = Limits(_offered.GetValueOrDefault(Multiline, ""));
+        var mostBytes = limits.GetValueOrDefault("max-bytes", 0);
+        var mostLines = limits.GetValueOrDefault("max-lines", 100);
+        room = Math.Min(room, mostBytes);
+        if (mostBytes < 64 || mostLines < 2)
+        {
+            return null;
+        }
+
+        // A blank line keeps its place in the middle, and is nothing at either end.
+        var pieces = new List<(string Text, bool Continues)>();
+        foreach (var line in text.ReplaceLineEndings("\n").Trim('\n').Split('\n'))
+        {
+            var parts = MessageSplitter.Split(line, room, _options.Encoding);
+            pieces.AddRange(parts.IsEmpty ? [("", false)] : parts.Select((p, i) => (p, i > 0)));
+        }
+
+        if (pieces.Count < 2 || pieces.TrueForAll(p => p.Text.Length == 0))
+        {
+            return null;
+        }
+
+        var messages = new List<(string, ImmutableArray<IrcMessage>)>();
+        for (var start = 0; start < pieces.Count;)
+        {
+            var bytes = 0;
+            var count = 0;
+            while (start + count < pieces.Count && count < mostLines
+                && (bytes += _options.Encoding.GetByteCount(pieces[start + count].Text) + 1) <= mostBytes + 1)
+            {
+                count++;
+            }
+
+            var part = pieces.GetRange(start, count);
+            start += count;
+            if (part.TrueForAll(p => p.Text.Length == 0))
+            {
+                continue;
+            }
+
+            var reference = "m" + (++_lastBatchId).ToString(CultureInfo.InvariantCulture);
+            messages.Add((
+                string.Concat(part.Select((p, i) => (i > 0 && !p.Continues ? "\n" : "") + p.Text)),
+                [
+                    new IrcMessage("BATCH", "+" + reference, Multiline, target),
+                    .. part.Select((p, i) =>
+                    {
+                        var line = new IrcMessage(command, target, p.Text).WithTag("batch", reference);
+                        return p.Continues && i > 0 ? line.WithTag(Concatenated, "") : line;
+                    }),
+                    new IrcMessage("BATCH", "-" + reference),
+                ]));
+        }
+
+        return messages;
+    }
+
+    private long _lastBatchId;
+
+    private static Dictionary<string, int> Limits(string value) => value.Split(',').Select(p => p.Split('=', 2))
+        .Where(p => p.Length == 2 && int.TryParse(p[1], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+        .GroupBy(p => p[0], StringComparer.Ordinal)
+        .ToDictionary(g => g.Key, g => int.Parse(g.First()[1], CultureInfo.InvariantCulture), StringComparer.Ordinal);
+
+    /// <summary>
+    /// The server refused something to this target, and it was only word that we are typing. The
+    /// user never sent that, so shouldn't hear of it.
+    /// </summary>
+    private bool WasOnlyTyping(string target) => _typingTo is not null && Same(_typingTo, target)
+        && _options.Clock.GetElapsedTime(_typingSaidAt) < TimeSpan.FromSeconds(30);
+
+    // ---- Hearing of it.
+
+    /// <summary>One message out of a batch of lines, with the batch's own tags and sender.</summary>
+    private static IrcMessage? Whole(OpenBatch batch)
+    {
+        var lines = batch.Items.OfType<IrcMessage>().Where(m => m.Command.ToUpperInvariant() is "PRIVMSG" or "NOTICE").ToList();
+        if (lines.Count == 0)
+        {
+            return null;
+        }
+
+        var text = string.Concat(lines.Select((m, i) => (i > 0 && !m.Tags.ContainsKey(Concatenated) ? "\n" : "") + m.Last));
+        return IrcMessage.Make(batch.Opening.Tags, batch.Opening.Source ?? lines[0].Source, lines[0].Command, [batch.Place, text]);
+    }
+
+    private void Tagged(IrcMessage message, IrcSource source, Context context, DateTimeOffset time)
+    {
+        if (source.Name.Length == 0)
+        {
+            return;
+        }
+
+        var isOwn = IsMe(source.Name);
+        var conversation = ConversationOf(message[0], source, isOwn, context, out _);
+        if (conversation is null)
+        {
+            return;
+        }
+
+        var tags = message.Tags;
+        if ((tags.GetValueOrDefault("+typing") ?? tags.GetValueOrDefault("+draft/typing")) is { } typing && !isOwn && !_inHistory)
+        {
+            TypingState? state = typing switch
+            {
+                "active" => TypingState.Active,
+                "paused" => TypingState.Paused,
+                "done" => TypingState.Done,
+                _ => null,
+            };
+            if (state is { } known)
+            {
+                Raise(new TypingEvent(source, conversation, known), time);
+            }
+        }
+
+        if (RepliesTo(message) is { } parent)
+        {
+            foreach (var (name, isAdded) in (ReadOnlySpan<(string, bool)>)[("react", true), ("unreact", false)])
+            {
+                if (NullIfEmpty(tags.GetValueOrDefault("+draft/" + name) ?? tags.GetValueOrDefault("+" + name)) is { } reaction)
+                {
+                    Raise(new ReactionEvent(source, conversation, parent, reaction, isAdded, isOwn), time);
+                }
+            }
+        }
+    }
+
+    private static string? RepliesTo(IrcMessage message) =>
+        NullIfEmpty(message.Tags.GetValueOrDefault("+reply") ?? message.Tags.GetValueOrDefault("+draft/reply"));
+
+    private void Redacted(IrcMessage message, DateTimeOffset time)
+    {
+        var by = message.Source ?? new IrcSource("");
+        var target = message[0];
+        var conversation = Rules.IsChannel(target) ? ChannelName(target) : IsMe(target) ? by.Name : target;
+        Raise(new RedactedEvent(conversation, message[1], message.Source, message[2]), time);
+    }
+
+    private void ReadUpTo(IrcMessage message, DateTimeOffset time)
+    {
+        var value = message[1];
+        var isTime = DateTimeOffset.TryParse(
+            value.StartsWith("timestamp=", StringComparison.Ordinal) ? value["timestamp=".Length..] : "",
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var readUpTo);
+        if (isTime || value == "*")
+        {
+            Raise(new ReadMarkerEvent(ChannelName(message[0]), isTime ? readUpTo : null), time);
+        }
+    }
+
+    private void Renamed(IrcMessage message, DateTimeOffset time)
+    {
+        var (oldName, newName) = (message[0], message[1]);
+        if (newName.Length == 0 || !_channels.Remove(oldName, out var channel))
+        {
+            return;
+        }
+
+        var renamed = new Channel(newName, Rules.CaseMapping) { Topic = channel.Topic };
+        foreach (var (nick, status) in channel.Members)
+        {
+            renamed.Members[nick] = status;
+        }
+
+        _channels[newName] = renamed;
+        Raise(new ChannelRenamedEvent(channel.Name, newName, message.Source, message[2]), time);
+    }
+}

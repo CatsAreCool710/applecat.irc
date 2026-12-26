@@ -1,0 +1,1049 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Threading.Channels;
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+using AppleCat.Irc.Text;
+
+namespace AppleCat.Irc;
+
+/// <summary>
+/// A network we want to be on. Connects, logs in, joins channels, and does it again whenever the
+/// connection is lost, until told to stop.
+/// </summary>
+/// <remarks>
+/// Every method can be called from any thread. Everything runs one thing at a time on the
+/// network's own loop, and what happened comes out of <see cref="Events"/> in order.
+/// </remarks>
+public sealed class IrcNetwork : IAsyncDisposable
+{
+    private static readonly TimeSpan OpenWithin = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RegisterWithin = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan GreetWithin = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan QuitWithin = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
+
+    private readonly ISecurePromiseStore _promises;
+    private readonly ITransportFactory _transports;
+    private readonly TimeProvider _clock;
+    private readonly Random _random;
+    private readonly ReconnectDelay _delay;
+    private readonly Channel<Action> _inbox = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<IrcEvent> _events = Channel.CreateUnbounded<IrcEvent>();
+    private readonly ITimer _timer;
+    private readonly Task _loop;
+    private readonly List<ChannelToJoin> _wanted = [];
+    private readonly Dictionary<string, string> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<TaskCompletionSource> _awaitingDisconnect = [];
+    private NetworkSettings _settings;
+    private Connection? _connection;
+    private bool _isWanted;
+    private int? _upgradePort;
+    private long _retrySetAt;
+    private TimeSpan? _retryIn;
+    private DateTimeOffset? _seenUpTo;
+    private ImmutableArray<string> _watchedFor = [];
+    private int _disposed;
+
+    /// <summary>Makes a network. Nothing happens until <see cref="Connect"/>.</summary>
+    public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null)
+        : this(settings, promises, new TcpTransportFactory(), TimeProvider.System, Random.Shared)
+    {
+    }
+
+    internal IrcNetwork(
+        NetworkSettings settings, ISecurePromiseStore? promises, ITransportFactory transports, TimeProvider clock, Random random)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+        _promises = promises ?? new MemorySecurePromiseStore();
+        _transports = transports;
+        _clock = clock;
+        _random = random;
+        _delay = new ReconnectDelay(random);
+        Nick = settings.Nick;
+        _seenUpTo = settings.SeenUpTo;
+        _timer = clock.CreateTimer(_ => Post(static () => { }), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _loop = Task.Run(RunAsync);
+    }
+
+    /// <summary>What happened, in order. Has one reader, and ends when the network is disposed.</summary>
+    public ChannelReader<IrcEvent> Events => _events.Reader;
+
+    /// <summary>Where the connection stands. Events may still be on their way that explain it.</summary>
+    public ConnectionState State { get; private set; }
+
+    /// <summary>Our nick, as the server last had it.</summary>
+    public string Nick { get; private set; }
+
+    /// <summary>What the server says about itself.</summary>
+    public ServerRules Rules { get; private set; } = ServerRules.Default;
+
+    /// <summary>Report every line as a <see cref="RawLineEvent"/>, without passwords.</summary>
+    public bool ReportsRawLines { get; set; }
+
+    /// <summary>Connects, and stays connected until <see cref="DisconnectAsync"/>.</summary>
+    public void Connect() => Post(() =>
+    {
+        if (_connection is { QuitAt: null })
+        {
+            return;
+        }
+
+        if (!_isWanted)
+        {
+            // A fresh start. After a lost connection, where we were matters more than the settings.
+            _wanted.Clear();
+            _wanted.AddRange(_settings.Channels);
+        }
+
+        _isWanted = true;
+        _upgradePort = null;
+        _delay.Reset();
+        if (_connection is { } leaving)
+        {
+            Close(leaving, DisconnectReason.Requested, "", willReopen: true);
+        }
+
+        Open();
+    });
+
+    /// <summary>
+    /// Leaves the network and stops trying to connect. Finishes when the connection is closed,
+    /// which takes a few seconds at most.
+    /// </summary>
+    public Task DisconnectAsync(string message = "")
+    {
+        CheckLine(message);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Post(() =>
+        {
+            _isWanted = false;
+            _retryIn = null;
+            if (_connection is null)
+            {
+                SetState(ConnectionState.Disconnected);
+                done.TrySetResult();
+                return;
+            }
+
+            _awaitingDisconnect.Add(done);
+            if (!_connection.Session.IsRegistered)
+            {
+                Close(_connection, DisconnectReason.Requested, "");
+            }
+            else if (_connection.QuitAt is null)
+            {
+                _connection.QuitAt = _clock.GetTimestamp();
+                Enqueue(_connection, new IrcMessage("QUIT", message), SendPriority.Immediate, null);
+                SetState(ConnectionState.Disconnecting);
+            }
+        }))
+        {
+            done.TrySetResult();
+        }
+
+        return done.Task;
+    }
+
+    /// <summary>
+    /// Something changed, such as the computer waking up or finding another network: connects at
+    /// once instead of waiting, or checks that the connection still works.
+    /// </summary>
+    public void CheckNow() => Post(() =>
+    {
+        if (_retryIn is not null)
+        {
+            _delay.Reset();
+            Open();
+        }
+        else if (_connection is { RegisteredAt: not null, PingToken: null } connection)
+        {
+            Ping(connection);
+        }
+    });
+
+    /// <summary>
+    /// Uses other settings from the next connection on. Turning off reconnecting works at once,
+    /// and so does a channel added to the list.
+    /// </summary>
+    public void UpdateSettings(NetworkSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        Post(() =>
+        {
+            if (!settings.Host.Equals(_settings.Host, StringComparison.OrdinalIgnoreCase))
+            {
+                _upgradePort = null;
+            }
+
+            foreach (var channel in settings.Channels.Where(c => !_settings.Channels.Any(o => SameName(o.Name, c.Name))))
+            {
+                Want(channel);
+            }
+
+            _settings = settings;
+            if (_retryIn is not null && !settings.ReconnectsAutomatically)
+            {
+                _isWanted = false;
+                _retryIn = null;
+                SetState(ConnectionState.Disconnected);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Sends text, in as many messages as it takes, and returns their numbers. Each is reported by
+    /// a <see cref="MessageQueuedEvent"/>, and then by a <see cref="MessageEvent"/> or a
+    /// <see cref="SendFailedEvent"/> with the same number.
+    /// </summary>
+    public Task<ImmutableArray<long>> SayAsync(
+        string target, string text, MessageKind kind = MessageKind.Message, string? replyTo = null) =>
+        WithConnection(connection =>
+        {
+            var (ids, effects) = connection.Session.Say(target, text, kind, replyTo);
+            Apply(connection, effects);
+            return ids;
+        });
+
+    /// <summary>Joins a channel, now and after every reconnect.</summary>
+    public Task JoinAsync(string channel, string? key = null)
+    {
+        var message = key is null ? new IrcMessage("JOIN", channel) : new IrcMessage("JOIN", channel, key);
+        CheckLine(message.ToLine());
+        return WithConnection(connection =>
+        {
+            if (key is not null)
+            {
+                _keys[channel] = key;
+            }
+
+            Enqueue(connection, message, SendPriority.User, null);
+            return true;
+        });
+    }
+
+    /// <summary>Leaves a channel.</summary>
+    public Task PartAsync(string channel, string reason = "") =>
+        SendAsync(reason.Length == 0 ? new IrcMessage("PART", channel) : new IrcMessage("PART", channel, reason));
+
+    /// <summary>Changes our nick. It is also the one to get back whenever it was taken.</summary>
+    public Task ChangeNickAsync(string nick) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.ChangeNick(nick));
+        return true;
+    });
+
+    /// <summary>Sends any other command. Use <see cref="SayAsync"/> for messages, which this doesn't follow up.</summary>
+    public Task SendAsync(IrcMessage message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        // Finds anything that can't be sent now, where the caller can see it.
+        _ = message.ToLine();
+        if (message.Command.Equals("NICK", StringComparison.OrdinalIgnoreCase) && message[0].Length > 0)
+        {
+            return ChangeNickAsync(message[0]);
+        }
+
+        return WithConnection(connection =>
+        {
+            // Some servers cut a longer line short, and others hang up.
+            var line = IrcMessage.Make(new IrcMessage("X").Tags, null, message.Command, message.Parameters).ToLine();
+            if (_settings.SendEncoding.GetByteCount(line) > connection.Session.Rules.LineLength - 2)
+            {
+                throw new ArgumentException("That is too long for the server.", nameof(message));
+            }
+
+            Enqueue(connection, message, SendPriority.User, null);
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// Gets part of a conversation's history from the server or bouncer. Throws
+    /// <see cref="RequestFailedException"/> when it can't be had.
+    /// </summary>
+    public async Task<HistoryPage> GetHistoryAsync(
+        string conversation, HistoryRange range = HistoryRange.Latest, HistoryPoint? point = null, int limit = 100)
+    {
+        var answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
+        return new HistoryPage(answer.Events, answer.IsEnd);
+    }
+
+    /// <summary>Lists the conversations that have messages between two times: private ones we may not know of, and channels.</summary>
+    public async Task<ImmutableArray<ConversationInfo>> GetConversationsAsync(DateTimeOffset from, DateTimeOffset to, int limit = 100)
+    {
+        var answer = await RequestAsync(s => s.AskConversations(from, to, limit)).ConfigureAwait(false);
+        return [.. answer.Events.OfType<ConversationFoundEvent>().Select(c => new ConversationInfo(c.Conversation, c.Time))];
+    }
+
+    /// <summary>Searches the history a bouncer keeps.</summary>
+    public async Task<ImmutableArray<MessageEvent>> SearchAsync(string text, string? conversation = null, string? from = null, int limit = 100)
+    {
+        var answer = await RequestAsync(s => s.AskSearch(text, conversation, from, limit)).ConfigureAwait(false);
+        return [.. answer.Events.OfType<MessageEvent>()];
+    }
+
+    /// <summary>Says how far a conversation was read, for our other devices. Does nothing where the server can't.</summary>
+    public Task MarkReadAsync(string conversation, DateTimeOffset upTo) => WithConnection(connection =>
+    {
+        if (connection.Session.Has("draft/read-marker"))
+        {
+            var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            Enqueue(connection, new IrcMessage("MARKREAD", conversation, time), SendPriority.Background, null);
+        }
+
+        return true;
+    });
+
+    /// <summary>
+    /// Says that the user is typing. Call it whenever the text changes: it goes out only as often
+    /// as it should, and only where the server passes it on.
+    /// </summary>
+    public Task SetTypingAsync(string target, TypingState state) => WithConnection(connection =>
+    {
+        // Held back, it would come after what they typed.
+        if (!connection.Queue.IsBusy)
+        {
+            Apply(connection, connection.Session.Type(target, state));
+        }
+
+        return true;
+    });
+
+    /// <summary>Reacts to a message, or takes the reaction back.</summary>
+    public Task ReactAsync(string conversation, string messageId, string reaction, bool isAdded = true) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.React(conversation, messageId, reaction, isAdded));
+        return true;
+    });
+
+    /// <summary>Asks for a message to be deleted. People whose programs already have it may still see it.</summary>
+    public Task RedactAsync(string conversation, string messageId, string reason = "") =>
+        SendAsync(reason.Length == 0 ? new IrcMessage("REDACT", conversation, messageId) : new IrcMessage("REDACT", conversation, messageId, reason));
+
+    /// <summary>Sets whose coming and going to report, now and after every reconnect.</summary>
+    public void WatchFor(IEnumerable<string> nicks)
+    {
+        ImmutableArray<string> all = [.. nicks];
+        Post(() =>
+        {
+            _watchedFor = all;
+            if (_connection is { RegisteredAt: not null } connection)
+            {
+                Apply(connection, connection.Session.WatchFor(all));
+            }
+        });
+    }
+
+    /// <summary>Takes back messages still waiting their turn, after a paste that was a mistake.</summary>
+    public Task<int> CancelQueuedMessagesAsync() => WithConnection(connection =>
+    {
+        var cancelled = connection.Queue.CancelMessages();
+        Apply(connection, connection.Session.Cancelled(cancelled));
+        return cancelled.Count;
+    });
+
+    /// <summary>A channel we are in, as it is now, or null.</summary>
+    public Task<ChannelSnapshot?> GetChannelAsync(string channel) => Ask(() => _connection?.Session.Snapshot(channel));
+
+    /// <summary>Drops the connection at once and stops. Call <see cref="DisconnectAsync"/> first to say goodbye.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _inbox.Writer.TryWrite(() =>
+            {
+                _isWanted = false;
+                _retryIn = null;
+                if (_connection is { } connection)
+                {
+                    Close(connection, DisconnectReason.Requested, "");
+                }
+
+                _inbox.Writer.TryComplete();
+            });
+        }
+
+        await _loop.ConfigureAwait(false);
+    }
+
+    // ---- The loop.
+
+    private async Task RunAsync()
+    {
+        await foreach (var action in _inbox.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            try
+            {
+                action();
+                CheckDeadlines();
+                Pump();
+            }
+            catch (Exception e) when (_connection is not null)
+            {
+                // A mistake of ours. A new connection gives everything a clean start.
+                Close(_connection, DisconnectReason.InternalError, e.ToString());
+            }
+
+            SetTimer();
+        }
+
+        await _timer.DisposeAsync().ConfigureAwait(false);
+        _events.Writer.TryComplete();
+    }
+
+    private bool Post(Action action) => _inbox.Writer.TryWrite(action);
+
+    private Task<T> Ask<T>(Func<T> question)
+    {
+        var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Post(() =>
+        {
+            try
+            {
+                answer.TrySetResult(question());
+            }
+            catch (Exception e)
+            {
+                answer.TrySetException(e);
+            }
+        }))
+        {
+            answer.TrySetException(new ObjectDisposedException(nameof(IrcNetwork)));
+        }
+
+        return answer.Task;
+    }
+
+    private async Task<AnswerEffect> RequestAsync(Func<IrcSession, (long Id, ImmutableArray<SessionEffect> Effects)> ask)
+    {
+        var waiting = await WithConnection(connection =>
+        {
+            var (id, effects) = ask(connection.Session);
+            var answer = new TaskCompletionSource<AnswerEffect>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Requests[id] = answer;
+            Apply(connection, effects);
+            return answer;
+        }).ConfigureAwait(false);
+        return await waiting.Task.ConfigureAwait(false);
+    }
+
+    private Task<T> WithConnection<T>(Func<Connection, T> action) => Ask(() =>
+        _connection is { QuitAt: null, RegisteredAt: not null } connection ? action(connection) : throw new NotConnectedException());
+
+    private void Raise(IrcEvent happened) =>
+        _events.Writer.TryWrite(happened.Time == default ? happened with { Time = _clock.GetUtcNow() } : happened);
+
+    private void SetState(ConnectionState state)
+    {
+        if (State != state)
+        {
+            State = state;
+            Raise(new ConnectionStateEvent(state));
+        }
+
+        if (state == ConnectionState.Disconnected)
+        {
+            _awaitingDisconnect.ForEach(w => w.TrySetResult());
+            _awaitingDisconnect.Clear();
+        }
+    }
+
+    // ---- Time.
+
+    private bool IsPast(long since, TimeSpan limit) => _clock.GetElapsedTime(since) >= limit;
+
+    /// <summary>Everything that can fall due, and what to do about it. The first that has is dealt with.</summary>
+    private void CheckDeadlines()
+    {
+        if (_retryIn is { } wait && IsPast(_retrySetAt, wait))
+        {
+            Open();
+        }
+
+        if (_connection is not { IsOpen: true } connection)
+        {
+            return;
+        }
+
+        if (connection.QuitAt is { } quitAt)
+        {
+            if (IsPast(quitAt, QuitWithin))
+            {
+                Close(connection, DisconnectReason.Requested, "");
+            }
+
+            return;
+        }
+
+        if (connection.RegisteredAt is not { } registeredAt)
+        {
+            if (IsPast(connection.OpenedAt, RegisterWithin))
+            {
+                Close(connection, DisconnectReason.TimedOut, "");
+            }
+
+            return;
+        }
+
+        if (!connection.Session.IsReady && IsPast(registeredAt, GreetWithin))
+        {
+            Apply(connection, connection.Session.StopWaitingForGreeting());
+        }
+
+        if (IsPast(connection.LastTickAt, TickEvery))
+        {
+            connection.LastTickAt = _clock.GetTimestamp();
+            Apply(connection, connection.Session.Tick());
+        }
+
+        var pingedAt = connection.PingedAt ?? registeredAt;
+        if (connection.PingToken is null)
+        {
+            if (IsPast(pingedAt, PingEvery))
+            {
+                Ping(connection);
+            }
+        }
+        else if (IsPast(pingedAt, AnswerWithin) && IsPast(connection.LastHeardAt, AnswerWithin))
+        {
+            Close(connection, DisconnectReason.TimedOut, "");
+        }
+    }
+
+    private void SetTimer()
+    {
+        TimeSpan? next = null;
+        void Due(long since, TimeSpan limit)
+        {
+            var left = limit - _clock.GetElapsedTime(since);
+            if (next is null || left < next)
+            {
+                next = left;
+            }
+        }
+
+        if (_retryIn is { } wait)
+        {
+            Due(_retrySetAt, wait);
+        }
+
+        if (_connection is { IsOpen: true } connection)
+        {
+            if (connection.QuitAt is { } quitAt)
+            {
+                Due(quitAt, QuitWithin);
+            }
+            else if (connection.RegisteredAt is null)
+            {
+                Due(connection.OpenedAt, RegisterWithin);
+            }
+            else
+            {
+                Due(connection.LastTickAt, TickEvery);
+            }
+
+            if (_sendWait is { } sendWait && (next is null || sendWait < next))
+            {
+                next = sendWait;
+            }
+        }
+
+        // Timers can be a little early, so aim a little late.
+        _timer.Change(
+            next is { } due ? (due > TimeSpan.Zero ? due : TimeSpan.Zero) + TimeSpan.FromMilliseconds(5) : Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+    }
+
+    private void Ping(Connection connection)
+    {
+        connection.PingedAt = _clock.GetTimestamp();
+        connection.PingToken = connection.PingedAt.Value.ToString(CultureInfo.InvariantCulture);
+        Enqueue(connection, new IrcMessage("PING", connection.PingToken), SendPriority.Immediate, null);
+    }
+
+    // ---- Opening and closing.
+
+    private void Open()
+    {
+        _retryIn = null;
+        var settings = _settings;
+        var promise = _promises.Find(settings.Host);
+        if (promise is not null && promise.ExpiresAt <= _clock.GetUtcNow())
+        {
+            _promises.Keep(settings.Host, null);
+            promise = null;
+        }
+
+        var useTls = settings.UseTls || promise is not null || _upgradePort is not null;
+        var session = new IrcSession(new SessionOptions
+        {
+            Nick = settings.Nick,
+            OtherNicks = settings.OtherNicks,
+            UserName = settings.UserName,
+            RealName = settings.RealName,
+            ServerPassword = settings.Bouncer is { } bouncer ? bouncer.ServerPassword : settings.ServerPassword,
+            Login = settings.Bouncer is { } sameBouncer ? sameBouncer.Login : settings.Login,
+            Bouncer = settings.Bouncer?.Kind ?? BouncerKind.None,
+            BouncerNetworkId = settings.Bouncer?.NetworkId,
+            IsSecure = useTls,
+            IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
+            VersionReply = settings.VersionReply,
+            Encoding = settings.SendEncoding,
+            Clock = _clock,
+            Random = _random,
+        });
+        var connection = _connection = new Connection(session, new SendQueue(_clock) { Pace = settings.Pace }, _clock.GetTimestamp());
+        SetState(ConnectionState.Connecting);
+        var options = new TransportOptions(
+            settings.Host,
+            _upgradePort ?? (settings.UseTls ? settings.Port : promise?.Port ?? settings.Port),
+            useTls,
+            settings.Proxy,
+            settings.ClientCertificate,
+            settings.AcceptedCertificates,
+            MustBeVouchedFor: promise is not null || _upgradePort is not null);
+        _ = OpenAsync(connection, options, connection.Cancellation.Token);
+    }
+
+    private async Task OpenAsync(Connection connection, TransportOptions options, CancellationToken cancellation)
+    {
+        ITransport? transport = null;
+        try
+        {
+            using var limit = new CancellationTokenSource(OpenWithin, _clock);
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, cancellation);
+            try
+            {
+                // Looking up an address can block, and must not hold up the loop.
+                transport = await Task.Run(() => _transports.ConnectAsync(options, either.Token), either.Token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                var (reason, detail) = limit.IsCancellationRequested ? (DisconnectReason.TimedOut, "") : (ReasonFor(e), e.Message);
+                Post(() => Close(connection, reason, detail, e as CertificateRefusedException));
+                return;
+            }
+
+            var isVouchedFor = transport.IsVouchedFor;
+            Post(() => Opened(connection, isVouchedFor));
+            var writing = WriteAsync(connection, transport, cancellation);
+            await ReadAsync(connection, transport, cancellation).ConfigureAwait(false);
+            await writing.ConfigureAwait(false);
+        }
+        finally
+        {
+            if (transport is not null)
+            {
+                try
+                {
+                    await transport.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+                {
+                    // It was broken already.
+                }
+            }
+        }
+    }
+
+    private static bool IsThisComputer(string host) =>
+        host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || (System.Net.IPAddress.TryParse(host, out var address) && System.Net.IPAddress.IsLoopback(address));
+
+    private static DisconnectReason ReasonFor(Exception e) => e switch
+    {
+        CertificateRefusedException => DisconnectReason.CertificateRefused,
+        ProxyException => DisconnectReason.ProxyFailed,
+        AuthenticationException => DisconnectReason.EncryptionFailed,
+        _ => DisconnectReason.Unreachable,
+    };
+
+    private async Task ReadAsync(Connection connection, ITransport transport, CancellationToken cancellation)
+    {
+        var detail = "";
+        try
+        {
+            while (await transport.ReadLineAsync(cancellation).ConfigureAwait(false) is { } line)
+            {
+                Post(() => Received(connection, line));
+            }
+        }
+        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
+        {
+            detail = e.Message;
+        }
+
+        Post(() => Close(connection, DisconnectReason.Lost, detail));
+    }
+
+    private async Task WriteAsync(Connection connection, ITransport transport, CancellationToken cancellation)
+    {
+        try
+        {
+            await foreach (var line in connection.Outbox.Reader.ReadAllAsync(cancellation).ConfigureAwait(false))
+            {
+                await transport.WriteLineAsync(line.Bytes, cancellation).ConfigureAwait(false);
+                Post(() => Written(connection, line));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Closed.
+        }
+        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+        {
+            // The server may have said why it closed, so let the reader get that far first.
+        }
+    }
+
+    private void Opened(Connection connection, bool isVouchedFor)
+    {
+        if (connection != _connection)
+        {
+            return;
+        }
+
+        connection.IsOpen = true;
+        connection.IsVouchedFor = isVouchedFor;
+        connection.OpenedAt = connection.LastHeardAt = _clock.GetTimestamp();
+        SetState(ConnectionState.LoggingIn);
+        Apply(connection, connection.Session.Start());
+    }
+
+    private void Close(
+        Connection connection, DisconnectReason reason, string detail,
+        CertificateRefusedException? certificate = null, bool willReopen = false)
+    {
+        if (connection != _connection)
+        {
+            return;
+        }
+
+        if (connection.QuitAt is not null || !_isWanted)
+        {
+            reason = DisconnectReason.Requested;
+        }
+        else if (reason == DisconnectReason.Lost && connection.Farewell.Length > 0)
+        {
+            detail = connection.Farewell;
+        }
+
+        Apply(connection, connection.Session.ConnectionLost());
+        _connection = null;
+        _sendWait = null;
+        connection.Dispose();
+        if (willReopen)
+        {
+            return;
+        }
+
+        if (connection.RegisteredAt is { } registeredAt && IsPast(registeredAt, ReconnectDelay.Stable))
+        {
+            _delay.Reset();
+        }
+
+        // Promises run from the end of the connection, so being connected for long doesn't use them up.
+        if (connection.IsVouchedFor && _promises.Find(_settings.Host) is { } promise)
+        {
+            _promises.Keep(_settings.Host, promise with { ExpiresAt = _clock.GetUtcNow() + promise.Duration });
+        }
+
+        var isFinal = reason is DisconnectReason.Requested or DisconnectReason.CertificateRefused or DisconnectReason.LoginFailed
+            or DisconnectReason.ServerPasswordRefused or DisconnectReason.Banned or DisconnectReason.NoNickAccepted;
+        if (isFinal || !_settings.ReconnectsAutomatically)
+        {
+            _isWanted = false;
+        }
+        else
+        {
+            // Coming straight back to a server that says we come back too often makes it worse.
+            var isTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
+                || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
+            _retryIn = _delay.Next(isTooOften);
+            _retrySetAt = _clock.GetTimestamp();
+        }
+
+        Raise(new DisconnectedEvent(reason, detail, _retryIn, certificate));
+        SetState(_retryIn is null ? ConnectionState.Disconnected : ConnectionState.WaitingToReconnect);
+    }
+
+    // ---- Lines.
+
+    private void Received(Connection connection, byte[] bytes)
+    {
+        if (connection != _connection)
+        {
+            return;
+        }
+
+        connection.LastHeardAt = _clock.GetTimestamp();
+        var line = TextEncodings.Decode(bytes, _settings.FallbackEncoding);
+        if (ReportsRawLines)
+        {
+            Raise(new RawLineEvent(LineRedactor.Redact(line), IsFromServer: true));
+        }
+
+        if (!IrcMessage.TryParse(line, out var message))
+        {
+            return;
+        }
+
+        if (connection.PingToken is { } token && message.Command == "PONG" && message.Last == token)
+        {
+            connection.PingToken = null;
+            Raise(new LagEvent(_clock.GetElapsedTime(connection.PingedAt!.Value)));
+            return;
+        }
+
+        Apply(connection, connection.Session.Receive(message));
+        if (connection == _connection)
+        {
+            Nick = connection.Session.Nick;
+            Rules = connection.Session.Rules;
+        }
+    }
+
+    private void Written(Connection connection, OutgoingLine line)
+    {
+        if (ReportsRawLines)
+        {
+            foreach (var message in line.Lines)
+            {
+                Raise(new RawLineEvent(LineRedactor.Redact(message.ToLine()), IsFromServer: false));
+            }
+        }
+
+        if (connection == _connection && line.SendId is { } id)
+        {
+            Apply(connection, connection.Session.Written(id));
+        }
+    }
+
+    private void Enqueue(Connection connection, IrcMessage message, SendPriority priority, long? sendId) =>
+        Enqueue(connection, [message], priority, sendId);
+
+    private void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
+    {
+        var encoding = connection.Session.Rules.IsUtf8Only ? TextEncodings.Utf8 : _settings.SendEncoding;
+        var bytes = encoding.GetBytes(string.Join("\r\n", lines.Select(l => l.ToLine())));
+        connection.Queue.Add(new OutgoingLine(lines, bytes, sendId), priority);
+    }
+
+    private TimeSpan? _sendWait;
+
+    /// <summary>Hands the writer every line that may go now.</summary>
+    private void Pump()
+    {
+        _sendWait = null;
+        if (_connection is not { IsOpen: true } connection)
+        {
+            return;
+        }
+
+        // A bouncer paces what it passes on, better than we could from here.
+        connection.Queue.Pace = connection.Session.NeedsNoPace ? SendPace.None : _settings.Pace;
+        while (connection.Queue.Take(out _sendWait) is { } line)
+        {
+            connection.Outbox.Writer.TryWrite(line);
+        }
+    }
+
+    // ---- What the session wants.
+
+    private void Apply(Connection connection, ImmutableArray<SessionEffect> effects)
+    {
+        foreach (var effect in effects)
+        {
+            if (connection != _connection)
+            {
+                return;
+            }
+
+            switch (effect)
+            {
+                case SendEffect send:
+                    try
+                    {
+                        Enqueue(connection, send.Lines, send.Priority, send.SendId);
+                    }
+                    catch (FormatException e) when (send.Priority != SendPriority.User)
+                    {
+                        // An answer to something odd the server said. No reason to lose the connection.
+                        Raise(new LineSkippedEvent(send.Lines[0].Command, e.Message));
+                    }
+
+                    break;
+                case AnswerEffect answer when connection.Requests.Remove(answer.Id, out var waiting):
+                    if (answer.Code is { } code)
+                    {
+                        waiting.TrySetException(new RequestFailedException(code, answer.Detail));
+                    }
+                    else
+                    {
+                        waiting.TrySetResult(answer);
+                    }
+
+                    break;
+                case RaiseEffect raise:
+                    Raise(raise.Event);
+                    Notice(connection, raise.Event);
+                    break;
+                case StaySecureEffect promise when connection.IsVouchedFor:
+                    _promises.Keep(_settings.Host, promise.Duration <= TimeSpan.Zero ? null
+                        : new SecurePromise(_upgradePort ?? _settings.Port, promise.Duration, _clock.GetUtcNow() + promise.Duration));
+                    break;
+                case UpgradeEffect upgrade:
+                    // Never go back to an unencrypted connection because this one doesn't work.
+                    _upgradePort = upgrade.Port;
+                    Close(connection, DisconnectReason.Lost, "", willReopen: true);
+                    Open();
+                    break;
+                case EndEffect end:
+                    Close(connection, end.Reason switch
+                    {
+                        SessionEnd.LoginUnavailable => DisconnectReason.LoginUnavailable,
+                        SessionEnd.ServerPasswordRefused => DisconnectReason.ServerPasswordRefused,
+                        SessionEnd.Banned => DisconnectReason.Banned,
+                        SessionEnd.NoNickAccepted => DisconnectReason.NoNickAccepted,
+                        _ => DisconnectReason.LoginFailed,
+                    }, end.Detail);
+                    break;
+            }
+        }
+    }
+
+    private void Notice(Connection connection, IrcEvent happened)
+    {
+        // Live lines can come before a bouncer has sent all we missed. If the connection breaks
+        // in between, the rest must still be asked for, so they don't count until it is done.
+        // Nor do our own that no echo confirmed: their time is by our clock, not the server's.
+        if (happened is MessageEvent message && (!message.IsOwn || connection.Session.Has("echo-message"))
+            && !(happened.Time <= connection.SeenUpTo))
+        {
+            connection.SeenUpTo = happened.Time;
+        }
+
+        connection.IsCaughtUp |= happened is PlaybackEndedEvent;
+        if (connection.IsCaughtUp && connection.SeenUpTo is { } seen && !(seen <= _seenUpTo))
+        {
+            _seenUpTo = seen;
+        }
+
+        if (happened.IsHistory)
+        {
+            return;
+        }
+
+        switch (happened)
+        {
+            case RegisteredEvent:
+                connection.RegisteredAt = connection.LastTickAt = _clock.GetTimestamp();
+                connection.Queue.StartCounting();
+                SetState(ConnectionState.Connected);
+                break;
+            case ReadyEvent:
+                Arrive(connection);
+                break;
+            case ChannelRenamedEvent renamed:
+                var key = _wanted.Find(c => SameName(c.Name, renamed.OldName))?.Key;
+                _wanted.RemoveAll(c => SameName(c.Name, renamed.OldName));
+                Want(new ChannelToJoin(renamed.NewName, key));
+                break;
+            case JoinedEvent { IsSelf: true } joined:
+                Want(new ChannelToJoin(joined.Channel, _keys.GetValueOrDefault(joined.Channel)));
+                break;
+            case PartedEvent { IsSelf: true } parted:
+                _wanted.RemoveAll(c => SameName(c.Name, parted.Channel));
+                break;
+            case KickedEvent { IsSelf: true } kicked:
+                _wanted.RemoveAll(c => SameName(c.Name, kicked.Channel));
+                break;
+            case ServerReplyEvent { Code: "ERROR" } error:
+                connection.Farewell = error.Text;
+                break;
+        }
+    }
+
+    private bool SameName(string a, string b) => Rules.CaseMapping.Equals(a, b);
+
+    private void Want(ChannelToJoin channel)
+    {
+        var index = _wanted.FindIndex(c => SameName(c.Name, channel.Name));
+        if (index < 0)
+        {
+            _wanted.Add(channel);
+        }
+        else if (channel.Key is not null)
+        {
+            _wanted[index] = channel;
+        }
+    }
+
+    private void Arrive(Connection connection)
+    {
+        Apply(connection, connection.Session.WatchFor(_watchedFor));
+        connection.IsCaughtUp = !connection.Session.Has("znc.in/playback");
+        Apply(connection, connection.Session.AskPlayback(_seenUpTo));
+        foreach (var line in _settings.CommandsOnConnect)
+        {
+            if (IrcMessage.TryParse(line, out var command))
+            {
+                Enqueue(connection, command, SendPriority.Automatic, null);
+            }
+        }
+
+        // A bouncer is in our channels already.
+        if (connection.Session.IsBouncer)
+        {
+            return;
+        }
+
+        // Keys go by position, so channels with one have to come first.
+        var ordered = _wanted.OrderBy(c => c.Key is null).ToList();
+        while (ordered.Count > 0)
+        {
+            var count = 0;
+            var length = 0;
+            while (count < ordered.Count && count < 10)
+            {
+                length += ordered[count].Name.Length + (ordered[count].Key?.Length ?? 0) + 2;
+                if (count > 0 && length > 350)
+                {
+                    break;
+                }
+
+                count++;
+            }
+
+            var group = ordered.Take(count).ToList();
+            ordered.RemoveRange(0, count);
+            var names = string.Join(',', group.Select(c => c.Name));
+            var keys = string.Join(',', group.Where(c => c.Key is not null).Select(c => c.Key));
+            try
+            {
+                Enqueue(connection, keys.Length > 0 ? new IrcMessage("JOIN", names, keys) : new IrcMessage("JOIN", names),
+                    SendPriority.Automatic, null);
+            }
+            catch (FormatException e)
+            {
+                Raise(new LineSkippedEvent("JOIN", e.Message));
+            }
+        }
+    }
+
+    private static void CheckLine(string text)
+    {
+        if (text.AsSpan().ContainsAny('\r', '\n', '\0'))
+        {
+            throw new ArgumentException("That has a line break in it.", nameof(text));
+        }
+    }
+}

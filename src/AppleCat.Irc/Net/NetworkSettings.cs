@@ -1,0 +1,210 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Net;
+
+/// <summary>A channel to be in, with its key if it has one.</summary>
+public sealed class ChannelToJoin(string name, string? key = null)
+{
+    /// <summary>The channel's name.</summary>
+    public string Name { get; } = name;
+
+    /// <summary>The key needed to join it.</summary>
+    public string? Key { get; } = key;
+
+    /// <summary>The name only: a key is a secret.</summary>
+    public override string ToString() => Name;
+}
+
+/// <summary>What sort of proxy to go through.</summary>
+public enum ProxyKind
+{
+    /// <summary>SOCKS5, which Tor also speaks.</summary>
+    Socks5,
+
+    /// <summary>An HTTP proxy that allows CONNECT.</summary>
+    Http,
+}
+
+/// <summary>A proxy to connect through. It looks up the server's address itself, so the name isn't leaked.</summary>
+public sealed class ProxySettings
+{
+    /// <summary>What sort it is.</summary>
+    public ProxyKind Kind { get; init; }
+
+    /// <summary>Its address.</summary>
+    public required string Host { get; init; }
+
+    /// <summary>Its port.</summary>
+    public required int Port { get; init; }
+
+    /// <summary>The user name, if it needs one.</summary>
+    public string? UserName { get; init; }
+
+    /// <summary>The password, if it needs one.</summary>
+    public string? Password { get; init; }
+
+    /// <summary>The address only: never the password.</summary>
+    public override string ToString() => $"{Host}:{Port}";
+}
+
+/// <summary>How fast to send, so that servers don't take us for a flood and disconnect us.</summary>
+public sealed record SendPace(TimeSpan PerLine, int BytesPerSecond, TimeSpan Burst)
+{
+    /// <summary>Right for nearly every server: a handful of lines at once, then one every two seconds.</summary>
+    public static SendPace Usual { get; } = new(TimeSpan.FromSeconds(2), 120, TimeSpan.FromSeconds(10));
+
+    /// <summary>No waiting. For bouncers, which pace what they pass on.</summary>
+    public static SendPace None { get; } = new(TimeSpan.Zero, int.MaxValue, TimeSpan.Zero);
+}
+
+/// <summary>How to log in to a bouncer of ours, which then connects us to a network.</summary>
+public sealed class BouncerLogin
+{
+    /// <summary>Which bouncer it is.</summary>
+    public required BouncerKind Kind { get; init; }
+
+    /// <summary>Our user name on it.</summary>
+    public required string User { get; init; }
+
+    /// <summary>Our password on it.</summary>
+    public required string Password { get; init; }
+
+    /// <summary>The name of the network to use, or null for the only one, or to look after them all.</summary>
+    public string? Network { get; init; }
+
+    /// <summary>soju's number for the network, which stays right when it is renamed. Used in place of the name.</summary>
+    public string? NetworkId { get; init; }
+
+    /// <summary>A short name for this device, so the bouncer knows what it has seen.</summary>
+    public string? Device { get; init; }
+
+    /// <summary>The user name only: never the password.</summary>
+    public override string ToString() => User;
+
+    /// <summary>Everything ZNC wants, in the one place that every version of it reads.</summary>
+    internal string? ServerPassword => Kind != BouncerKind.Znc ? null
+        : $"{User}{(string.IsNullOrEmpty(Device) ? "" : "@" + Device)}{(string.IsNullOrEmpty(Network) ? "" : "/" + Network)}:{Password}";
+
+    /// <summary>What soju wants. In one place only: it refuses two that differ.</summary>
+    internal LoginDetails? Login => Kind != BouncerKind.Soju ? null : new LoginDetails
+    {
+        Account = User + (string.IsNullOrEmpty(Network) || NetworkId is not null ? "" : "/" + Network)
+            + (string.IsNullOrEmpty(Device) ? "" : "@" + Device),
+        Password = Password,
+    };
+}
+
+/// <summary>A network and how to connect to it.</summary>
+public sealed class NetworkSettings
+{
+    /// <summary>The server's address.</summary>
+    public required string Host { get; init; }
+
+    /// <summary>The server's port.</summary>
+    public int Port { get; init; } = 6697;
+
+    /// <summary>Encrypt the connection.</summary>
+    public bool UseTls { get; init; } = true;
+
+    /// <summary>The nick to use.</summary>
+    public required string Nick { get; init; }
+
+    /// <summary>Nicks to try, in order, when it's taken.</summary>
+    public ImmutableArray<string> OtherNicks { get; init; } = [];
+
+    /// <summary>The user name others can see before the @.</summary>
+    public string? UserName { get; init; }
+
+    /// <summary>The real name, or anything else to say in its place.</summary>
+    public string? RealName { get; init; }
+
+    /// <summary>A password for the server itself, which few need. Not the one for an account.</summary>
+    public string? ServerPassword { get; init; }
+
+    /// <summary>The account to log in to.</summary>
+    public LoginDetails? Login { get; init; }
+
+    /// <summary>The bouncer this goes through. Takes the place of the server password and the account.</summary>
+    public BouncerLogin? Bouncer { get; init; }
+
+    /// <summary>
+    /// The time of the newest message already kept from this network, so a bouncer can send what
+    /// came after it. The network keeps count itself from then on.
+    /// </summary>
+    public DateTimeOffset? SeenUpTo { get; init; }
+
+    /// <summary>A certificate that says who we are.</summary>
+    public X509Certificate2? ClientCertificate { get; init; }
+
+    /// <summary>
+    /// SHA-256 fingerprints of the only certificates to accept from the server. With any here,
+    /// a certificate that no authority vouches for is fine, and any other one isn't.
+    /// </summary>
+    public ImmutableArray<string> AcceptedCertificates { get; init; } = [];
+
+    /// <summary>Channels to join each time.</summary>
+    public ImmutableArray<ChannelToJoin> Channels { get; init; } = [];
+
+    /// <summary>Lines of raw IRC to send once in, before joining channels.</summary>
+    public ImmutableArray<string> CommandsOnConnect { get; init; } = [];
+
+    /// <summary>A proxy to go through.</summary>
+    public ProxySettings? Proxy { get; init; }
+
+    /// <summary>Connect again after losing the connection.</summary>
+    public bool ReconnectsAutomatically { get; init; } = true;
+
+    /// <summary>How fast to send.</summary>
+    public SendPace Pace { get; init; } = SendPace.Usual;
+
+    /// <summary>What lines that aren't UTF-8 are read as.</summary>
+    public Encoding FallbackEncoding { get; init; } = Text.TextEncodings.Western;
+
+    /// <summary>What to write in. UTF-8 is right nearly everywhere.</summary>
+    public Encoding SendEncoding { get; init; } = Text.TextEncodings.Utf8;
+
+    /// <summary>What to tell people who ask which program this is, or null to say nothing.</summary>
+    public string? VersionReply { get; init; }
+
+    /// <summary>The address only: the rest holds secrets.</summary>
+    public override string ToString() => $"{Host}:{Port}";
+}
+
+/// <summary>A server's promise to be reachable encrypted, which we then hold it to.</summary>
+public sealed record SecurePromise(int Port, TimeSpan Duration, DateTimeOffset ExpiresAt);
+
+/// <summary>Remembers servers' promises between runs. Losing them loses protection.</summary>
+public interface ISecurePromiseStore
+{
+    /// <summary>The promise for a host, or null.</summary>
+    SecurePromise? Find(string host);
+
+    /// <summary>Keeps a promise, or forgets it when null.</summary>
+    void Keep(string host, SecurePromise? promise);
+}
+
+/// <summary>Remembers promises only until the program closes.</summary>
+public sealed class MemorySecurePromiseStore : ISecurePromiseStore
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SecurePromise> _promises =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <inheritdoc/>
+    public SecurePromise? Find(string host) => _promises.GetValueOrDefault(host);
+
+    /// <inheritdoc/>
+    public void Keep(string host, SecurePromise? promise)
+    {
+        if (promise is null)
+        {
+            _promises.TryRemove(host, out _);
+        }
+        else
+        {
+            _promises[host] = promise;
+        }
+    }
+}

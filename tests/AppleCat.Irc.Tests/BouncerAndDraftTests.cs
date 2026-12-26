@@ -1,0 +1,691 @@
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>Bouncers, history and the newer parts of IRCv3, as their servers really behave.</summary>
+public sealed class BouncerAndDraftTests
+{
+    private const string Modern =
+        "batch message-tags server-time echo-message labeled-response draft/chathistory draft/event-playback draft/read-marker";
+
+    // ---- Telling them apart, and logging in.
+
+    [Theory]
+    [InlineData("znc.in/self-message batch echo-message", BouncerKind.Znc)]
+    [InlineData("soju.im/bouncer-networks draft/chathistory labeled-response", BouncerKind.Soju)]
+    [InlineData("znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush", BouncerKind.None)]
+    [InlineData("batch sasl=PLAIN", BouncerKind.None)]
+    public void Tells_bouncers_from_servers(string capabilities, BouncerKind kind)
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :" + capabilities);
+        Assert.Equal(kind, t.Session.Bouncer);
+        Assert.Equal(kind == BouncerKind.Znc, string.Join(' ', t.Sent).Contains("znc.in/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Logs_in_to_znc_with_everything_in_the_password()
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            ServerPassword = "unused",
+            Bouncer = new BouncerLogin { Kind = BouncerKind.Znc, User = "ann", Password = "pw", Network = "libera", Device = "pc" },
+        });
+        p.Network.Connect();
+        Assert.Equal("PASS ann@pc/libera:pw", await (await p.Accept()).Expect("PASS"));
+    }
+
+    [Fact]
+    public async Task Logs_in_to_soju_and_binds_to_its_network()
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            Bouncer = new BouncerLogin { Kind = BouncerKind.Soju, User = "ann", Password = "pw", NetworkId = "42", Device = "pc" },
+        });
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send(":s CAP * LS :sasl=PLAIN soju.im/bouncer-networks", ":s CAP * ACK :soju.im/bouncer-networks sasl", "AUTHENTICATE +");
+        Assert.Equal("AUTHENTICATE PLAIN", await server.Expect("AUTH"));
+        Assert.Equal("AUTHENTICATE " + Convert.ToBase64String("ann@pc\0ann@pc\0pw"u8), await server.Expect("AUTH"));
+        server.Send(":s 903 * :ok");
+        Assert.Equal("BOUNCER BIND 42", await server.Expect("BOUNCER"));
+        await server.Expect("CAP END");
+    }
+
+    [Theory]
+    [InlineData("draft/persistence sasl=PLAIN,SCRAM-SHA-256", "acc@pc")]
+    [InlineData("sasl=PLAIN", "acc")]
+    public void Names_the_device_only_where_it_is_understood(string capabilities, string account)
+    {
+        var t = new Tester(new LoginDetails { Account = "acc", Password = "pw", Device = "pc" });
+        t.Server(":s CAP * LS :" + capabilities, ":s CAP * ACK :sasl " + (capabilities.StartsWith('d') ? "draft/persistence" : ""), "AUTHENTICATE +");
+        Assert.Equal("AUTHENTICATE " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{account}\0{account}\0pw")), t.Sent[^1]);
+    }
+
+    [Fact]
+    public void A_bouncer_that_reconnects_does_not_start_us_over()
+    {
+        var t = Tester.Ready("znc.in/self-message", "CASEMAPPING=ascii WATCH=5");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":s 366 me #a :End");
+        t.Clear();
+        t.Server(":s 001 me9 :Welcome", ":s 005 me9 CHANTYPES=#& :ok", ":s 376 me9 :End", ":me9!u@h JOIN #a");
+        Assert.Empty(t.Sent);
+        Assert.Empty(t.Events.OfType<JoinedEvent>());
+        Assert.Equal("me9", t.One<NickChangedEvent>().NewNick);
+        Assert.Equal(("rfc1459", false), (t.Session.Rules.CaseMapping.Name, t.Session.Rules.HasWatch));
+        t.Server(":s 353 me9 = #a :me9 bob", ":s 366 me9 #a :End");
+        Assert.Equal(["bob", "me9"], t.Session.Snapshot("#a")!.Members.Select(m => m.User.Nick).Order());
+    }
+
+    [Fact]
+    public void Keeps_the_list_of_a_bouncers_networks()
+    {
+        var t = Tester.Ready("batch soju.im/bouncer-networks soju.im/bouncer-networks-notify");
+        t.Server(
+            ":s BATCH +1 soju.im/bouncer-networks", @"@batch=1 :s BOUNCER NETWORK 42 name=My\sNet;state=connecting;error=slow", ":s BATCH -1",
+            ":s BOUNCER NETWORK 42 state=connected;error", ":s BOUNCER NETWORK 42 *");
+        var events = t.Events.OfType<BouncerNetworkEvent>().ToList();
+        Assert.Equal(("My Net", "connecting", "slow"), (events[0].Network.Name, events[0].Network.State, events[0].Network.Error));
+        Assert.Equal(("My Net", "connected", null), (events[1].Network.Name, events[1].Network.State, events[1].Network.Error));
+        Assert.True(events[2].IsRemoved);
+    }
+
+    // ---- ZNC's playback.
+
+    [Fact]
+    public async Task Asks_znc_for_what_was_missed_and_counts_it_only_when_complete()
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            SeenUpTo = DateTimeOffset.FromUnixTimeMilliseconds(1_000_500),
+        });
+        p.Network.Connect();
+        const string Caps = "batch server-time znc.in/playback";
+        async Task<PretendConnection> Arrive(PretendConnection server)
+        {
+            await server.Expect("USER");
+            server.Send($":s CAP * LS :{Caps}", $":s CAP * ACK :{Caps}", ":s 001 me :Hi", ":s 376 me :End");
+            return server;
+        }
+
+        var server = await Arrive(await p.Accept());
+        Assert.Equal("ZNC *playback PLAY * 1000.500", await server.Expect("ZNC"));
+
+        // Something new arrives, then the connection breaks before the rest was played.
+        server.Send("@time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new");
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        server = await Arrive(await p.AcceptLater());
+        Assert.Equal("ZNC *playback PLAY * 1000.500", await server.Expect("ZNC"));
+        var mark = await server.Expect("PING");
+        server.Send(
+            ":s BATCH +1 znc.in/playback #a", "@batch=1;time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new", ":s BATCH -1",
+            ":irc.znc.in PONG irc.znc.in " + mark[5..]);
+        await p.Next<PlaybackEndedEvent>();
+        Assert.Single(p.Seen.OfType<MessageEvent>(), m => m.IsHistory);
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        server = await Arrive(await p.AcceptLater());
+        Assert.Equal("ZNC *playback PLAY * 1798286400.000", await server.Expect("ZNC"));
+    }
+
+    [Fact]
+    public void Turns_zncs_sentences_back_into_events()
+    {
+        var t = Tester.Ready("batch server-time znc.in/playback");
+        t.Server(":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":s BATCH +1 znc.in/playback #a");
+        t.Clear();
+        t.Server([.. new[]
+        {
+            "ann!u@h joined", "ann!u@h parted: off", "ann!u@h quit: a.net b.net", "ann!u@h is now known as eve",
+            "ann!u@h set mode: +o bob", "ann!u@h changed the topic to: New one", "ann!u@h kicked bob with reason: out you go",
+            "ann!u@h ist beigetreten",
+        }.Select(s => "@batch=1 :*buffextras!buffextras@znc.in PRIVMSG #a :" + s), ":s BATCH -1"]);
+        Assert.All(t.Events, e => Assert.True(e.IsHistory));
+        Assert.Equal("ann", t.One<JoinedEvent>().User.Nick);
+        Assert.Equal("off", t.One<PartedEvent>().Reason);
+        Assert.Equal((true, "#a"), (t.One<QuitEvent>().IsNetsplit, t.One<QuitEvent>().Channels[0]));
+        Assert.Equal("eve", t.One<NickChangedEvent>().NewNick);
+        Assert.Equal("bob", t.One<ChannelModeChangedEvent>().Changes[0].Value);
+        Assert.Equal("New one", t.One<TopicEvent>().Topic);
+        Assert.Equal(("bob", "out you go"), (t.One<KickedEvent>().Nick, t.One<KickedEvent>().Reason));
+        t.One<MessageEvent>();
+        Assert.Equal(2, t.Session.Snapshot("#a")!.Members.Length);
+        Assert.Null(t.Session.Snapshot("#a")!.Topic);
+    }
+
+    // ---- History.
+
+    [Fact]
+    public async Task Gets_history_one_request_at_a_time()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send($":s CAP * LS :{Modern}", $":s CAP * ACK :{Modern}", ":s 001 me :Hi", ":s 005 me CHATHISTORY=50 :ok", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        var point = new HistoryPoint(new DateTimeOffset(2026, 12, 25, 10, 0, 5, 250, TimeSpan.Zero), "abc");
+        var first = p.Network.GetHistoryAsync("#a", HistoryRange.Before, point);
+        var second = p.Network.GetHistoryAsync("ann");
+        Assert.Equal("CHATHISTORY BEFORE #a msgid=abc 50", await server.Expect("CHATHISTORY"));
+        await p.Settle();
+        Assert.Empty(server.Received());
+        server.Send(
+            ":s BATCH +1 chathistory #a", "@batch=1;msgid=x;time=2026-12-25T10:00:00.000Z :ann!u@h PRIVMSG #a :old",
+            "@batch=1;time=2026-12-25T10:00:01.000Z :bob!u@h JOIN #a", ":s BATCH -1");
+        var page = await first;
+        Assert.False(page.IsEnd);
+        Assert.Equal([typeof(MessageEvent), typeof(JoinedEvent)], page.Events.Select(e => e.GetType()));
+        Assert.Equal("CHATHISTORY LATEST ann * 50", await server.Expect("CHATHISTORY"));
+
+        // From before Ann changed nick, but it is still the conversation with Ann.
+        server.Send(
+            "@draft/chathistory-end :s BATCH +2 chathistory ann", "@batch=2;time=2026-12-25T10:00:00.000Z :annie!u@h PRIVMSG me :hi", ":s BATCH -2");
+        page = await second;
+        Assert.True(page.IsEnd);
+        Assert.Equal("ann", Assert.IsType<MessageEvent>(Assert.Single(page.Events)).Conversation);
+        Assert.Empty(p.Seen.OfType<MessageEvent>());
+
+        var refused = p.Network.GetHistoryAsync("#b");
+        await server.Expect("CHATHISTORY");
+        server.Send(":s FAIL CHATHISTORY INVALID_TARGET LATEST #b :No");
+        Assert.Equal("INVALID_TARGET", (await Assert.ThrowsAsync<RequestFailedException>(() => refused)).Code);
+
+        var lost = p.Network.GetHistoryAsync("#b");
+        await server.Expect("CHATHISTORY");
+        server.Hang();
+        Assert.Equal("DISCONNECTED", (await Assert.ThrowsAsync<RequestFailedException>(() => lost)).Code);
+    }
+
+    [Fact]
+    public async Task Lists_conversations_newest_first()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send($":s CAP * LS :{Modern}", $":s CAP * ACK :{Modern}", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        var asked = p.Network.GetConversationsAsync(
+            new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 2, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal(
+            "CHATHISTORY TARGETS timestamp=2026-12-02T00:00:00.000Z timestamp=2026-12-01T00:00:00.000Z 100", await server.Expect("CHATHISTORY"));
+        server.Send(":s BATCH +1 draft/chathistory-targets", "@batch=1 :s CHATHISTORY TARGETS ann 2026-12-01T10:00:00.000Z", ":s BATCH -1");
+        var found = Assert.Single(await asked);
+        Assert.Equal(("ann", 10), (found.Conversation, found.LastMessageAt.Hour));
+    }
+
+    [Fact]
+    public void Counts_history_by_time_where_identifiers_are_refused()
+    {
+        var t = Tester.Ready(Modern, "MSGREFTYPES=timestamp CHATHISTORY=1000");
+        var point = new HistoryPoint(new DateTimeOffset(2026, 12, 25, 10, 0, 5, 250, TimeSpan.Zero), "abc");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.After, point, 10).Effects);
+
+        // From the start of the second, for a store that keeps no smaller part of it.
+        Assert.Equal("CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:04.999Z 10", t.Sent[^1]);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Assert.IsType<AnswerEffect>(Assert.Single(t.Others)).Code);
+    }
+
+    [Fact]
+    public void History_needs_a_server_that_has_it() =>
+        Assert.Throws<RequestFailedException>(() => Tester.Ready().Session.AskHistory("#a", HistoryRange.Latest, null, 10));
+
+    // ---- What goes with messages.
+
+    [Fact]
+    public void Hears_of_typing_reactions_deleting_and_reading()
+    {
+        var t = Tester.Ready(Modern + " draft/message-redaction");
+        t.Server(
+            "@+typing=active :ann!u@h TAGMSG me", "@+typing=active :me!u@h TAGMSG ann",
+            "@+draft/reply=m1;+draft/react=👍 :ann!u@h TAGMSG #a", "@+reply=m1;+draft/unreact=👍 :ann!u@h TAGMSG #a",
+            ":ann!u@h REDACT #a m1 :oops", ":s MARKREAD ann timestamp=2026-12-25T10:00:00.000Z", ":s MARKREAD #a *",
+            "@+reply=m1;bot :ann!u@h PRIVMSG #a :yes");
+        Assert.Equal(("ann", TypingState.Active), (t.One<TypingEvent>().Conversation, t.One<TypingEvent>().State));
+        Assert.Equal([true, false], t.Events.OfType<ReactionEvent>().Select(r => r.IsAdded));
+        Assert.Equal(("#a", "m1", "oops"), (t.One<RedactedEvent>().Conversation, t.One<RedactedEvent>().MessageId, t.One<RedactedEvent>().Reason));
+        Assert.Equal([10, null], t.Events.OfType<ReadMarkerEvent>().Select(r => r.ReadUpTo?.Hour));
+        Assert.Equal(("m1", true), (t.One<MessageEvent>().ReplyTo, t.One<MessageEvent>().IsFromBot));
+    }
+
+    [Fact]
+    public void Says_typing_no_more_than_it_should()
+    {
+        var t = Tester.Ready("message-tags");
+        void Type(TypingState state) => t.Do(t.Session.Type("#a", state));
+        Type(TypingState.Done);
+        Type(TypingState.Active);
+        Type(TypingState.Active);
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
+        Type(TypingState.Active);
+        Type(TypingState.Paused);
+        Type(TypingState.Paused);
+        Type(TypingState.Done);
+        Type(TypingState.Done);
+        Assert.Equal(
+            ["active", "active", "paused", "done"], t.Sent.Select(l => l["@+typing=".Length..l.IndexOf(' ', StringComparison.Ordinal)]));
+        t.Say("#a", "hi");
+        t.Clear();
+        Type(TypingState.Done);
+        Assert.Empty(t.Sent);
+
+        var denied = Tester.Ready("message-tags", "CLIENTTAGDENY=*,-draft/react");
+        denied.Do(denied.Session.Type("#a", TypingState.Active));
+        Assert.Empty(denied.Sent);
+        denied.Do(denied.Session.React("#a", "m1", "x", isAdded: true));
+        Assert.Single(denied.Sent);
+    }
+
+    [Fact]
+    public void Replies_name_the_message_once()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Say("#a", "one\ntwo", MessageKind.Message, "m1").Effects);
+        Assert.Equal(["@+draft/reply=m1;+reply=m1 PRIVMSG #a one", "PRIVMSG #a two"], t.Sent);
+    }
+
+    [Fact]
+    public void A_bots_private_answer_shows_in_the_channel_it_is_about()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Server(":me!u@h JOIN #a", ":bot!u@h JOIN #a", "@+channel-context=#a :bot!u@h NOTICE me :help", "@+channel-context=#a :eve!u@h NOTICE me :spam");
+        Assert.Equal([("#a", true), ("eve", false)], t.Events.OfType<MessageEvent>().Select(m => (m.Conversation, m.IsPrivateInChannel)));
+    }
+
+    [Fact]
+    public void Sends_and_receives_several_lines_as_one_message()
+    {
+        var t = new Tester();
+        t.Server(
+            ":s CAP * LS :batch message-tags echo-message labeled-response draft/multiline=max-bytes=4096,max-lines=20",
+            ":s CAP * ACK :batch message-tags echo-message labeled-response draft/multiline", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        var text = "first\n\n" + new string('x', 600);
+        var id = Assert.Single(t.Say("#a", text));
+        Assert.Equal($"@label=s{id} BATCH +m1 draft/multiline #a", t.Sent[0]);
+        Assert.Equal(["@batch=m1 PRIVMSG #a first", "@batch=m1 PRIVMSG #a :"], t.Sent[1..3]);
+        Assert.StartsWith("@batch=m1;draft/multiline-concat PRIVMSG #a xxx", t.Sent[4], StringComparison.Ordinal);
+        Assert.Equal("BATCH -m1", t.Sent[^1]);
+        t.Server($"@label=s{id};msgid=q :me!u@h BATCH +9 draft/multiline #a");
+        t.Server([.. t.Sent[1..^1].Select(l => l.Replace("batch=m1", "batch=9", StringComparison.Ordinal).Replace(" PRIVMSG", " :me!u@h PRIVMSG", StringComparison.Ordinal))]);
+        Assert.Empty(t.Events.OfType<MessageEvent>());
+        t.Server(":me!u@h BATCH -9");
+        var message = t.One<MessageEvent>();
+        Assert.Equal((id, "q", text), (message.SendId, message.MessageId, message.Text));
+
+        t.Clear();
+        t.Say("#a", string.Join('\n', Enumerable.Repeat("line", 45)));
+        Assert.Equal(3, t.Sent.Count(l => l.Contains("BATCH +", StringComparison.Ordinal)));
+        t.Clear();
+        t.Say("#a", "short");
+        Assert.DoesNotContain(t.Sent, l => l.Contains("BATCH", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Follows_a_channel_to_its_new_name()
+    {
+        var t = Tester.Ready("draft/channel-rename");
+        t.Server(":me!u@h JOIN #old", ":ann!u@h JOIN #old", ":ann!u@h RENAME #old #new :Better");
+        Assert.Null(t.Session.Snapshot("#old"));
+        Assert.Equal(2, t.Session.Snapshot("#new")!.Members.Length);
+        Assert.Equal("Better", t.One<ChannelRenamedEvent>().Reason);
+    }
+
+    // ---- Who is around.
+
+    [Theory]
+    [InlineData("MONITOR=100", "MONITOR + ann,bob", ":s 730 me :ann!u@h", ":s 731 me :bob", ":s 731 me :ann")]
+    [InlineData("WATCH=128", "WATCH +ann +bob", ":s 604 me ann u h 1 :is online", ":s 605 me bob * * 0 :is offline", ":s 601 me ann u h 1 :logged off")]
+    [InlineData("", "ISON :ann bob", ":s 303 me :Ann", "", ":s 303 me :")]
+    public void Watches_people_however_the_server_can(string rules, string request, string first, string second, string later)
+    {
+        var t = Tester.Ready("", rules);
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        Assert.Equal([request], t.Sent);
+        t.Server(first, second);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        t.Server(later, later.Contains("303", StringComparison.Ordinal) ? later : "");
+        Assert.Equal(
+            [("ann", true), ("bob", false), ("ann", false)], t.Events.OfType<PresenceEvent>().Select(p => (p.Nick, p.IsOnline)));
+    }
+
+    [Theory]
+    [InlineData("WHOX", "WHO #a %tcuhnfar,717", ":s 354 me 717 #a u2 h2 ann G@ annacc :Ann Real")]
+    [InlineData("", "WHO #a", ":s 352 me #a u2 h2 s ann G@ :0 Ann Real")]
+    public void Learns_who_is_away_when_joining(string rules, string request, string line)
+    {
+        var t = Tester.Ready("away-notify", rules);
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me @ann", ":s 366 me #a :End");
+        Assert.Equal([request], t.Sent);
+        t.Server(line, ":s 315 me #a :End");
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+        var ann = t.Session.Snapshot("#a")!.Members.Single(m => m.User.Nick == "ann").User;
+        Assert.Equal((true, "h2", "Ann Real"), (ann.IsAway, ann.Host, ann.RealName));
+        t.Server(line);
+        Assert.Equal(rules == "WHOX" ? 0 : 1, t.Events.OfType<ServerReplyEvent>().Count());
+    }
+
+    // ---- Things particular servers do.
+
+    [Fact]
+    public void Topics_in_the_channel_list_lose_the_modes_some_servers_add()
+    {
+        var t = Tester.Ready();
+        t.Server(":s 322 me #a 5 :[+ntl 50] Real topic", ":s 322 me #b 5 :[not modes] topic");
+        Assert.Equal(["Real topic", "[not modes] topic"], t.Events.OfType<ListedChannelEvent>().Select(c => c.Topic));
+    }
+
+    [Fact]
+    public void An_old_refusal_after_getting_in_is_nothing_but_ours_is_told()
+    {
+        var t = Tester.Ready();
+        t.Server(":s 433 me other :in use");
+        Assert.Empty(t.Events);
+        t.Do(t.Session.ChangeNick("taken"));
+        t.Server(":s 447 me :Can not change nickname while on #a (+N)");
+        Assert.Equal("taken", t.One<NickRefusedEvent>().Nick);
+    }
+
+    [Fact]
+    public void An_unlabelled_copy_of_a_labelled_message_is_another_devices()
+    {
+        var t = Tester.Ready("echo-message batch labeled-response message-tags");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":me!u@h PRIVMSG #a :hi", $"@label=s{id} :me!u@h PRIVMSG #a :hi");
+        Assert.Equal([null, id], t.Events.OfType<MessageEvent>().Select(m => m.SendId));
+    }
+
+    [Theory]
+    [InlineData("BOUNCER ADDNETWORK host=x;pass=hunter2;name=y")]
+    [InlineData("ZNC *controlpanel Set Password ann hunter2")]
+    [InlineData("REGISTER * * hunter2")]
+    public void Secrets_of_bouncers_and_accounts_stay_out_of_logs(string line) =>
+        Assert.DoesNotContain("hunter2", LineRedactor.Redact(line), StringComparison.Ordinal);
+
+    [Fact]
+    public async Task Refuses_a_line_the_server_would_cut()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        await p.Arrive();
+        await Assert.ThrowsAsync<ArgumentException>(() => p.Network.SendAsync(new IrcMessage("TOPIC", "#a", new string('x', 600))));
+    }
+
+    // ---- Found by reading the code again.
+
+    [Fact]
+    public void Watches_again_after_a_bouncer_finds_another_server()
+    {
+        var t = Tester.Ready("znc.in/self-message", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Clear();
+        t.Server(":s 001 me :Welcome");
+        Assert.Empty(t.Sent);
+        t.Server(":s 005 me WATCH=100 :ok", ":s 376 me :End");
+        Assert.Equal(["WATCH +ann"], t.Sent);
+    }
+
+    [Fact]
+    public void Wants_no_more_of_a_nick_than_the_server_allows()
+    {
+        var t = new Tester();
+        t.Do(t.Session.ChangeNick("abcdefghijkl"));
+        t.Server(":s 001 abcdefghi :Hi", ":s 005 abcdefghi NICKLEN=9 :ok", ":s 376 abcdefghi :End");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void Keeps_quiet_when_only_typing_was_refused()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        t.Server(":s 404 me #a :Cannot send to channel");
+        Assert.Empty(t.Events);
+        t.Say("#a", "hi");
+        t.Clear();
+        t.Server(":s 404 me #a :Cannot send to channel");
+        t.One<SendFailedEvent>();
+        t.Server(":s 404 me #a :Cannot send to channel");
+        t.One<ServerReplyEvent>();
+    }
+
+    [Fact]
+    public void Says_at_once_that_a_long_message_was_refused()
+    {
+        var t = new Tester();
+        t.Server(
+            ":s CAP * LS :batch message-tags draft/multiline=max-bytes=4096", ":s CAP * ACK :batch message-tags draft/multiline",
+            ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        var id = Assert.Single(t.Say("#a", "one\ntwo"));
+        t.Server(":s FAIL BATCH MULTILINE_INVALID :Too long");
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+
+        // Shown when sent, as nothing would confirm it, and now known not to have arrived.
+        Assert.Equal((id, "Too long"), (t.One<SendFailedEvent>().SendId, t.One<SendFailedEvent>().Detail));
+    }
+
+    [Fact]
+    public void Gives_up_on_details_the_server_is_too_busy_for()
+    {
+        var t = Tester.Ready("away-notify");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me @ann", ":s 366 me #a :End", ":s 263 me WHO :Try again");
+        t.Clear();
+        t.Server(":s 352 me #a u2 h2 s ann G@ :0 Ann Real");
+        t.One<ServerReplyEvent>();
+    }
+
+    [Fact]
+    public async Task A_raw_nick_change_is_followed_up_like_any_other()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.SendAsync(new IrcMessage("nick", "taken"));
+        await server.Expect("NICK taken");
+        server.Send(":s 433 me taken :in use");
+        Assert.Equal("taken", (await p.Next<NickRefusedEvent>()).Nick);
+    }
+
+    [Fact]
+    public async Task Typing_is_not_said_late()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send(":s CAP * LS :message-tags", ":s CAP * ACK :message-tags", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        await p.Network.SetTypingAsync("#a", TypingState.Active);
+        Assert.Contains("+typing=active", await server.Expect("@+typing"), StringComparison.Ordinal);
+        await p.Network.SayAsync("#a", string.Join('\n', Enumerable.Repeat("x", 12)));
+        await p.Network.SetTypingAsync("#a", TypingState.Active);
+        await p.Settle();
+        for (var i = 0; i < 12; i++)
+        {
+            await p.Pass(3);
+        }
+
+        var sent = server.Received();
+        Assert.Equal(12, sent.Count(l => l.StartsWith("PRIVMSG", StringComparison.Ordinal)));
+        Assert.DoesNotContain(sent, l => l.Contains("typing", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Our_own_clock_does_not_decide_what_was_missed()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        const string Caps = "batch server-time znc.in/playback";
+        async Task Arrive(PretendConnection server)
+        {
+            await server.Expect("USER");
+            server.Send($":s CAP * LS :{Caps}", $":s CAP * ACK :{Caps}", ":s 001 me :Hi", ":s 376 me :End");
+        }
+
+        var server = await p.Accept();
+        await Arrive(server);
+        server.Send(":z PONG z " + (await server.Expect("PING"))[5..], "@time=2026-01-01T00:00:00.000Z :ann!u@h PRIVMSG me :hi");
+        await p.Next<MessageEvent>();
+        await p.Network.SayAsync("ann", "hello");
+        await p.Next<MessageEvent>();
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        server = await p.AcceptLater();
+        await Arrive(server);
+        Assert.Equal("ZNC *playback PLAY * 1767225600.000", await server.Expect("ZNC"));
+    }
+
+    [Fact]
+    public void A_device_login_never_sends_the_password_unencrypted()
+    {
+        var t = new Tester(new LoginDetails { Account = "acc", Password = "pw", Device = "pc" }, isSecure: false);
+        t.Server(":s CAP * LS :draft/persistence sasl=PLAIN", ":s CAP * ACK :draft/persistence sasl", "AUTHENTICATE +");
+        Assert.DoesNotContain(t.Sent, l => l.StartsWith("AUTHENTICATE", StringComparison.Ordinal));
+        Assert.Equal(LoginFailure.NotSafe, t.One<LoginFailedEvent>().Failure);
+    }
+
+    [Fact]
+    public void History_before_a_time_starts_at_that_time()
+    {
+        var t = Tester.Ready(Modern);
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Before, new HistoryPoint(new DateTimeOffset(2026, 12, 25, 10, 0, 5, 250, TimeSpan.Zero)), 10).Effects);
+        Assert.Equal("CHATHISTORY BEFORE #a timestamp=2026-12-25T10:00:05.250Z 10", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Another_channels_history_is_not_the_answer()
+    {
+        var t = Tester.Ready(Modern);
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server(":s BATCH +1 chathistory #b", "@batch=1 :me!u@h PART #b :gone", ":s BATCH -1");
+        Assert.Empty(t.Others);
+        Assert.Equal((true, true, "#b"), (t.One<PartedEvent>().IsHistory, t.One<PartedEvent>().IsSelf, t.One<PartedEvent>().Channel));
+        t.Server(":s BATCH +2 chathistory #A", ":s BATCH -2");
+        Assert.IsType<AnswerEffect>(Assert.Single(t.Others));
+    }
+
+    [Fact]
+    public async Task A_promise_of_encryption_ends_when_it_expires()
+    {
+        var promises = new MemorySecurePromiseStore();
+        promises.Keep("irc.test", new SecurePromise(7000, TimeSpan.FromDays(1), new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero)));
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", UseTls = false, Port = 6667 }, promises);
+        p.Network.Connect();
+        var server = await p.Accept();
+        Assert.Equal((6667, false), (server.Options.Port, server.Options.UseTls));
+        Assert.Null(promises.Find("irc.test"));
+    }
+
+    [Fact]
+    public async Task An_answer_that_cannot_be_written_does_not_end_the_connection()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Send("::odd!u@h PRIVMSG me :\x01PING 1\x01", ":ann!u@h PRIVMSG me :still here");
+        Assert.Equal("still here", (await p.Next<MessageEvent>()).Text);
+        Assert.Contains(p.Seen, e => e is LineSkippedEvent);
+        Assert.Single(await p.Network.SayAsync("#a", "a\0b"));
+        Assert.Equal("PRIVMSG #a ab", await server.Expect("PRIVMSG"));
+    }
+
+    /// <summary>Whatever a server sends, in whatever order, nothing may escape and end the connection.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Nothing_a_server_says_breaks_the_newer_parts(int seed)
+    {
+        const string Caps = "message-tags server-time batch labeled-response echo-message extended-join away-notify draft/chathistory "
+            + "draft/event-playback draft/read-marker draft/message-redaction draft/multiline=max-bytes=500,max-lines=5 "
+            + "draft/channel-rename draft/account-registration draft/persistence soju.im/bouncer-networks soju.im/search";
+        var random = new Random(seed);
+        var t = new Tester();
+        t.Server($":s CAP * LS :{Caps}", $":s CAP * ACK :{Caps}", ":s 001 me :Hi", ":s 005 me MONITOR=5 WHOX :ok", ":s 376 me :End");
+        string[] commands =
+        [
+            "PRIVMSG", "NOTICE", "TAGMSG", "JOIN", "PART", "QUIT", "NICK", "KICK", "TOPIC", "MODE", "REDACT", "MARKREAD", "RENAME", "BOUNCER",
+            "REGISTER", "VERIFY", "PERSISTENCE", "CHATHISTORY", "FAIL", "BATCH", "BATCH", "BATCH", "ACK", "PONG", "001", "005", "263", "303",
+            "315", "322", "352", "354", "366", "353", "376", "404", "433", "437", "601", "604", "730", "731",
+        ];
+        string[] words =
+        [
+            "#a", "#b", "me", "ann", "*", "", "+1", "-1", "+2", "-2", "chathistory", "draft/multiline", "draft/chathistory-targets",
+            "soju.im/search", "netsplit", "TARGETS", "NETWORK", "42", "a=b;c;=;state=x", "timestamp=2026-12-25T10:00:00.000Z", "timestamp=",
+            "+o-v", "717", "BATCH", "CHATHISTORY", "SUCCESS", "\x01ACTION x\x01", "@#a", "MONITOR=0", "WATCH", "CASEMAPPING=ascii", "PREFIX=",
+            "NICKLEN=0", "CHATHISTORY=-5", "MSGREFTYPES=", "CLIENTTAGDENY=*",
+        ];
+        string[] tags =
+        [
+            "", "", "@batch=1 ", "@batch=2 ", "@batch=1;msgid=x;+reply=y;+draft/react=z ", "@+typing=active ", "@label=s1 ", "@label=s2;batch=1 ",
+            "@time=2026-12-25T10:00:00.000Z;draft/chathistory-end ", "@time=nonsense;batch=2;draft/multiline-concat ", "@+channel-context=#a ",
+        ];
+        for (var i = 0; i < 20_000; i++)
+        {
+            var line = tags[random.Next(tags.Length)] + (random.Next(4) == 0 ? "" : random.Next(3) == 0 ? ":me!u@h " : ":ann!u@h ")
+                + commands[random.Next(commands.Length)];
+            for (var p = random.Next(5); p > 0; p--)
+            {
+                line += " " + words.Where(w => w.Length > 0).ElementAt(random.Next(words.Length - 1));
+            }
+
+            line += " :" + words[random.Next(words.Length)];
+            Assert.True(IrcMessage.TryParse(line, out var message), line);
+            Run(line, () => t.Session.Receive(message));
+            if (i % 20 == 0)
+            {
+                Run("say", () => t.Session.Say("#a", "one\ntwo", MessageKind.Message, "m").Effects);
+                Run("tick", t.Session.Tick);
+                Run("type", () => t.Session.Type("#a", (TypingState)random.Next(3)));
+                Run("watch", () => t.Session.WatchFor(["ann", "bob"]));
+                t.Clock.Advance(TimeSpan.FromSeconds(random.Next(20)));
+                if (t.Session.Has("draft/chathistory"))
+                {
+                    Run("ask", () => t.Session.AskHistory("#a", HistoryRange.Latest, null, 50).Effects);
+                }
+            }
+        }
+
+        // Every request was answered one way or another.
+        Run("lost", t.Session.ConnectionLost);
+        Assert.Equal(1000, t.Others.OfType<AnswerEffect>().Select(a => a.Id).Distinct().Count());
+
+        void Run(string what, Func<System.Collections.Immutable.ImmutableArray<SessionEffect>> action)
+        {
+            var error = Record.Exception(() =>
+            {
+                foreach (var effect in action())
+                {
+                    if (effect is SendEffect send)
+                    {
+                        Assert.All(send.Lines, l => l.ToLine());
+                    }
+                    else if (effect is RaiseEffect raise)
+                    {
+                        Assert.IsNotType<LineSkippedEvent>(raise.Event);
+                    }
+                    else
+                    {
+                        t.Others.Add(effect);
+                    }
+                }
+            });
+            Assert.True(error is null, $"seed {seed}, {what}: {error}");
+        }
+    }
+}

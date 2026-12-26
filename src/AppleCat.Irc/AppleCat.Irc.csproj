@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- An IRC client library: no interface, no Windows-only code, no other packages. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>An IRC client library for .NET: IRCv3, SASL, reconnecting and flood control.</Description>
+    <!-- It has no packages. A lock file would only record a tool that changes with the SDK. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AppleCat.Irc.Tests" />
+  </ItemGroup>
+</Project>

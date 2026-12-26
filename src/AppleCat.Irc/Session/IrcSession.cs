@@ -1,0 +1,421 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Text;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>
+/// One connection's conversation with a server, as a state machine. A line goes in; what to
+/// send and what happened come out. It does no I/O and has no threads, so it can be tested
+/// without either. Only one thread may use it at a time.
+/// </summary>
+internal sealed partial class IrcSession
+{
+    private const string History = "chathistory";
+    private const string ZncHistory = "znc.in/playback";
+    private static readonly TimeSpan OldAge = TimeSpan.FromMinutes(10);
+
+    private readonly SessionOptions _options;
+    private readonly List<SessionEffect> _effects = [];
+    private readonly NameMap<Channel> _channels = new(CaseMapping.Rfc1459);
+    private readonly NameMap<User> _users = new(CaseMapping.Rfc1459);
+    private readonly Dictionary<string, WhoisBuilder> _whois = new(StringComparer.Ordinal);
+    private readonly List<string> _motd = [];
+    private string? _user;
+    private string? _host;
+    private TimeSpan? _clockDifference;
+
+    public IrcSession(SessionOptions options)
+    {
+        _options = options;
+        Nick = options.Nick;
+        _wantedNick = options.Nick;
+    }
+
+    public string Nick { get; private set; }
+
+    public ServerRules Rules { get; private set; } = ServerRules.Default;
+
+    public bool IsRegistered { get; private set; }
+
+    public bool IsReady { get; private set; }
+
+    private DateTimeOffset Now => _options.Clock.GetUtcNow();
+
+    /// <summary>What to send as soon as the connection opens.</summary>
+    public ImmutableArray<SessionEffect> Start()
+    {
+        SendNow("CAP", "LS", "302");
+        if (_options.ServerPassword is { Length: > 0 } password)
+        {
+            SendNow("PASS", password);
+        }
+
+        SendNow("NICK", Nick);
+        SendNow("USER", OneWord(_options.UserName, "applecat"), "0", "*", OneLine(_options.RealName, _options.Nick));
+        return Take();
+    }
+
+    /// <summary>Handles a line from the server.</summary>
+    public ImmutableArray<SessionEffect> Receive(IrcMessage message)
+    {
+        if (!Batch(message))
+        {
+            HandleSafely(message, default);
+        }
+
+        return Take();
+    }
+
+    /// <summary>Looks after anything that depends on time passing. Call it every few seconds.</summary>
+    public ImmutableArray<SessionEffect> Tick()
+    {
+        ReleaseStuckBatches();
+        GiveUpOnUnconfirmedSends();
+        GiveUpOnQuestions();
+        PollIfDue();
+        return Take();
+    }
+
+    /// <summary>Goes on without the end of the greeting, for servers that never send it.</summary>
+    public ImmutableArray<SessionEffect> StopWaitingForGreeting()
+    {
+        BecomeReady(Now);
+        return Take();
+    }
+
+    /// <summary>The connection is gone. Says what became of messages on their way.</summary>
+    public ImmutableArray<SessionEffect> ConnectionLost()
+    {
+        FailAllSends("The connection was lost.");
+        while (_questions.Count > 0)
+        {
+            _effects.Add(new AnswerEffect(_questions.Dequeue().Id, [], IsEnd: false, "DISCONNECTED", "The connection was lost."));
+        }
+
+        return Take();
+    }
+
+    public ChannelSnapshot? Snapshot(string channel) => _channels.TryGet(channel, out var found) ? Snapshot(found) : null;
+
+    public ImmutableArray<string> ChannelNames => [.. _channels.Values.Select(c => c.Name)];
+
+    private ImmutableArray<SessionEffect> Take()
+    {
+        var effects = _effects.ToImmutableArray();
+        _effects.Clear();
+        return effects;
+    }
+
+    private void Raise(IrcEvent happened, DateTimeOffset time, bool isHistory = false)
+    {
+        happened = happened with { Time = time, IsHistory = isHistory || _inHistory };
+        if (_gathering is not null)
+        {
+            _gathering.Add(happened);
+        }
+        else
+        {
+            _effects.Add(new RaiseEffect(happened));
+        }
+    }
+
+    private void Send(SendPriority priority, string command, params IEnumerable<string> parameters) =>
+        _effects.Add(new SendEffect(new IrcMessage(command, parameters), priority));
+
+    private void SendNow(string command, params IEnumerable<string> parameters) =>
+        Send(SendPriority.Immediate, command, parameters);
+
+    private bool IsMe(string nick) => Rules.CaseMapping.Equals(nick, Nick);
+
+    private bool Same(string a, string b) => Rules.CaseMapping.Equals(a, b);
+
+    /// <summary>Where and when a line was sent, beyond what it says itself.</summary>
+    private readonly record struct Context(string? Label, bool InHistory, bool InNetsplit, string? Place);
+
+    private void Handle(IrcMessage message, Context context)
+    {
+        var time = TimeOf(message);
+
+        if (context.InHistory)
+        {
+            Replay(message, context, time);
+            return;
+        }
+
+        if (message.Command.Length == 3 && message.Command.All(char.IsAsciiDigit))
+        {
+            HandleNumeric(message, message.Command, context, time);
+            return;
+        }
+
+        var source = message.Source ?? new IrcSource("");
+        switch (message.Command.ToUpperInvariant())
+        {
+            case "PING": SendNow("PONG", message.Last); break;
+            case "CAP": Capabilities(message, time); break;
+            case "AUTHENTICATE": Authenticate(message[0], time); break;
+            case "PRIVMSG": Said(message, source, MessageKind.Message, context, time); break;
+            case "NOTICE": Said(message, source, MessageKind.Notice, context, time); break;
+            case "ACK": Acknowledged(LabelOf(message, context), time); break;
+            case "JOIN": Joined(message, source, time); break;
+            case "PART": Parted(message[0], source, message[1], time); break;
+            case "KICK": Kicked(message, time); break;
+            case "QUIT": Quit(source, message[0], context.InNetsplit, time); break;
+            case "NICK": ChangedNick(source, message[0], time); break;
+            case "MODE": ChangedMode(message, time); break;
+            case "TOPIC": ChangedTopic(message, source, time); break;
+            case "INVITE":
+                Raise(new InvitedEvent(message[1], message[0], message.Source, IsMe(message[0])), time);
+                break;
+            case "ACCOUNT": Change(source, u => u.Account = NullIfStar(message[0]), null, time); break;
+            case "AWAY": ChangedAway(source, message[0], time); break;
+            case "CHGHOST":
+                if (IsMe(source.Name))
+                {
+                    (_user, _host) = (message[0], message[1]);
+                }
+
+                Change(source, u => (u.Name, u.Host) = (message[0], message[1]), null, time);
+                break;
+            case "SETNAME": Change(source, u => u.RealName = message[0], null, time); break;
+            case "FAIL" or "WARN" or "NOTE": StandardReply(message, context, time); break;
+            case "ERROR":
+                Raise(new ServerReplyEvent(ReplySeverity.Error, "ERROR", [], message.Last), time);
+                break;
+            case "PONG":
+                if (message.Last == PlaybackMark)
+                {
+                    Raise(new PlaybackEndedEvent(), time);
+                }
+
+                break;
+            case "TAGMSG": Tagged(message, source, context, time); break;
+            case "REDACT": Redacted(message, time); break;
+            case "MARKREAD": ReadUpTo(message, time); break;
+            case "RENAME": Renamed(message, time); break;
+            case "BOUNCER": HandleBouncer(message, time); break;
+            case "REGISTER" or "VERIFY": Registered(message, time); break;
+            case "PERSISTENCE":
+                Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), message[2].Equals("ON", StringComparison.OrdinalIgnoreCase)), time);
+                break;
+            case "CHATHISTORY" when _gathering is not null && message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
+                if (DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
+                {
+                    Raise(new ConversationFoundEvent(message[1]), last);
+                }
+
+                break;
+            default:
+                Raise(new ServerReplyEvent(ReplySeverity.Info, message.Command.ToUpperInvariant(), message.Parameters, ""), time);
+                break;
+        }
+    }
+
+    private DateTimeOffset TimeOf(IrcMessage message)
+    {
+        if (!message.Tags.TryGetValue("time", out var text)
+            || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
+        {
+            return Now;
+        }
+
+        // The smallest delay seen is the difference between the two clocks, near enough.
+        var difference = Now - time;
+        if (_clockDifference is null || difference < _clockDifference)
+        {
+            _clockDifference = difference;
+        }
+
+        return time;
+    }
+
+    /// <summary>True for a line sent long before the server's present, replayed without saying so.</summary>
+    private bool IsOld(IrcMessage message, DateTimeOffset time) =>
+        message.Tags.ContainsKey("time") && Now - time - (_clockDifference ?? TimeSpan.Zero) > OldAge;
+
+    private static string? LabelOf(IrcMessage message, Context context) =>
+        message.Tags.TryGetValue("label", out var label) ? label : context.Label;
+
+    private static string? NullIfStar(string text) => text is "*" or "" ? null : text;
+
+    private static string OneLine(string? text, string otherwise)
+    {
+        var line = string.Concat((text ?? "").Where(c => c is not ('\r' or '\n' or '\0'))).Trim();
+        return line.Length > 0 ? line : otherwise;
+    }
+
+    private static string OneWord(string? text, string otherwise)
+    {
+        var word = string.Concat((text ?? "").Where(c => !char.IsWhiteSpace(c) && !char.IsControl(c) && c is not ('@' or '!'))).TrimStart(':');
+        return word.Length > 0 ? word : otherwise;
+    }
+
+    // ---- Batches: lines the server groups together.
+
+    private const int MostBatchedLines = 20_000;
+    private static readonly TimeSpan LongestBatch = TimeSpan.FromSeconds(30);
+    private readonly Dictionary<string, OpenBatch> _batches = new(StringComparer.Ordinal);
+    private int _batchedLines;
+
+    /// <summary>A group of lines still arriving. Items are lines and inner batches, in order.</summary>
+    private sealed class OpenBatch(IrcMessage opening, OpenBatch? parent, long startedAt)
+    {
+        public IrcMessage Opening { get; } = opening;
+
+        public string Type { get; } = opening[1];
+
+        /// <summary>The conversation it belongs to, for the kinds that say.</summary>
+        public string Place { get; } = opening[2];
+
+        public OpenBatch? Parent { get; } = parent;
+
+        public string? Label { get; } = opening.Tags.GetValueOrDefault("label");
+
+        public long StartedAt { get; } = startedAt;
+
+        public List<object> Items { get; } = [];
+
+        public OpenBatch Outermost => Parent?.Outermost ?? this;
+
+        /// <summary>It grew too big or took too long, so its lines are handled as they come.</summary>
+        public bool IsReleased { get; set; }
+
+        public Context Context
+        {
+            get
+            {
+                var outer = Parent?.Context ?? default;
+                return new Context(
+                    Label ?? outer.Label,
+                    outer.InHistory || Type is History or ZncHistory or Found,
+                    outer.InNetsplit || Type == "netsplit",
+                    outer.Place ?? (Type is History or ZncHistory && Place.Length > 0 ? Place : null));
+            }
+        }
+    }
+
+    /// <summary>Keeps a line that belongs to a batch. Returns false for one to handle now.</summary>
+    private bool Batch(IrcMessage message)
+    {
+        var parent = message.Tags.TryGetValue("batch", out var reference) ? _batches.GetValueOrDefault(reference) : null;
+        if (!message.Command.Equals("BATCH", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parent is null)
+            {
+                return false;
+            }
+
+            if (parent.Outermost.IsReleased)
+            {
+                HandleSafely(message, parent.Context);
+                return true;
+            }
+
+            parent.Items.Add(message);
+            if (++_batchedLines > MostBatchedLines)
+            {
+                foreach (var open in _batches.Values.ToList())
+                {
+                    Release(open.Outermost);
+                }
+            }
+
+            return true;
+        }
+
+        var name = message[0];
+        if (name.StartsWith('+') && name.Length > 1)
+        {
+            var batch = new OpenBatch(message, parent, _options.Clock.GetTimestamp());
+            _batches[name[1..]] = batch;
+            parent?.Items.Add(batch);
+        }
+        else if (name.StartsWith('-') && _batches.Remove(name[1..], out var ended) && ended.Parent is null)
+        {
+            Release(ended);
+        }
+
+        return true;
+    }
+
+    private void Release(OpenBatch batch)
+    {
+        if (batch.IsReleased)
+        {
+            return;
+        }
+
+        batch.IsReleased = true;
+        if (!IsAnswer(batch))
+        {
+            HandleItems(batch);
+            return;
+        }
+
+        var isEnd = batch.Items.Count == 0 || batch.Opening.Tags.ContainsKey("draft/chathistory-end");
+        var gathered = _gathering = ImmutableArray.CreateBuilder<IrcEvent>();
+        try
+        {
+            HandleItems(batch);
+        }
+        finally
+        {
+            _gathering = null;
+        }
+
+        Answer(gathered.ToImmutable(), isEnd);
+    }
+
+    private void HandleItems(OpenBatch batch)
+    {
+        if (batch.Type == Multiline)
+        {
+            _batchedLines -= batch.Items.Count;
+            if (Whole(batch) is { } whole)
+            {
+                HandleSafely(whole, batch.Context);
+            }
+
+            batch.Items.Clear();
+            return;
+        }
+
+        foreach (var item in batch.Items)
+        {
+            if (item is OpenBatch inner)
+            {
+                HandleItems(inner);
+            }
+            else
+            {
+                _batchedLines--;
+                HandleSafely((IrcMessage)item, batch.Context);
+            }
+        }
+
+        batch.Items.Clear();
+    }
+
+    // One bad line in a batch mustn't take the others with it.
+    private void HandleSafely(IrcMessage message, Context context)
+    {
+        try
+        {
+            Handle(message, context);
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+        {
+            Raise(new LineSkippedEvent(message.Command, e.Message), Now);
+        }
+    }
+
+    private void ReleaseStuckBatches()
+    {
+        foreach (var batch in _batches.Values.Where(b => _options.Clock.GetElapsedTime(b.StartedAt) > LongestBatch).ToList())
+        {
+            Release(batch.Outermost);
+        }
+    }
+}

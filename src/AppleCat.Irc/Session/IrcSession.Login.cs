@@ -1,0 +1,530 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Sasl;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>Getting in: capabilities, logging in, and finding a free nick.</summary>
+internal sealed partial class IrcSession
+{
+    private const int MostNickTries = 12;
+    private const int MostChallengeLength = 65536;
+
+    /// <summary>The capabilities this library understands. Others are never asked for.</summary>
+    private static readonly ImmutableArray<string> Understood =
+    [
+        "message-tags", "server-time", "batch", "labeled-response", "echo-message", "standard-replies",
+        "cap-notify", "multi-prefix", "userhost-in-names", "extended-join", "account-notify", "account-tag",
+        "away-notify", "chghost", "setname", "invite-notify", "extended-monitor",
+        "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
+        "draft/channel-rename", "draft/account-registration", "draft/persistence",
+        "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found,
+        "znc.in/self-message", "znc.in/playback",
+    ];
+
+    private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<List<string>> _requests = [];
+    private readonly HashSet<string> _methodsTried = new(StringComparer.Ordinal);
+    private ImmutableArray<string> _methodsNamed = [];
+    private bool _listed;
+    private bool _negotiationEnded;
+    private bool _loginSettled;
+    private bool _isEnding;
+    private string? _account;
+    private SaslExchange? _login;
+    private string _challenge = "";
+    private string _wantedNick;
+    private int _nickTries;
+
+    public bool Has(string capability) => _enabled.Contains(capability);
+
+    public string? Account => _account;
+
+    private void Capabilities(IrcMessage message, DateTimeOffset time)
+    {
+        var names = message.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        switch (message[1].ToUpperInvariant())
+        {
+            case "LS":
+                Offer(names);
+                if (message.Parameters.Length < 4 || message[2] != "*")
+                {
+                    _listed = true;
+                    Request();
+                    EndNegotiationIfDone(time);
+                }
+
+                break;
+
+            case "NEW":
+                Offer(names);
+                Request();
+                break;
+
+            case "DEL":
+                foreach (var name in names)
+                {
+                    // The specification has us ignore attempts to take this one back.
+                    if (name != "sts")
+                    {
+                        _offered.Remove(name);
+                        _enabled.Remove(name);
+                    }
+                }
+
+                RaiseCapabilities(time);
+                break;
+
+            case "ACK":
+                foreach (var name in names)
+                {
+                    if (name.StartsWith('-'))
+                    {
+                        _enabled.Remove(name[1..]);
+                    }
+                    else
+                    {
+                        _enabled.Add(name);
+                    }
+
+                    foreach (var request in _requests)
+                    {
+                        request.RemoveAll(r => r.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+
+                _requests.RemoveAll(r => r.Count == 0);
+                RaiseCapabilities(time);
+                if (names.Contains("sasl"))
+                {
+                    StartLogin(time);
+                }
+
+                EndNegotiationIfDone(time);
+                break;
+
+            case "NAK":
+                Refused(names);
+                EndNegotiationIfDone(time);
+                break;
+        }
+    }
+
+    private void Offer(string[] names)
+    {
+        foreach (var entry in names)
+        {
+            var equals = entry.IndexOf('=', StringComparison.Ordinal);
+            var name = equals < 0 ? entry : entry[..equals];
+            var value = equals < 0 ? "" : entry[(equals + 1)..];
+            _offered[name] = value;
+            if (name == "sts")
+            {
+                TransportSecurity(value);
+            }
+            else if (name == "sasl" && IsRegistered && _account is null)
+            {
+                // Logins are back after being away: worth a fresh try.
+                _loginSettled = false;
+                _methodsTried.Clear();
+            }
+        }
+    }
+
+    private void TransportSecurity(string value)
+    {
+        var parts = value.Split(',').Select(p => p.Split('=', 2)).Where(p => p.Length == 2)
+            .GroupBy(p => p[0], StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First()[1], StringComparer.Ordinal);
+        if (_options.IsSecure)
+        {
+            if (long.TryParse(parts.GetValueOrDefault("duration"), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+            {
+                _effects.Add(new StaySecureEffect(TimeSpan.FromSeconds(Math.Min(seconds, 10L * 366 * 24 * 3600))));
+            }
+        }
+        else if (int.TryParse(parts.GetValueOrDefault("port"), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            && port is > 0 and < 65536)
+        {
+            _isEnding = true;
+            _effects.Add(new UpgradeEffect(port));
+        }
+    }
+
+    private void Request()
+    {
+        if (_isEnding)
+        {
+            return;
+        }
+
+        var wanted = Understood.Where(c => _offered.ContainsKey(c) && !_enabled.Contains(c)).ToList();
+        if (_options.Login is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
+        {
+            wanted.Add("sasl");
+        }
+
+        if (_offered.ContainsKey("draft/chathistory"))
+        {
+            // Ergo has both, and this way of doing it is the poorer one.
+            wanted.RemoveAll(c => c.StartsWith("znc.in/", StringComparison.Ordinal));
+        }
+
+        wanted.RemoveAll(c => _requests.Any(r => r.Contains(c)));
+
+        // Short enough for any server's line, with room for its answer's longer start.
+        List<string> request = [];
+        foreach (var name in wanted)
+        {
+            if (request.Sum(c => c.Length + 1) + name.Length > 350)
+            {
+                Ask(request);
+                request = [];
+            }
+
+            request.Add(name);
+        }
+
+        if (request.Count > 0)
+        {
+            Ask(request);
+        }
+    }
+
+    private void Ask(List<string> request)
+    {
+        _requests.Add(request);
+        SendNow("CAP", "REQ", string.Join(' ', request));
+    }
+
+    // Servers refuse a whole request for one capability in it, so ask for each alone. They may
+    // also cut the refused list short, so go by order too: answers come in the order we asked.
+    private void Refused(string[] names)
+    {
+        var request = _requests.Find(r => names.Length > 0 && r.Contains(names[0])) ?? _requests.FirstOrDefault();
+        if (request is null)
+        {
+            return;
+        }
+
+        _requests.Remove(request);
+        if (request.Count > 1)
+        {
+            foreach (var name in request)
+            {
+                Ask([name]);
+            }
+        }
+        else
+        {
+            _offered.Remove(request[0]);
+        }
+    }
+
+    private void RaiseCapabilities(DateTimeOffset time) =>
+        Raise(new CapabilitiesChangedEvent([.. _enabled]), time);
+
+    /// <summary>The only place that ends negotiation: every request answered and no login left to do.</summary>
+    private void EndNegotiationIfDone(DateTimeOffset time)
+    {
+        if (_negotiationEnded || _isEnding || IsRegistered || !_listed || _requests.Count > 0 || _login is not null)
+        {
+            return;
+        }
+
+        if (_options.Login is not null && !_loginSettled)
+        {
+            // Nothing to ask and no exchange running, so there was never a login to be had.
+            LoginFailed(LoginFailure.NotOffered, "", time);
+            if (_isEnding)
+            {
+                return;
+            }
+        }
+
+        _negotiationEnded = true;
+        if (_options.BouncerNetworkId is { } network && Has("soju.im/bouncer-networks"))
+        {
+            SendNow("BOUNCER", "BIND", network);
+        }
+
+        SendNow("CAP", "END");
+    }
+
+    // ---- Logging in.
+
+    private void StartLogin(DateTimeOffset time)
+    {
+        if (_options.Login is not { } details || _login is not null || _loginSettled)
+        {
+            return;
+        }
+
+        var methods = _methodsNamed.IsEmpty
+            ? [.. _offered.GetValueOrDefault("sasl", "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]
+            : _methodsNamed;
+        bool Offered(string method) => !_methodsTried.Contains(method)
+            && (methods.IsEmpty || methods.Contains(method, StringComparer.OrdinalIgnoreCase));
+
+        if (details.UseClientCertificate)
+        {
+            _login = Offered("EXTERNAL") ? new ExternalExchange() : null;
+        }
+        else if (details.Password is { Length: > 0 } password)
+        {
+            // Strongest first. An older server that names no methods gets the ones that never
+            // send the password before the one that does.
+            // Only a server like this knows account@device, and only in this method.
+            var device = details.Device is { Length: > 0 } name && Has("draft/persistence") && Offered("PLAIN") ? "@" + name : "";
+            _login = device.Length > 0 && _options.IsPrivate ? new PlainExchange(details.Account + device, password)
+                : Offered("SCRAM-SHA-512") && !methods.IsEmpty ? new ScramExchange(HashAlgorithmName.SHA512, details.Account, password)
+                : Offered("SCRAM-SHA-256") ? new ScramExchange(HashAlgorithmName.SHA256, details.Account, password)
+                : Offered("PLAIN") && _options.IsPrivate ? new PlainExchange(details.Account, password)
+                : null;
+            if (_login is null && Offered("PLAIN"))
+            {
+                LoginFailed(LoginFailure.NotSafe, "", time);
+                return;
+            }
+        }
+
+        if (_login is null)
+        {
+            LoginFailed(LoginFailure.NoUsableMethod, string.Join(", ", methods), time);
+            return;
+        }
+
+        _challenge = "";
+        _methodsTried.Add(_login.Mechanism);
+        SendNow("AUTHENTICATE", _login.Mechanism);
+    }
+
+    private void Authenticate(string part, DateTimeOffset time)
+    {
+        if (_login is null)
+        {
+            return;
+        }
+
+        if (part != "+")
+        {
+            _challenge += part;
+        }
+
+        // A full-length part means more is coming.
+        if (part.Length == 400 && _challenge.Length < MostChallengeLength)
+        {
+            return;
+        }
+
+        byte[] answer;
+        try
+        {
+            answer = _login.Respond(Convert.FromBase64String(_challenge));
+        }
+        catch (Exception e) when (e is SaslException or FormatException)
+        {
+            _login = null;
+            SendNow("AUTHENTICATE", "*");
+            LoginFailed(LoginFailure.ServerNotProven, e.Message, time);
+            return;
+        }
+
+        _challenge = "";
+        var text = Convert.ToBase64String(answer);
+        for (var i = 0; i < text.Length; i += 400)
+        {
+            SendNow("AUTHENTICATE", text[i..Math.Min(i + 400, text.Length)]);
+        }
+
+        if (text.Length % 400 == 0)
+        {
+            SendNow("AUTHENTICATE", "+");
+        }
+    }
+
+    private void LoginSucceeded(string detail, DateTimeOffset time)
+    {
+        if (_login is null)
+        {
+            return;
+        }
+
+        var proven = _login.IsComplete;
+        _login = null;
+        if (!proven)
+        {
+            LoginFailed(LoginFailure.ServerNotProven, detail, time);
+            return;
+        }
+
+        _loginSettled = true;
+        SetOwnAccount(_account ?? _options.Login!.Account, time);
+        EndNegotiationIfDone(time);
+    }
+
+    private void LoginRefused(string detail, DateTimeOffset time)
+    {
+        if (_login is null)
+        {
+            return;
+        }
+
+        var tried = _login.Mechanism;
+        _login = null;
+        var hadList = _offered.GetValueOrDefault("sasl", "").Length > 0;
+        if (!hadList && !_methodsNamed.Contains(tried, StringComparer.OrdinalIgnoreCase))
+        {
+            // It never said what it takes, or has only now said it isn't this. Try the next.
+            StartLogin(time);
+        }
+        else
+        {
+            LoginFailed(LoginFailure.Refused, detail, time);
+        }
+
+        EndNegotiationIfDone(time);
+    }
+
+    private void LoginFailed(LoginFailure failure, string detail, DateTimeOffset time)
+    {
+        _loginSettled = true;
+        Raise(new LoginFailedEvent(failure, detail), time);
+        if (!IsRegistered && !_isEnding && _options.Login is { IsOptional: false })
+        {
+            _isEnding = true;
+            _effects.Add(new EndEffect(
+                failure == LoginFailure.NotOffered ? SessionEnd.LoginUnavailable : SessionEnd.LoginFailed, detail));
+        }
+    }
+
+    private void SetOwnAccount(string? account, DateTimeOffset time)
+    {
+        if (_account != account)
+        {
+            _account = account;
+            Raise(new OwnAccountChangedEvent(account), time);
+        }
+    }
+
+    // ---- Being let in.
+
+    private void Welcome(IrcMessage message, DateTimeOffset time)
+    {
+        if (IsRegistered)
+        {
+            // A bouncer says this again when its own connection comes back: the server behind it
+            // may be another one, but our channels follow on their own.
+            _rulesAreStale = _watchingIsStale = true;
+            _online.Clear();
+            if (message[0].Length > 0 && !IsMe(message[0]))
+            {
+                ChangedNick(new IrcSource(Nick), message[0], time);
+            }
+
+            return;
+        }
+
+        if (_options.Login is not null && !_loginSettled)
+        {
+            // Let in by a server that never heard of logging in.
+            LoginFailed(LoginFailure.NotOffered, "", time);
+            if (_isEnding)
+            {
+                return;
+            }
+        }
+
+        IsRegistered = true;
+        Nick = message[0].Length > 0 ? message[0] : Nick;
+
+        // The greeting often ends with nick!user@host. Later lines correct it if not.
+        var last = IrcSource.Parse(message.Last[(message.Last.LastIndexOf(' ') + 1)..]);
+        if (last.User is not null && last.Host is not null && IsMe(last.Name))
+        {
+            (_user, _host) = (last.User, last.Host);
+        }
+
+        Raise(new RegisteredEvent(Nick), time);
+    }
+
+    private void BecomeReady(DateTimeOffset time)
+    {
+        if (IsRegistered && !IsReady)
+        {
+            IsReady = true;
+            Raise(new ReadyEvent(), time);
+            UpdateWatching();
+        }
+        else if (_watchingIsStale)
+        {
+            _watchingIsStale = false;
+            UpdateWatching();
+        }
+    }
+
+    // ---- Nicks.
+
+    private void NickRefused(IrcMessage message, bool isTaken, DateTimeOffset time)
+    {
+        var refused = message.Parameters.Length > 2 ? message[1] : Nick;
+        if (IsRegistered || _isEnding)
+        {
+            // Quiet when only we wanted it, or when it is an old answer from before we got in.
+            if (_nickAskedFor is not null)
+            {
+                Raise(new NickRefusedEvent(_nickAskedFor, null, message.Last), time);
+            }
+
+            _nickAskedFor = null;
+            _isRegaining = false;
+            return;
+        }
+
+        if (++_nickTries > MostNickTries)
+        {
+            _isEnding = true;
+            Raise(new NickRefusedEvent(refused, null, message.Last), time);
+            _effects.Add(new EndEffect(SessionEnd.NoNickAccepted, message.Last));
+            return;
+        }
+
+        Nick = NextNick(isTaken);
+        Raise(new NickRefusedEvent(refused, Nick, message.Last), time);
+        SendNow("NICK", Nick);
+    }
+
+    private string NextNick(bool isTaken)
+    {
+        var index = _nickTries - 1;
+        if (index < _options.OtherNicks.Length)
+        {
+            return _options.OtherNicks[index];
+        }
+
+        // Nine characters suit the oldest servers. A nick refused for its spelling won't get
+        // better with a number on it, so then use one that is fine anywhere.
+        var digits = _options.Random.Next(100, 1000).ToString(CultureInfo.InvariantCulture);
+        return isTaken ? _options.Nick[..Math.Min(6, _options.Nick.Length)] + digits : "Guest" + digits;
+    }
+
+    private bool _isRegaining;
+    private string? _nickAskedFor;
+
+    private bool NeedsNick => IsReady && !IsBouncer && !Same(Nick, _wantedNick)
+
+        // Some servers cut a nick that is too long. This is the most of it we can have.
+        && !(Nick.Length == Rules.NickLength && _wantedNick.StartsWith(Nick, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Someone's nick may just have become free.</summary>
+    private void NickIsFree(string nick)
+    {
+        if (NeedsNick && Same(nick, _wantedNick))
+        {
+            _isRegaining = true;
+            Send(SendPriority.Automatic, "NICK", _wantedNick);
+        }
+    }
+}

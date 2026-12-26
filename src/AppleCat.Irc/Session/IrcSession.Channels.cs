@@ -1,0 +1,383 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>Who is where: channels, their people, and changes to them.</summary>
+internal sealed partial class IrcSession
+{
+    /// <summary>A person we can see, because we share a channel.</summary>
+    private sealed class User(string nick)
+    {
+        public string Nick { get; set; } = nick;
+
+        public string? Name { get; set; }
+
+        public string? Host { get; set; }
+
+        public string? Account { get; set; }
+
+        public string? RealName { get; set; }
+
+        public bool IsAway { get; set; }
+
+        public UserInfo Info => new(Nick, Name, Host, Account, RealName, IsAway);
+
+        public void Learn(IrcSource source)
+        {
+            Name = source.User ?? Name;
+            Host = source.Host ?? Host;
+        }
+    }
+
+    private sealed class Channel(string name, CaseMapping mapping)
+    {
+        public string Name { get; } = name;
+
+        public string? Topic { get; set; }
+
+        /// <summary>We have just joined, so the coming list of names is the first.</summary>
+        public bool IsNew { get; set; } = true;
+
+        /// <summary>People's nicks and status symbols.</summary>
+        public NameMap<string> Members { get; } = new(mapping);
+    }
+
+    // Names being listed, by channel. Kept apart until the list ends, so nobody sees half of one.
+    private readonly NameMap<NameMap<string>> _listing = new(CaseMapping.Rfc1459);
+
+    private void Joined(IrcMessage message, IrcSource source, DateTimeOffset time)
+    {
+        // Old servers put several channels on one line.
+        foreach (var name in message[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var isSelf = IsMe(source.Name);
+            if (isSelf)
+            {
+                (_user, _host) = (source.User ?? _user, source.Host ?? _host);
+                _listing.Remove(name);
+                if (_channels.TryGet(name, out var known))
+                {
+                    // A bouncer that got its own connection back joins us to where we are.
+                    known.IsNew = true;
+                    continue;
+                }
+
+                _channels[name] = new Channel(name, Rules.CaseMapping);
+            }
+
+            if (!_channels.TryGet(name, out var channel))
+            {
+                continue;
+            }
+
+            var user = Meet(source);
+            if (Has("extended-join") && message.Parameters.Length >= 3)
+            {
+                user.Account = NullIfStar(message[1]);
+                user.RealName = message[2];
+            }
+
+            channel.Members[user.Nick] = "";
+            Raise(new JoinedEvent(channel.Name, user.Info, isSelf), time);
+        }
+    }
+
+    private void Parted(string channels, IrcSource source, string reason, DateTimeOffset time)
+    {
+        foreach (var name in channels.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (_channels.TryGet(name, out var channel))
+            {
+                var user = InfoOf(source);
+                Leave(channel, source.Name);
+                Raise(new PartedEvent(channel.Name, user, reason, IsMe(source.Name)), time);
+            }
+        }
+    }
+
+    private void Kicked(IrcMessage message, DateTimeOffset time)
+    {
+        if (_channels.TryGet(message[0], out var channel))
+        {
+            Leave(channel, message[1]);
+            Raise(new KickedEvent(channel.Name, message[1], message.Source, message[2], IsMe(message[1])), time);
+        }
+    }
+
+    private void Quit(IrcSource source, string reason, bool inNetsplit, DateTimeOffset time)
+    {
+        var user = InfoOf(source);
+        var shared = SharedWith(source.Name);
+        foreach (var channel in shared)
+        {
+            channel.Members.Remove(source.Name);
+        }
+
+        _users.Remove(source.Name);
+        Raise(new QuitEvent(user, reason, [.. shared.Select(c => c.Name)], inNetsplit || IsNetsplit(reason)), time);
+        NickIsFree(source.Name);
+    }
+
+    // Servers put "Quit: " before what people type, so only a real split has just two server names.
+    private static bool IsNetsplit(string reason)
+    {
+        var servers = reason.Split(' ');
+        return servers.Length == 2 && servers.All(s =>
+            s.IndexOf('.', StringComparison.Ordinal) > 0 && !s.EndsWith('.')
+            && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or '*'));
+    }
+
+    private void ChangedNick(IrcSource source, string newNick, DateTimeOffset time)
+    {
+        if (newNick.Length == 0)
+        {
+            return;
+        }
+
+        var isSelf = IsMe(source.Name);
+        var shared = SharedWith(source.Name);
+        foreach (var channel in shared)
+        {
+            channel.Members.Remove(source.Name, out var status);
+            channel.Members[newNick] = status ?? "";
+        }
+
+        if (_users.Remove(source.Name, out var user))
+        {
+            user.Nick = newNick;
+            _users[newNick] = user;
+        }
+
+        if (isSelf)
+        {
+            Nick = newNick;
+            (_nickAskedFor, _isRegaining) = (null, false);
+            UpdateWatching();
+        }
+
+        Raise(new NickChangedEvent(source.Name, newNick, [.. shared.Select(c => c.Name)], isSelf), time);
+        if (!isSelf && !Same(source.Name, newNick))
+        {
+            NickIsFree(source.Name);
+        }
+    }
+
+    private void ChangedMode(IrcMessage message, DateTimeOffset time)
+    {
+        var target = message[0];
+        if (!Rules.IsChannel(target))
+        {
+            if (IsMe(target))
+            {
+                Raise(new OwnModeChangedEvent(ModeChange.ParseUser(message[1])), time);
+            }
+
+            return;
+        }
+
+        var changes = ModeChange.ParseChannel(message[1], message.Parameters.Skip(2), Rules);
+        if (!_channels.TryGet(target, out var channel))
+        {
+            return;
+        }
+
+        var affected = new List<string>();
+        foreach (var change in changes)
+        {
+            if (change is { Kind: ModeKind.Status, Value: { } nick } && channel.Members.TryGet(nick, out var status))
+            {
+                var symbol = Rules.StatusSymbols[Rules.StatusModes.IndexOf(change.Mode, StringComparison.Ordinal)];
+                var held = status.Where(s => s != symbol).Concat(change.IsAdded ? [symbol] : []);
+                channel.Members[_users.TryGet(nick, out var user) ? user.Nick : nick] = InOrder(held);
+                if (!affected.Contains(nick, Rules.CaseMapping))
+                {
+                    affected.Add(nick);
+                }
+            }
+        }
+
+        Raise(
+            new ChannelModeChangedEvent(channel.Name, message.Source, changes, [.. affected.Select(n => Member(channel, n))]),
+            time);
+    }
+
+    private void ChangedTopic(IrcMessage message, IrcSource source, DateTimeOffset time)
+    {
+        var topic = message.Last.Length > 0 && message.Parameters.Length > 1 ? message.Last : null;
+        if (_channels.TryGet(message[0], out var channel))
+        {
+            channel.Topic = topic;
+            Raise(new TopicEvent(channel.Name, topic, source.Name, IsNew: true), time);
+        }
+    }
+
+    private void ChangedAway(IrcSource source, string reason, DateTimeOffset time) =>
+        Change(source, u => u.IsAway = reason.Length > 0, reason.Length > 0 ? reason : null, time);
+
+    private void Change(IrcSource source, Action<User> change, string? awayReason, DateTimeOffset time)
+    {
+        if (!_users.TryGet(source.Name, out var user))
+        {
+            return;
+        }
+
+        var before = user.Info;
+        change(user);
+        if (user.Info != before || awayReason is not null)
+        {
+            Raise(new UserChangedEvent(before, user.Info, awayReason), time);
+        }
+    }
+
+    // ---- The list of names.
+
+    private void ListNames(string channelName, string names)
+    {
+        if (!_listing.TryGet(channelName, out var list))
+        {
+            _listing[channelName] = list = new NameMap<string>(Rules.CaseMapping);
+        }
+
+        foreach (var entry in names.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var end = 0;
+            while (end < entry.Length && Rules.StatusSymbols.Contains(entry[end], StringComparison.Ordinal))
+            {
+                end++;
+            }
+
+            var source = IrcSource.Parse(entry[end..]);
+            if (source.Name.Length == 0)
+            {
+                continue;
+            }
+
+            list[source.Name] = InOrder(entry[..end]);
+            if (_channels.Contains(channelName))
+            {
+                Meet(source);
+            }
+        }
+    }
+
+    private void NamesEnded(string channelName, DateTimeOffset time)
+    {
+        if (!_listing.Remove(channelName, out var list))
+        {
+            list = new NameMap<string>(Rules.CaseMapping);
+        }
+
+        if (!_channels.TryGet(channelName, out var channel))
+        {
+            // A channel we asked about without being in it.
+            Raise(new MembersEvent(channelName, [.. list.Select(m => new ChannelMember(new UserInfo(m.Key), m.Value))]), time);
+            return;
+        }
+
+        if (list.Count > 0)
+        {
+            var gone = channel.Members.Select(m => m.Key).Where(n => !list.Contains(n)).ToList();
+            foreach (var nick in gone)
+            {
+                Leave(channel, nick);
+            }
+
+            foreach (var (nick, status) in list)
+            {
+                channel.Members[nick] = status;
+            }
+        }
+
+        Raise(new MembersEvent(channel.Name, Snapshot(channel).Members), time);
+        if (channel.IsNew)
+        {
+            channel.IsNew = false;
+            AskWho(channel);
+        }
+    }
+
+    // ---- Helpers.
+
+    private User Meet(IrcSource source)
+    {
+        if (!_users.TryGet(source.Name, out var user))
+        {
+            _users[source.Name] = user = new User(source.Name);
+        }
+
+        user.Learn(source);
+        return user;
+    }
+
+    private UserInfo InfoOf(IrcSource source)
+    {
+        if (!_users.TryGet(source.Name, out var user))
+        {
+            return new UserInfo(source.Name, source.User, source.Host);
+        }
+
+        user.Learn(source);
+        return user.Info;
+    }
+
+    private void Leave(Channel channel, string nick)
+    {
+        if (IsMe(nick))
+        {
+            _channels.Remove(channel.Name);
+            _listing.Remove(channel.Name);
+            foreach (var (member, _) in channel.Members)
+            {
+                ForgetIfUnseen(member);
+            }
+        }
+        else
+        {
+            channel.Members.Remove(nick);
+            ForgetIfUnseen(nick);
+        }
+    }
+
+    // Without a shared channel the server stops telling us about someone, so what we know goes stale.
+    private void ForgetIfUnseen(string nick)
+    {
+        if (!_channels.Values.Any(c => c.Members.Contains(nick)))
+        {
+            _users.Remove(nick);
+        }
+    }
+
+    private List<Channel> SharedWith(string nick) => [.. _channels.Values.Where(c => c.Members.Contains(nick))];
+
+    private string InOrder(IEnumerable<char> symbols) =>
+        string.Concat(symbols.Distinct().OrderBy(s => Rules.StatusSymbols.IndexOf(s, StringComparison.Ordinal)));
+
+    private ChannelMember Member(Channel channel, string nick) => new(
+        _users.TryGet(nick, out var user) ? user.Info : new UserInfo(nick),
+        channel.Members.TryGet(nick, out var status) ? status : "");
+
+    private ChannelSnapshot Snapshot(Channel channel) =>
+        new(channel.Name, channel.Topic, [.. channel.Members.Select(m => Member(channel, m.Key))]);
+
+    private void UseRules(ServerRules rules, DateTimeOffset time)
+    {
+        Rules = rules;
+        _channels.Use(rules.CaseMapping);
+        _users.Use(rules.CaseMapping);
+        _listing.Use(rules.CaseMapping);
+        _online.Use(rules.CaseMapping);
+        _askedWho.Use(rules.CaseMapping);
+        foreach (var channel in _channels.Values)
+        {
+            channel.Members.Use(rules.CaseMapping);
+        }
+
+        Raise(new ServerRulesChangedEvent(rules), time);
+    }
+
+    private static DateTimeOffset? UnixTime(string text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds is > 0 and < 253402300800
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
+}

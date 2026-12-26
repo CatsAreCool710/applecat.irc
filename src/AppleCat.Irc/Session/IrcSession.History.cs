@@ -1,0 +1,244 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>What was said before: asking for it, and showing it without touching what is.</summary>
+internal sealed partial class IrcSession
+{
+    private const string Conversations = "draft/chathistory-targets";
+    private const string Found = "soju.im/search";
+    private const string PlaybackMark = "applecat-played";
+    private static readonly TimeSpan AnswerQuestionWithin = TimeSpan.FromSeconds(60);
+
+    private readonly Queue<Question> _questions = new();
+    private long _lastQuestionId;
+    private bool _inHistory;
+    private ImmutableArray<IrcEvent>.Builder? _gathering;
+
+    /// <summary>
+    /// A request answered by a batch. They go one at a time, since the batches don't say which
+    /// request they are for.
+    /// </summary>
+    private sealed record Question(long Id, IrcMessage Message, string BatchType, string? Place)
+    {
+        public long? AskedAt { get; set; }
+    }
+
+    public (long Id, ImmutableArray<SessionEffect> Effects) AskHistory(string conversation, HistoryRange range, HistoryPoint? point, int limit)
+    {
+        CheckTarget(conversation);
+        Need("draft/chathistory");
+        if (point is null && range != HistoryRange.Latest)
+        {
+            throw new ArgumentNullException(nameof(point));
+        }
+
+        var most = Rules.HistoryLimit is { } allowed ? Math.Min(limit, allowed) : limit;
+        return Ask(
+            new IrcMessage("CHATHISTORY", range.ToString().ToUpperInvariant(), conversation, Selector(point, range), Number(most)),
+            History, conversation);
+    }
+
+    public (long Id, ImmutableArray<SessionEffect> Effects) AskConversations(DateTimeOffset from, DateTimeOffset to, int limit)
+    {
+        Need("draft/chathistory");
+        var most = Rules.HistoryLimit is { } allowed ? Math.Min(limit, allowed) : limit;
+
+        // The later time first: soju counts from the first one, and we want the newest.
+        return Ask(new IrcMessage("CHATHISTORY", "TARGETS", Stamp(to), Stamp(from), Number(most)), Conversations, null);
+    }
+
+    public (long Id, ImmutableArray<SessionEffect> Effects) AskSearch(string text, string? conversation, string? from, int limit)
+    {
+        Need(Found);
+        var what = new Dictionary<string, string>(StringComparer.Ordinal) { ["text"] = text, ["limit"] = Number(limit) };
+        if (conversation is not null)
+        {
+            what["in"] = conversation;
+        }
+
+        if (from is not null)
+        {
+            what["from"] = from;
+        }
+
+        return Ask(new IrcMessage("SEARCH", IrcMessage.FormatAttributes(what)), Found, null);
+    }
+
+    /// <summary>Asks ZNC's playback module for everything since a time. The module holds it back until then.</summary>
+    public ImmutableArray<SessionEffect> AskPlayback(DateTimeOffset? since)
+    {
+        if (Has("znc.in/playback"))
+        {
+            var from = since is { } time
+                ? (time.ToUnixTimeMilliseconds() / 1000m).ToString("0.000", CultureInfo.InvariantCulture) : "0";
+            Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
+
+            // ZNC answers this itself, and in order, so the answer means the playing is over.
+            Send(SendPriority.Automatic, "PING", PlaybackMark);
+        }
+
+        return Take();
+    }
+
+    private void Need(string capability)
+    {
+        if (!Has(capability) || !Has("batch"))
+        {
+            throw new RequestFailedException("UNSUPPORTED", "The server doesn't offer that.");
+        }
+    }
+
+    private static string Number(int number) => Math.Max(number, 1).ToString(CultureInfo.InvariantCulture);
+
+    private static string Stamp(DateTimeOffset time) => "timestamp=" + Iso(time);
+
+    private static string Iso(DateTimeOffset time) =>
+        time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    private string Selector(HistoryPoint? point, HistoryRange range)
+    {
+        if (point is null)
+        {
+            return "*";
+        }
+
+        if (point.MessageId is { } id && Rules.HistoryPoints.Contains("msgid"))
+        {
+            return "msgid=" + id;
+        }
+
+        // Some servers keep only whole seconds, so what came later within this one would seem to
+        // have come before it. Going a little too far back repeats a line; the other way loses one.
+        return Stamp(range is HistoryRange.After or HistoryRange.Latest
+            ? new DateTimeOffset(point.Time.Ticks - (point.Time.Ticks % TimeSpan.TicksPerSecond), point.Time.Offset).AddMilliseconds(-1)
+            : point.Time);
+    }
+
+    private (long Id, ImmutableArray<SessionEffect> Effects) Ask(IrcMessage message, string batchType, string? place)
+    {
+        // Finds anything that can't be sent now, where the caller can see it.
+        _ = message.ToLine();
+        var question = new Question(++_lastQuestionId, message, batchType, place);
+        _questions.Enqueue(question);
+        AskNext();
+        return (question.Id, Take());
+    }
+
+    private void AskNext()
+    {
+        if (_questions.TryPeek(out var next) && next.AskedAt is null)
+        {
+            next.AskedAt = _options.Clock.GetTimestamp();
+            _effects.Add(new SendEffect(next.Message, SendPriority.Automatic));
+        }
+    }
+
+    private void Answer(ImmutableArray<IrcEvent> events, bool isEnd, string? code = null, string detail = "")
+    {
+        _effects.Add(new AnswerEffect(_questions.Dequeue().Id, events, isEnd, code, detail));
+        AskNext();
+    }
+
+    private bool IsAnswer(OpenBatch batch) => batch.Parent is null && _questions.TryPeek(out var question)
+        && question.AskedAt is not null && batch.Type == question.BatchType
+        && (question.Place is null || Same(question.Place, batch.Place));
+
+    /// <summary>The server refused the request being answered. Returns false when it was about something else.</summary>
+    private bool RequestRefused(string command, string code, string detail)
+    {
+        if (!_questions.TryPeek(out var question) || !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        Answer([], isEnd: false, code, detail);
+        return true;
+    }
+
+    private void GiveUpOnQuestions()
+    {
+        if (_questions.TryPeek(out var question) && question.AskedAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin)
+        {
+            Answer([], isEnd: false, "TIMEOUT", "The server didn't answer.");
+        }
+    }
+
+    // ---- Showing it.
+
+    /// <summary>A line of history. It tells what was, and must never change what is.</summary>
+    private void Replay(IrcMessage message, Context context, DateTimeOffset time)
+    {
+        var source = message.Source ?? new IrcSource("");
+        var isSelf = source.Name.Length > 0 && IsMe(source.Name);
+        ImmutableArray<string> places = context.Place is { } place && Rules.IsChannel(place) ? [ChannelName(place)] : [];
+        _inHistory = true;
+        try
+        {
+            switch (message.Command.ToUpperInvariant())
+            {
+                case "PRIVMSG" when source.Name.Equals("*buffextras", StringComparison.OrdinalIgnoreCase)
+                    && FromBufferExtras(message[0], message.Last) is { } extra:
+                    Replay(extra, context, time);
+                    break;
+                case "PRIVMSG": Said(message, source, MessageKind.Message, context, time); break;
+                case "NOTICE": Said(message, source, MessageKind.Notice, context, time); break;
+                case "TAGMSG": Tagged(message, source, context, time); break;
+                case "REDACT": Redacted(message, time); break;
+                case "JOIN":
+                    var account = message.Parameters.Length >= 3 ? NullIfStar(message[1]) : null;
+                    Raise(new JoinedEvent(ChannelName(message[0]), InfoFrom(source) with { Account = account }, isSelf), time);
+                    break;
+                case "PART": Raise(new PartedEvent(ChannelName(message[0]), InfoFrom(source), message[1], isSelf), time); break;
+                case "KICK":
+                    Raise(new KickedEvent(ChannelName(message[0]), message[1], message.Source, message[2], IsMe(message[1])), time);
+                    break;
+                case "QUIT": Raise(new QuitEvent(InfoFrom(source), message[0], places, IsNetsplit(message[0])), time); break;
+                case "NICK": Raise(new NickChangedEvent(source.Name, message[0], places, isSelf), time); break;
+                case "TOPIC": Raise(new TopicEvent(ChannelName(message[0]), NullIfEmpty(message[1]), source.Name, IsNew: true), time); break;
+                case "MODE" when Rules.IsChannel(message[0]):
+                    var changes = ModeChange.ParseChannel(message[1], message.Parameters.Skip(2), Rules);
+                    Raise(new ChannelModeChangedEvent(ChannelName(message[0]), message.Source, changes, []), time);
+                    break;
+            }
+        }
+        finally
+        {
+            _inHistory = false;
+        }
+    }
+
+    private static UserInfo InfoFrom(IrcSource source) => new(source.Name, source.User, source.Host);
+
+    /// <summary>
+    /// ZNC's buffextras module keeps events as sentences. Turns one back into the line it was,
+    /// or returns null when it can't, as with a ZNC in another language.
+    /// </summary>
+    private static IrcMessage? FromBufferExtras(string channel, string text)
+    {
+        var match = BufferExtra().Match(text);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var rest = match.Groups["rest"].Value;
+        var (command, parameters) = match.Groups["what"].Value switch
+        {
+            " joined" => ("JOIN", (string[])[channel]),
+            " parted: " => ("PART", [channel, rest]),
+            " quit: " => ("QUIT", [rest]),
+            " is now known as " => ("NICK", [rest]),
+            " set mode: " => ("MODE", [channel, .. rest.Split(' ', StringSplitOptions.RemoveEmptyEntries)]),
+            " changed the topic to: " => ("TOPIC", [channel, rest]),
+            _ => ("KICK", [channel, match.Groups["who"].Value, rest]),
+        };
+        return IrcMessage.Make(new IrcMessage("X").Tags, IrcSource.Parse(match.Groups["source"].Value), command, [.. parameters]);
+    }
+
+    [GeneratedRegex(@"^(?<source>\S+)(?<what> joined$| parted: | quit: | is now known as | set mode: | changed the topic to: | kicked (?<who>\S+) with reason: )(?<rest>.*)$", RegexOptions.Singleline | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
+    private static partial Regex BufferExtra();
+}

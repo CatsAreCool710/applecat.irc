@@ -1,0 +1,482 @@
+using System.Collections.Immutable;
+using System.Text;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+using Microsoft.Extensions.Time.Testing;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>A session with a pretend server. Lines go in; what comes out is kept.</summary>
+internal sealed class Tester
+{
+    public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+
+    public IrcSession Session { get; }
+
+    public List<string> Sent { get; } = [];
+
+    public List<IrcEvent> Events { get; } = [];
+
+    public List<SessionEffect> Others { get; } = [];
+
+    public Tester(LoginDetails? login = null, bool isSecure = true, string[]? otherNicks = null)
+    {
+        Session = new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            Login = login,
+            IsSecure = isSecure,
+            IsPrivate = isSecure,
+            OtherNicks = [.. otherNicks ?? []],
+            Clock = Clock,
+            Random = new Random(1),
+            VersionReply = "Test",
+        });
+        Do(Session.Start());
+    }
+
+    public static Tester Ready(string capabilities = "", string rules = "")
+    {
+        var tester = new Tester();
+        tester.Server(
+            $":s CAP * LS :{capabilities}",
+            capabilities.Length > 0 ? $":s CAP * ACK :{capabilities}" : "",
+            ":s 001 me :Welcome me!user@host",
+            $":s 005 me CHANTYPES=# {rules} :are supported",
+            ":s 376 me :End");
+        tester.Clear();
+        return tester;
+    }
+
+    public Tester Server(params string[] lines)
+    {
+        foreach (var line in lines.Where(l => l.Length > 0))
+        {
+            Assert.True(IrcMessage.TryParse(line, out var message), line);
+            Do(Session.Receive(message));
+        }
+
+        return this;
+    }
+
+    public void Do(ImmutableArray<SessionEffect> effects)
+    {
+        foreach (var effect in effects)
+        {
+            switch (effect)
+            {
+                case SendEffect send:
+                    Sent.AddRange(send.Lines.Select(l => l.ToLine()));
+                    break;
+                case RaiseEffect raise:
+                    Assert.IsNotType<LineSkippedEvent>(raise.Event);
+                    Events.Add(raise.Event);
+                    break;
+                default:
+                    Others.Add(effect);
+                    break;
+            }
+        }
+    }
+
+    public ImmutableArray<long> Say(string target, string text, MessageKind kind = MessageKind.Message, bool written = true)
+    {
+        var (ids, effects) = Session.Say(target, text, kind);
+        Do(effects);
+        if (written)
+        {
+            foreach (var id in ids)
+            {
+                Do(Session.Written(id));
+            }
+        }
+
+        return ids;
+    }
+
+    public T One<T>() where T : IrcEvent => Assert.Single(Events.OfType<T>());
+
+    public void Clear()
+    {
+        Sent.Clear();
+        Events.Clear();
+        Others.Clear();
+    }
+}
+
+public sealed class SessionTests
+{
+    private static LoginDetails Login(bool optional = false) => new() { Account = "acc", Password = "pw", IsOptional = optional };
+
+    // ---- Getting in.
+
+    [Fact]
+    public void Registers_with_a_server_that_knows_nothing_new()
+    {
+        var t = new Tester();
+        Assert.Equal(["CAP LS 302", "NICK me", "USER applecat 0 * me"], t.Sent);
+        t.Server(":s 421 me CAP :Unknown command", "PING :123", ":s 001 me :Welcome", ":s 422 me :No MOTD");
+        Assert.Contains("PONG 123", t.Sent);
+        Assert.Equal("me", t.One<RegisteredEvent>().Nick);
+        t.One<ReadyEvent>();
+    }
+
+    [Fact]
+    public void Ends_negotiation_once_everything_is_answered()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS * :server-time batch unknown/thing");
+        Assert.DoesNotContain(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal));
+        t.Server(":s CAP * LS :echo-message");
+        Assert.Contains("CAP REQ :server-time batch echo-message", t.Sent);
+        t.Server(":s CAP * NAK :server-time batch echo-message");
+        Assert.DoesNotContain("CAP END", t.Sent);
+        t.Server(":s CAP * ACK :server-time", ":s CAP * NAK :batch", ":s CAP * ACK :echo-message ");
+        Assert.Single(t.Sent, "CAP END");
+        Assert.True(t.Session.Has("echo-message"));
+        Assert.False(t.Session.Has("batch"));
+    }
+
+    [Fact]
+    public void Logs_in_with_plain_when_encrypted()
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", "AUTHENTICATE +");
+        Assert.Equal("AUTHENTICATE " + Convert.ToBase64String("acc\0acc\0pw"u8), t.Sent[^1]);
+        t.Server(":s 900 * me!u@h acc :You are now logged in", ":s 903 * :ok");
+        Assert.Equal("CAP END", t.Sent[^1]);
+        Assert.Equal("acc", t.One<OwnAccountChangedEvent>().Account);
+    }
+
+    [Fact]
+    public void Never_sends_a_password_unencrypted()
+    {
+        var t = new Tester(Login(), isSecure: false);
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl");
+        Assert.DoesNotContain(t.Sent, l => l.StartsWith("AUTHENTICATE", StringComparison.Ordinal));
+        Assert.Equal(LoginFailure.NotSafe, t.One<LoginFailedEvent>().Failure);
+        Assert.IsType<EndEffect>(Assert.Single(t.Others));
+    }
+
+    [Fact]
+    public void Success_without_proof_is_a_failure()
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl=SCRAM-SHA-256", ":s CAP * ACK :sasl", "AUTHENTICATE +", ":s 903 * :ok");
+        Assert.Equal(LoginFailure.ServerNotProven, t.One<LoginFailedEvent>().Failure);
+        Assert.DoesNotContain("CAP END", t.Sent);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void A_refused_login_ends_it_unless_optional(bool optional, bool goesOn)
+    {
+        var t = new Tester(Login(optional));
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", "AUTHENTICATE +", ":s 904 * :failed");
+        Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+        Assert.Equal(goesOn, t.Sent.Contains("CAP END"));
+        Assert.Equal(!goesOn, t.Others.OfType<EndEffect>().Any());
+    }
+
+    [Fact]
+    public void A_server_without_logins_is_worth_trying_again()
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :batch", ":s CAP * ACK :batch");
+        Assert.Equal(SessionEnd.LoginUnavailable, Assert.IsType<EndEffect>(Assert.Single(t.Others)).Reason);
+    }
+
+    [Fact]
+    public void Tries_the_next_method_when_the_server_named_none()
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl", ":s CAP * ACK :sasl");
+        Assert.Equal("AUTHENTICATE SCRAM-SHA-256", t.Sent[^1]);
+        t.Server(":s 908 * PLAIN,EXTERNAL :are available", ":s 904 * :failed");
+        Assert.Equal("AUTHENTICATE PLAIN", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Long_answers_are_sent_in_parts()
+    {
+        var t = new Tester(new LoginDetails { Account = "a", Password = new string('p', 296) });
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", "AUTHENTICATE +");
+
+        // 300 bytes make exactly 400 characters, so an empty part has to follow.
+        Assert.Equal("AUTHENTICATE +", t.Sent[^1]);
+        Assert.Equal(400, t.Sent[^2]["AUTHENTICATE ".Length..].Length);
+    }
+
+    [Fact]
+    public void An_unencrypted_connection_follows_the_server_to_the_secure_port()
+    {
+        var t = new Tester(isSecure: false);
+        t.Server(":s CAP * LS :sts=port=6697,duration=100 batch");
+        Assert.Equal(6697, Assert.IsType<UpgradeEffect>(Assert.Single(t.Others)).Port);
+        Assert.DoesNotContain(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal));
+        var secure = new Tester();
+        secure.Server(":s CAP * LS :sts=port=6697,duration=100");
+        Assert.Equal(TimeSpan.FromSeconds(100), Assert.IsType<StaySecureEffect>(Assert.Single(secure.Others)).Duration);
+    }
+
+    // ---- Nicks.
+
+    [Fact]
+    public void Tries_other_nicks_then_numbers()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use");
+        Assert.Equal("NICK me2", t.Sent[^1]);
+        t.Server(":s 433 * me2 :in use");
+        Assert.Matches("^NICK me[0-9]{3}$", t.Sent[^1]);
+        t.Server(":s 432 * me :bad");
+        Assert.Matches("^NICK Guest[0-9]{3}$", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Takes_the_wanted_nick_back_when_it_is_free()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 376 me2 :End", ":me2!u@h JOIN #a", ":me!x@y JOIN #a", ":me!x@y QUIT :bye");
+        Assert.Equal("NICK me", t.Sent[^1]);
+        t.Server(":me2!u@h NICK me");
+        Assert.Equal("me", t.Session.Nick);
+        Assert.Equal("me", Assert.Single(t.Session.Snapshot("#a")!.Members).User.Nick);
+    }
+
+    [Fact]
+    public void Leaves_nicks_to_a_bouncer()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s CAP * LS :znc.in/self-message", ":s 433 * me :in use", ":s 001 me2 :Hi", ":s 376 me2 :End");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+    }
+
+    // ---- Channels.
+
+    [Fact]
+    public void Knows_who_is_in_a_channel()
+    {
+        var t = Tester.Ready("extended-join multi-prefix", "PREFIX=(ohv)@%+");
+        t.Server(":me!u@h JOIN #A * :Me", ":s 332 me #a :Topic here", ":s 353 me = #a :@+ann bob me", ":s 366 me #a :End");
+        var channel = t.Session.Snapshot("#a")!;
+        Assert.Equal("#A", channel.Name);
+        Assert.Equal("Topic here", channel.Topic);
+        Assert.Equal("@+", channel.Members.Single(m => m.User.Nick == "ann").Status);
+
+        t.Server(":cat!c@h JOIN #a catacc :Cat", ":ann!a@h MODE #a -o+v ann cat", ":bob!b@h NICK bobby", ":cat!c@h PART #a :off");
+        channel = t.Session.Snapshot("#a")!;
+        Assert.Equal(["ann", "bobby", "me"], channel.Members.Select(m => m.User.Nick).Order());
+        Assert.Equal("+", channel.Members.Single(m => m.User.Nick == "ann").Status);
+        Assert.Equal("catacc", t.Events.OfType<PartedEvent>().Single().User.Account);
+
+        t.Server(":ann!a@h KICK #a me :out");
+        Assert.Null(t.Session.Snapshot("#a"));
+        Assert.True(t.One<KickedEvent>().IsSelf);
+    }
+
+    [Fact]
+    public void A_change_of_case_mapping_keeps_everyone()
+    {
+        var t = new Tester();
+        t.Server(":s 001 me :Hi", ":me!u@h JOIN #a", ":x[]!u@h JOIN #a", ":s 005 me CASEMAPPING=ascii :ok", ":X[]!u@h QUIT :bye");
+        Assert.Single(t.Session.Snapshot("#a")!.Members);
+    }
+
+    [Theory]
+    [InlineData("a.example.net b.example.net", true)]
+    [InlineData("*.net *.split", true)]
+    [InlineData("Quit: see you.later alligator.now", false)]
+    [InlineData("good night.", false)]
+    public void Tells_a_netsplit_from_a_quit(string reason, bool isSplit)
+    {
+        var t = Tester.Ready();
+        t.Server(":me!u@h JOIN #a", ":ann!u@h JOIN #a", $":ann!u@h QUIT :{reason}");
+        Assert.Equal(isSplit, t.One<QuitEvent>().IsNetsplit);
+        Assert.Equal(["#a"], t.One<QuitEvent>().Channels);
+    }
+
+    // ---- Messages.
+
+    [Theory]
+    [InlineData(":ann!u@h PRIVMSG #a :hi", "#a", MessageKind.Message, "hi", "")]
+    [InlineData(":ann!u@h PRIVMSG me :hi", "ann", MessageKind.Message, "hi", "")]
+    [InlineData(":ann!u@h PRIVMSG #a :\x01" + "ACTION waves\x01", "#a", MessageKind.Action, "waves", "")]
+    [InlineData(":ann!u@h PRIVMSG @#a :ops", "#a", MessageKind.Message, "ops", "@")]
+    [InlineData(":irc.example.net NOTICE me :hello", null, MessageKind.Notice, "hello", "")]
+    [InlineData(":me!u@h PRIVMSG bob :from elsewhere", "bob", MessageKind.Message, "from elsewhere", "")]
+    public void Puts_messages_where_they_belong(string line, string? conversation, MessageKind kind, string text, string onlyFor)
+    {
+        var t = Tester.Ready("echo-message", "STATUSMSG=@+");
+        var message = t.Server(line).One<MessageEvent>();
+        Assert.Equal((conversation, kind, text, onlyFor), (message.Conversation, message.Kind, message.Text, message.OnlyFor));
+    }
+
+    [Fact]
+    public void Shows_what_was_said_at_once_without_echo()
+    {
+        var t = Tester.Ready();
+        var id = Assert.Single(t.Say("#a", "hi", written: false));
+        Assert.Empty(t.Events.OfType<MessageEvent>());
+        t.Do(t.Session.Written(id));
+        Assert.Equal(id, t.One<MessageEvent>().SendId);
+    }
+
+    [Fact]
+    public void Shows_what_was_said_when_the_server_echoes_it()
+    {
+        var t = Tester.Ready("echo-message batch labeled-response message-tags");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        Assert.Equal($"@label=s{id} PRIVMSG #a hi", t.Sent[^1]);
+        Assert.Empty(t.Events.OfType<MessageEvent>());
+        t.Server($"@label=s{id};msgid=z :me!u@h PRIVMSG #a :hi (filtered)");
+        var message = t.One<MessageEvent>();
+        Assert.Equal((id, "z", "hi (filtered)"), (message.SendId, message.MessageId, message.Text));
+        t.Clock.Advance(TimeSpan.FromMinutes(5));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+    }
+
+    [Theory]
+    [InlineData("echo-message")]
+    [InlineData("echo-message batch labeled-response message-tags")]
+    [InlineData("")]
+    public void A_message_to_ourselves_shows_once(string capabilities)
+    {
+        var t = Tester.Ready(capabilities);
+        var id = Assert.Single(t.Say("me", "note"));
+        t.Server((t.Session.Has("labeled-response") ? $"@label=s{id} " : "") + ":me!u@h PRIVMSG me :note");
+        if (capabilities.Length > 0)
+        {
+            t.Server(":me!u@h PRIVMSG me :note");
+        }
+
+        t.One<MessageEvent>();
+        t.Server(":me!u@h PRIVMSG me :note");
+        Assert.Equal(2, t.Events.OfType<MessageEvent>().Count());
+    }
+
+    [Fact]
+    public void Says_when_a_message_was_refused()
+    {
+        var t = Tester.Ready("echo-message");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":s 404 me #a :Cannot send to channel");
+        Assert.Equal((id, false), (t.One<SendFailedEvent>().SendId, t.One<SendFailedEvent>().MayHaveArrived));
+        t.Say("#a", "again");
+        t.Do(t.Session.ConnectionLost());
+        Assert.True(t.Events.OfType<SendFailedEvent>().Last().MayHaveArrived);
+    }
+
+    [Fact]
+    public void A_message_never_confirmed_is_reported()
+    {
+        var t = Tester.Ready("echo-message");
+        t.Say("#a", "hi");
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.True(t.One<SendFailedEvent>().MayHaveArrived);
+    }
+
+    [Fact]
+    public void Splits_what_would_be_cut_on_the_way()
+    {
+        var t = Tester.Ready();
+        t.Say("#a", string.Join(' ', Enumerable.Repeat("wörd", 300)));
+        Assert.True(t.Sent.Count > 2);
+        Assert.All(t.Sent, l => Assert.InRange(Encoding.UTF8.GetByteCount(":me!user@host " + l), 1, 510));
+    }
+
+    [Fact]
+    public void Answers_questions_from_programs_but_not_floods_of_them()
+    {
+        var t = Tester.Ready();
+        t.Server(":ann!u@h PRIVMSG me :\x01VERSION\x01", ":ann!u@h PRIVMSG #a :\x01VERSION\x01");
+        Assert.Equal(["NOTICE ann :\x01VERSION Test\x01"], t.Sent);
+        t.Server([.. Enumerable.Repeat(":ann!u@h PRIVMSG me :\x01PING 1\x01", 9)]);
+        Assert.Equal(3, t.Sent.Count);
+        Assert.Empty(t.Events.OfType<MessageEvent>());
+    }
+
+    // ---- History.
+
+    [Fact]
+    public void Replayed_lines_change_nothing_and_get_no_answer()
+    {
+        var t = Tester.Ready("batch server-time message-tags");
+        t.Server(
+            ":me!u@h JOIN #a", ":ann!u@h JOIN #a",
+            ":s BATCH +1 chathistory #a",
+            "@batch=1;time=2026-12-25T10:00:00.000Z :ann!u@h QUIT :gone",
+            "@batch=1;time=2026-12-25T10:00:01.000Z :ann!u@h PRIVMSG me :\x01VERSION\x01",
+            "@batch=1;time=2026-12-25T10:00:02.000Z;msgid=q :ann!u@h PRIVMSG #a :old",
+            ":s BATCH -1");
+        Assert.Empty(t.Sent);
+        Assert.Equal(2, t.Session.Snapshot("#a")!.Members.Length);
+        var message = t.One<MessageEvent>();
+        Assert.True(message.IsHistory);
+        Assert.Equal(new DateTimeOffset(2026, 12, 25, 10, 0, 2, TimeSpan.Zero), message.Time);
+    }
+
+    [Fact]
+    public void A_line_far_behind_the_servers_clock_is_history()
+    {
+        var t = Tester.Ready("server-time");
+
+        // This server's clock is an hour slow, which isn't the same thing.
+        t.Server("@time=2026-12-26T11:00:00.000Z :ann!u@h PRIVMSG #a :now", "@time=2026-12-26T10:40:00.000Z :ann!u@h PRIVMSG #a :before");
+        Assert.Equal([false, true], t.Events.OfType<MessageEvent>().Select(m => m.IsHistory));
+    }
+
+    [Fact]
+    public void A_batch_that_never_ends_is_still_shown()
+    {
+        var t = Tester.Ready("batch message-tags");
+        t.Server(":s BATCH +1 chathistory #a", "@batch=1 :ann!u@h PRIVMSG #a :one");
+        Assert.Empty(t.Events);
+        t.Clock.Advance(TimeSpan.FromSeconds(31));
+        t.Do(t.Session.Tick());
+        t.Server("@batch=1 :ann!u@h PRIVMSG #a :two", ":s BATCH -1");
+        Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Select(m => m.Text));
+    }
+
+    [Fact]
+    public void Gathers_whois_into_one_answer()
+    {
+        var t = Tester.Ready();
+        t.Server(
+            ":s 311 me Ann ann host * :Ann Real", ":s 319 me ann :@#a #b", ":s 330 me ann annacc :is logged in as",
+            ":s 317 me ann 65 1766700000 :idle", ":s 671 me ann :is using TLS", ":s 318 me ann :End");
+        var whois = t.One<WhoisEvent>();
+        Assert.Equal(("Ann", "annacc", "Ann Real"), (whois.User.Nick, whois.User.Account, whois.User.RealName));
+        Assert.Equal(["@#a", "#b"], whois.Channels);
+        Assert.Equal(TimeSpan.FromSeconds(65), whois.Idle);
+        Assert.True(whois.IsSecure);
+    }
+
+    [Fact]
+    public void No_line_a_server_could_send_breaks_it()
+    {
+        var random = new Random(5);
+        var t = Tester.Ready("batch echo-message labeled-response message-tags server-time");
+        string[] commands =
+            ["JOIN", "PART", "KICK", "MODE", "NICK", "QUIT", "TOPIC", "PRIVMSG", "NOTICE", "BATCH", "CAP", "ACCOUNT", "AWAY", "CHGHOST", "INVITE", "FAIL", "AUTHENTICATE", "ACK", "SETNAME", .. Enumerable.Range(0, 1000).Select(n => n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))];
+        string[] parts = ["me", "#a", "ann", "*", "", "+o", "+", "-1", "+1", "@#a", "ACK", "LS", "=", "123", "\x01X\x01", "a b c", ":", "é", "@"];
+        for (var i = 0; i < 30000; i++)
+        {
+            var line = $":{parts[random.Next(3)]}!u@h {commands[random.Next(3) == 0 ? random.Next(19) : random.Next(commands.Length)]}";
+            for (var p = random.Next(5); p > 0; p--)
+            {
+                var part = parts[random.Next(parts.Length)];
+                line += p == 1 || part.Length == 0 || part.Contains(' ') || part.StartsWith(':') ? " :" + part : " " + part;
+            }
+
+            t.Server(line);
+            t.Clear();
+        }
+    }
+}

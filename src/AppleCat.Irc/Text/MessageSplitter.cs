@@ -1,0 +1,145 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+
+namespace AppleCat.Irc.Text;
+
+/// <summary>
+/// Breaks text into pieces that fit an IRC line. It breaks at line ends and otherwise between
+/// words where it can, never inside a character or a colour code, and carries formatting over.
+/// </summary>
+public static class MessageSplitter
+{
+    /// <summary>Splits text into pieces of at most so many bytes. Blank lines are left out.</summary>
+    public static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 64);
+        encoding ??= Encoding.UTF8;
+        var pieces = ImmutableArray.CreateBuilder<string>();
+        foreach (var line in text.Replace("\0", "", StringComparison.Ordinal).Split(["\r\n", "\r", "\n"], StringSplitOptions.None))
+        {
+            if (!string.IsNullOrWhiteSpace(FormattedText.Strip(line)))
+            {
+                SplitLine(line, maxBytes, encoding, pieces);
+            }
+        }
+
+        return pieces.ToImmutable();
+    }
+
+    private static void SplitLine(string line, int maxBytes, Encoding encoding, ImmutableArray<string>.Builder pieces)
+    {
+        var style = default(TextStyle);
+        var start = 0;
+        while (start < line.Length)
+        {
+            var opening = Opening(style, line[start]);
+            var used = encoding.GetByteCount(opening);
+            var end = start;
+            var endStyle = style;
+            int spaceEnd = 0;
+            var spaceStyle = style;
+            while (end < line.Length)
+            {
+                var code = FormattedText.CodeLength(line, end);
+                var length = code > 0 ? code : StringInfo.GetNextTextElementLength(line, end);
+                var bytes = encoding.GetByteCount(line.AsSpan(end, length));
+                if (used + bytes > maxBytes)
+                {
+                    if (end == start)
+                    {
+                        // One "character" piled so high with marks that it can't fit whole.
+                        while (used + (bytes = encoding.GetByteCount(line.AsSpan(end, RuneLength(line, end)))) <= maxBytes)
+                        {
+                            used += bytes;
+                            end += RuneLength(line, end);
+                        }
+                    }
+
+                    break;
+                }
+
+                used += bytes;
+                if (code > 0)
+                {
+                    endStyle = FormattedText.Apply(endStyle, line.AsSpan(end, code));
+                }
+
+                end += length;
+                if (length == 1 && line[end - 1] == ' ')
+                {
+                    spaceEnd = end;
+                    spaceStyle = endStyle;
+                }
+            }
+
+            // Break after the last space, unless that leaves the piece less than half full.
+            if (end < line.Length && line[end - 1] != ' ' && spaceEnd - start > (end - start) / 2)
+            {
+                end = spaceEnd;
+                endStyle = spaceStyle;
+            }
+
+            pieces.Add(opening + line[start..end]);
+            start = end;
+            style = endStyle;
+        }
+    }
+
+    private static int RuneLength(string text, int index) =>
+        char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]) ? 2 : 1;
+
+    /// <summary>The codes that bring a style back at the start of a piece.</summary>
+    private static string Opening(TextStyle style, char next)
+    {
+        if (style == default)
+        {
+            return "";
+        }
+
+        var codes = new StringBuilder();
+        Add(style.Bold, FormattedText.Bold);
+        Add(style.Italic, FormattedText.Italic);
+        Add(style.Underline, FormattedText.Underline);
+        Add(style.Strikethrough, FormattedText.Strikethrough);
+        Add(style.Monospace, FormattedText.Monospace);
+        Add(style.Reversed, FormattedText.Reverse);
+        if (style.Foreground is not null || style.Background is not null)
+        {
+            // A code has one kind of colour, so a mix, which nobody sends, keeps the foreground.
+            var exact = (style.Foreground ?? style.Background)!.Value.IsExact;
+            var foreground = style.Foreground;
+            var background = style.Background is { } b && b.IsExact == exact ? style.Background : null;
+            if (exact && foreground is null)
+            {
+                foreground = TextColor.Exact(0);
+            }
+
+            codes.Append(exact ? FormattedText.HexColor : FormattedText.Color).Append(Digits(foreground, exact));
+            if (background is not null)
+            {
+                codes.Append(',').Append(Digits(background, exact));
+            }
+            else if (next == ',')
+            {
+                // Bold twice does nothing, and keeps the text's own comma out of the colour.
+                codes.Append(FormattedText.Bold).Append(FormattedText.Bold);
+            }
+        }
+
+        return codes.ToString();
+
+        void Add(bool isOn, char code)
+        {
+            if (isOn)
+            {
+                codes.Append(code);
+            }
+        }
+    }
+
+    private static string Digits(TextColor? color, bool exact) => exact
+        ? color!.Value.Value.ToString("X6", CultureInfo.InvariantCulture)
+        : (color?.Value ?? 99).ToString("00", CultureInfo.InvariantCulture);
+}

@@ -1,0 +1,252 @@
+using System.Collections.Immutable;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>
+/// Something that happened. Events carry facts, never wording: what to show or say is the
+/// program's choice.
+/// </summary>
+public abstract record IrcEvent
+{
+    /// <summary>When it happened: the server's time when it gave one.</summary>
+    public DateTimeOffset Time { get; init; }
+
+    /// <summary>True for something from earlier, replayed. It is only to show: nothing should come of it.</summary>
+    public bool IsHistory { get; init; }
+}
+
+/// <summary>A person, as far as the server has told us.</summary>
+public sealed record UserInfo(
+    string Nick,
+    string? User = null,
+    string? Host = null,
+    string? Account = null,
+    string? RealName = null,
+    bool IsAway = false);
+
+/// <summary>A person in a channel. <paramref name="Status"/> holds their symbols, highest first, such as "@+".</summary>
+public sealed record ChannelMember(UserInfo User, string Status);
+
+/// <summary>Everything known about a channel we are in, at one moment.</summary>
+public sealed record ChannelSnapshot(string Name, string? Topic, ImmutableArray<ChannelMember> Members);
+
+/// <summary>The server let us in under this nick.</summary>
+public sealed record RegisteredEvent(string Nick) : IrcEvent;
+
+/// <summary>The server has finished its greeting, so channels can be joined.</summary>
+public sealed record ReadyEvent : IrcEvent;
+
+/// <summary>The capabilities now in use.</summary>
+public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled) : IrcEvent;
+
+/// <summary>What the server says about itself changed.</summary>
+public sealed record ServerRulesChangedEvent(ServerRules Rules) : IrcEvent;
+
+/// <summary>Logged in to an account, or out of it when the account is null.</summary>
+public sealed record OwnAccountChangedEvent(string? Account) : IrcEvent;
+
+/// <summary>Why a login didn't work.</summary>
+public enum LoginFailure
+{
+    /// <summary>The server refused the account or password.</summary>
+    Refused,
+
+    /// <summary>The server has no logins right now.</summary>
+    NotOffered,
+
+    /// <summary>The server offers no way of logging in that these details can be used with.</summary>
+    NoUsableMethod,
+
+    /// <summary>Only sending the password itself would work, and the connection isn't encrypted.</summary>
+    NotSafe,
+
+    /// <summary>The server didn't prove that it knows the password. It may not be the real one.</summary>
+    ServerNotProven,
+}
+
+/// <summary>Logging in failed. <paramref name="Detail"/> is the server's own text, if any.</summary>
+public sealed record LoginFailedEvent(LoginFailure Failure, string Detail) : IrcEvent;
+
+/// <summary>A nick was refused. While connecting, <paramref name="Trying"/> is the one tried next.</summary>
+public sealed record NickRefusedEvent(string Nick, string? Trying, string Detail) : IrcEvent;
+
+/// <summary>What sort of message one is.</summary>
+public enum MessageKind
+{
+    /// <summary>An ordinary message.</summary>
+    Message,
+
+    /// <summary>Something done, as sent by /me.</summary>
+    Action,
+
+    /// <summary>A notice, which nothing should answer automatically.</summary>
+    Notice,
+}
+
+/// <summary>A message of ours is waiting to go. What becomes of it follows, with the same number.</summary>
+public sealed record MessageQueuedEvent(long SendId, string Conversation, string Text, MessageKind Kind) : IrcEvent;
+
+/// <summary>A message, from someone else or from us.</summary>
+public sealed record MessageEvent : IrcEvent
+{
+    /// <summary>Who sent it.</summary>
+    public required IrcSource Sender { get; init; }
+
+    /// <summary>Where it belongs: a channel, the other person's nick, or null for the server itself.</summary>
+    public required string? Conversation { get; init; }
+
+    /// <summary>The text, with its formatting characters.</summary>
+    public required string Text { get; init; }
+
+    /// <summary>What sort of message it is.</summary>
+    public required MessageKind Kind { get; init; }
+
+    /// <summary>True for our own, from here or from another device.</summary>
+    public bool IsOwn { get; init; }
+
+    /// <summary>For one sent from here: the number that sending it returned.</summary>
+    public long? SendId { get; init; }
+
+    /// <summary>The server's identifier for it.</summary>
+    public string? MessageId { get; init; }
+
+    /// <summary>The identifier of the message it replies to.</summary>
+    public string? ReplyTo { get; init; }
+
+    /// <summary>The sender's account, when the server says.</summary>
+    public string? Account { get; init; }
+
+    /// <summary>The status needed to see it, such as "@" when it is only for operators.</summary>
+    public string OnlyFor { get; init; } = "";
+
+    /// <summary>Sent to us alone, though about the channel it is shown in, as bots do.</summary>
+    public bool IsPrivateInChannel { get; init; }
+
+    /// <summary>The sender says it is a bot.</summary>
+    public bool IsFromBot { get; init; }
+}
+
+/// <summary>
+/// A message of ours didn't get through. When <paramref name="MayHaveArrived"/>, the connection
+/// was lost or silent before the server confirmed it, so nobody can say.
+/// </summary>
+public sealed record SendFailedEvent(long SendId, string Target, string Text, string Detail, bool MayHaveArrived) : IrcEvent;
+
+/// <summary>Someone's program asked ours something, such as its version.</summary>
+public sealed record CtcpRequestEvent(IrcSource Sender, string Target, string Command, string Argument, bool WasAnswered) : IrcEvent;
+
+/// <summary>An answer to a question we asked someone's program.</summary>
+public sealed record CtcpReplyEvent(IrcSource Sender, string Command, string Argument) : IrcEvent;
+
+/// <summary>Someone joined a channel.</summary>
+public sealed record JoinedEvent(string Channel, UserInfo User, bool IsSelf) : IrcEvent;
+
+/// <summary>Someone left a channel.</summary>
+public sealed record PartedEvent(string Channel, UserInfo User, string Reason, bool IsSelf) : IrcEvent;
+
+/// <summary>Someone was removed from a channel.</summary>
+public sealed record KickedEvent(string Channel, string Nick, IrcSource? By, string Reason, bool IsSelf) : IrcEvent;
+
+/// <summary>Someone left the network. <paramref name="Channels"/> are those we shared.</summary>
+public sealed record QuitEvent(UserInfo User, string Reason, ImmutableArray<string> Channels, bool IsNetsplit) : IrcEvent;
+
+/// <summary>Someone changed nick.</summary>
+public sealed record NickChangedEvent(string OldNick, string NewNick, ImmutableArray<string> Channels, bool IsSelf) : IrcEvent;
+
+/// <summary>A channel's modes changed. <paramref name="Members"/> are the people whose status did, as they are now.</summary>
+public sealed record ChannelModeChangedEvent(
+    string Channel, IrcSource? By, ImmutableArray<ModeChange> Changes, ImmutableArray<ChannelMember> Members) : IrcEvent;
+
+/// <summary>A channel's modes, as asked for.</summary>
+public sealed record ChannelModesEvent(string Channel, ImmutableArray<ModeChange> Modes) : IrcEvent;
+
+/// <summary>Our own modes changed.</summary>
+public sealed record OwnModeChangedEvent(ImmutableArray<ModeChange> Changes) : IrcEvent;
+
+/// <summary>A channel's topic: null when it has none. <paramref name="IsNew"/> is false for the one told on joining.</summary>
+public sealed record TopicEvent(string Channel, string? Topic, string? By, bool IsNew) : IrcEvent;
+
+/// <summary>Who set a channel's topic, and when.</summary>
+public sealed record TopicSetByEvent(string Channel, string By, DateTimeOffset? SetAt) : IrcEvent;
+
+/// <summary>Everyone in a channel, sent after joining and whenever the list is asked for.</summary>
+public sealed record MembersEvent(string Channel, ImmutableArray<ChannelMember> Members) : IrcEvent;
+
+/// <summary>Someone's details changed: their account, host, real name or being away.</summary>
+public sealed record UserChangedEvent(UserInfo Before, UserInfo After, string? AwayReason) : IrcEvent;
+
+/// <summary>We became away, or came back.</summary>
+public sealed record OwnAwayChangedEvent(bool IsAway) : IrcEvent;
+
+/// <summary>Someone is away, told when we message them.</summary>
+public sealed record AwayReplyEvent(string Nick, string Reason) : IrcEvent;
+
+/// <summary>Someone was invited to a channel: us, or another person when the server tells operators.</summary>
+public sealed record InvitedEvent(string Channel, string Nick, IrcSource? By, bool IsSelf) : IrcEvent;
+
+/// <summary>What the server knows about someone, asked for with Whois.</summary>
+public sealed record WhoisEvent : IrcEvent
+{
+    /// <summary>Who they are, or null when the server gave no details.</summary>
+    public required UserInfo User { get; init; }
+
+    /// <summary>The server they use.</summary>
+    public string? Server { get; init; }
+
+    /// <summary>The channels they are in, with their status symbols.</summary>
+    public ImmutableArray<string> Channels { get; init; } = [];
+
+    /// <summary>How long since they last did something.</summary>
+    public TimeSpan? Idle { get; init; }
+
+    /// <summary>When they connected.</summary>
+    public DateTimeOffset? SignedOn { get; init; }
+
+    /// <summary>Why they are away, if they are.</summary>
+    public string? AwayReason { get; init; }
+
+    /// <summary>They run the network.</summary>
+    public bool IsOperator { get; init; }
+
+    /// <summary>Their connection is encrypted.</summary>
+    public bool IsSecure { get; init; }
+
+    /// <summary>Anything else the server said, in its own words.</summary>
+    public ImmutableArray<string> Other { get; init; } = [];
+}
+
+/// <summary>One channel from the network's list.</summary>
+public sealed record ListedChannelEvent(string Channel, int Users, string Topic) : IrcEvent;
+
+/// <summary>The end of the network's channel list.</summary>
+public sealed record ListEndedEvent : IrcEvent;
+
+/// <summary>The server's message of the day.</summary>
+public sealed record MessageOfTheDayEvent(ImmutableArray<string> Lines) : IrcEvent;
+
+/// <summary>A channel couldn't be joined. <paramref name="Code"/> is the server's reply number.</summary>
+public sealed record JoinFailedEvent(string Channel, string Code, string Detail) : IrcEvent;
+
+/// <summary>How serious one of the server's remarks is.</summary>
+public enum ReplySeverity
+{
+    /// <summary>Information.</summary>
+    Info,
+
+    /// <summary>A warning.</summary>
+    Warning,
+
+    /// <summary>Something failed.</summary>
+    Error,
+}
+
+/// <summary>
+/// Anything else the server said. <paramref name="Code"/> is its reply number, or the word it
+/// uses in newer replies; <paramref name="Context"/> is what it is about.
+/// </summary>
+public sealed record ServerReplyEvent(
+    ReplySeverity Severity, string Code, ImmutableArray<string> Context, string Text) : IrcEvent;
+
+/// <summary>A line that made our own code fail. It was skipped.</summary>
+public sealed record LineSkippedEvent(string Command, string Detail) : IrcEvent;

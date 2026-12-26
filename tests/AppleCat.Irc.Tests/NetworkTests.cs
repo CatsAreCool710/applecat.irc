@@ -1,0 +1,460 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Threading.Channels;
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+using Microsoft.Extensions.Time.Testing;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>One pretend connection, from the server's side.</summary>
+internal sealed class PretendConnection(TransportOptions options) : ITransport
+{
+    private readonly Channel<byte[]> _toClient = Channel.CreateUnbounded<byte[]>();
+    private readonly Channel<string> _fromClient = Channel.CreateUnbounded<string>();
+
+    public TransportOptions Options { get; } = options;
+
+    public bool IsVouchedFor => Options.UseTls;
+
+    public bool IsClosed { get; private set; }
+
+    public async ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation) =>
+        await _toClient.Reader.WaitToReadAsync(cancellation) && _toClient.Reader.TryRead(out var line) ? line : null;
+
+    public ValueTask WriteLineAsync(ReadOnlyMemory<byte> line, CancellationToken cancellation) =>
+        _fromClient.Writer.WriteAsync(Encoding.UTF8.GetString(line.Span), cancellation);
+
+    public ValueTask DisposeAsync()
+    {
+        IsClosed = true;
+        return ValueTask.CompletedTask;
+    }
+
+    public void Send(params string[] lines) => Array.ForEach(lines, l => _toClient.Writer.TryWrite(Encoding.UTF8.GetBytes(l)));
+
+    public void Hang() => _toClient.Writer.TryComplete();
+
+    public async Task<string> Expect(string start)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var line = await _fromClient.Reader.ReadAsync(limit.Token);
+            if (line.StartsWith(start, StringComparison.Ordinal))
+            {
+                return line;
+            }
+        }
+    }
+
+    public List<string> Received()
+    {
+        var lines = new List<string>();
+        while (_fromClient.Reader.TryRead(out var line))
+        {
+            lines.Add(line);
+        }
+
+        return lines;
+    }
+}
+
+/// <summary>A network with a pretend server and clock.</summary>
+internal sealed class Pretend : ITransportFactory, IAsyncDisposable
+{
+    private readonly Channel<PretendConnection> _connections = Channel.CreateUnbounded<PretendConnection>();
+
+    public Pretend(NetworkSettings? settings = null, ISecurePromiseStore? promises = null) =>
+        Network = new IrcNetwork(settings ?? Settings(), promises, this, Clock, new Random(1));
+
+    public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+
+    public IrcNetwork Network { get; }
+
+    public ConcurrentQueue<Exception> Refusals { get; } = new();
+
+    public List<IrcEvent> Seen { get; } = [];
+
+    public static NetworkSettings Settings(params string[] channels) =>
+        new() { Host = "irc.test", Nick = "me", Channels = [.. channels.Select(c => new ChannelToJoin(c))] };
+
+    public Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
+    {
+        if (Refusals.TryDequeue(out var refusal))
+        {
+            throw refusal;
+        }
+
+        var connection = new PretendConnection(options);
+        _connections.Writer.TryWrite(connection);
+        return Task.FromResult<ITransport>(connection);
+    }
+
+    public async Task<PretendConnection> Accept()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        return await _connections.Reader.ReadAsync(limit.Token);
+    }
+
+    /// <summary>Passes time until the next connection.</summary>
+    public async Task<PretendConnection> AcceptLater()
+    {
+        for (var i = 0; i < 400 && !HasNewConnection; i++)
+        {
+            Clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(2);
+        }
+
+        return await Accept();
+    }
+
+    public bool HasNewConnection => _connections.Reader.Count > 0;
+
+    public async Task<PretendConnection> Arrive(string capabilities = "")
+    {
+        var connection = await Accept();
+        await connection.Expect("USER");
+        connection.Send($":s CAP * LS :{capabilities}", ":s 001 me :Welcome me!u@h", ":s 005 me CHANTYPES=# :ok", ":s 376 me :End");
+        await Next<ReadyEvent>();
+        return connection;
+    }
+
+    public async Task<T> Next<T>(Func<T, bool>? where = null) where T : IrcEvent
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var happened = await Network.Events.ReadAsync(limit.Token);
+            Seen.Add(happened);
+            if (happened is T found && where?.Invoke(found) != false)
+            {
+                return found;
+            }
+        }
+    }
+
+    /// <summary>Lets everything already asked for finish.</summary>
+    public async Task Settle()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            await Network.GetChannelAsync("#none");
+            await Task.Delay(5);
+        }
+    }
+
+    /// <summary>Passes time a second at a time, as it would.</summary>
+    public async Task Pass(double seconds)
+    {
+        for (var i = 0; i < seconds; i++)
+        {
+            Clock.Advance(TimeSpan.FromSeconds(1));
+            await Network.GetChannelAsync("#none");
+            await Task.Yield();
+        }
+
+        await Settle();
+    }
+
+    public ValueTask DisposeAsync() => Network.DisposeAsync();
+}
+
+public sealed class NetworkTests
+{
+    [Fact]
+    public async Task Connects_and_joins_its_channels_together()
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            CommandsOnConnect = ["MODE me +x"],
+            Channels = [new("#a"), new("#b", "key"), new("#c")],
+        });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        Assert.Equal("MODE me +x", await server.Expect("MODE"));
+        Assert.Equal("JOIN #b,#a,#c key", await server.Expect("JOIN"));
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+        Assert.True(server.Options.UseTls);
+    }
+
+    [Fact]
+    public async Task Comes_back_to_where_it_was()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a", "#b"));
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        await p.Network.JoinAsync("#c", "secret");
+        await server.Expect("JOIN");
+        server.Send(":me!u@h JOIN #a", ":me!u@h JOIN #b", ":me!u@h JOIN #c", ":me!u@h PART #b");
+        await p.Next<PartedEvent>();
+        server.Hang();
+        var lost = await p.Next<DisconnectedEvent>();
+        Assert.Equal(DisconnectReason.Lost, lost.Reason);
+        Assert.InRange(lost.RetryIn!.Value.TotalSeconds, 4, 6);
+        Assert.False(p.HasNewConnection);
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #c,#a secret", await server.Expect("JOIN"));
+    }
+
+    [Fact]
+    public async Task Waits_longer_each_time_and_starts_over_after_a_good_connection()
+    {
+        await using var p = new Pretend();
+        for (var i = 0; i < 8; i++)
+        {
+            p.Refusals.Enqueue(new IOException("no"));
+        }
+
+        p.Network.Connect();
+        var waits = new List<double>();
+        for (var i = 0; i < 8; i++)
+        {
+            var failed = await p.Next<DisconnectedEvent>();
+            Assert.Equal(DisconnectReason.Unreachable, failed.Reason);
+            waits.Add(failed.RetryIn!.Value.TotalSeconds);
+            await p.Pass(failed.RetryIn.Value.TotalSeconds + 1);
+        }
+
+        Assert.InRange(waits[3], 32, 48);
+        Assert.All(waits, w => Assert.InRange(w, 4, 360));
+        Assert.True(waits[7] >= 240);
+        var server = await p.Arrive();
+        for (var i = 0; i < 5; i++)
+        {
+            await p.Pass(15);
+            server.Send(":s NOTICE me :still here");
+        }
+
+        server.Hang();
+        Assert.InRange((await p.Next<DisconnectedEvent>()).RetryIn!.Value.TotalSeconds, 4, 6);
+    }
+
+    [Fact]
+    public async Task Disconnecting_wins_over_reconnecting()
+    {
+        await using var p = new Pretend();
+        p.Refusals.Enqueue(new IOException("no"));
+        p.Network.Connect();
+        await p.Next<DisconnectedEvent>();
+        await p.Network.DisconnectAsync();
+        Assert.Equal(ConnectionState.Disconnected, p.Network.State);
+        await p.Pass(60);
+        Assert.False(p.HasNewConnection);
+    }
+
+    [Fact]
+    public async Task Turning_off_reconnecting_stops_the_countdown()
+    {
+        await using var p = new Pretend();
+        p.Refusals.Enqueue(new IOException("no"));
+        p.Network.Connect();
+        await p.Next<DisconnectedEvent>();
+        p.Network.UpdateSettings(new NetworkSettings { Host = "irc.test", Nick = "me", ReconnectsAutomatically = false });
+        await p.Next<ConnectionStateEvent>(e => e.State == ConnectionState.Disconnected);
+        await p.Pass(60);
+        Assert.False(p.HasNewConnection);
+    }
+
+    [Fact]
+    public async Task Says_goodbye_and_waits_for_the_server()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var leaving = p.Network.DisconnectAsync("bye now");
+        Assert.Equal("QUIT :bye now", await server.Expect("QUIT"));
+        Assert.False(leaving.IsCompleted);
+        server.Send("ERROR :Closing link");
+        server.Hang();
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal((DisconnectReason.Requested, null), ((await p.Next<DisconnectedEvent>()) is var d ? (d.Reason, d.RetryIn) : default));
+        Assert.True(server.IsClosed);
+    }
+
+    [Fact]
+    public async Task Does_not_wait_forever_for_a_goodbye()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var leaving = p.Network.DisconnectAsync();
+        await server.Expect("QUIT");
+        await p.Pass(4);
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Notices_a_dead_connection()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Pass(61);
+        var ping = await server.Expect("PING");
+        server.Send(":s PONG s " + ping[5..]);
+        await p.Next<LagEvent>();
+        await p.Pass(61);
+        await server.Expect("PING");
+        await p.Pass(46);
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+    }
+
+    [Fact]
+    public async Task Gives_up_on_a_server_that_never_lets_us_in()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        await p.Pass(61);
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+    }
+
+    [Fact]
+    public async Task Goes_on_without_the_end_of_the_greeting()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a"));
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send(":s 001 me :Hi");
+        await p.Next<RegisteredEvent>();
+        await p.Pass(11);
+        await server.Expect("JOIN #a");
+    }
+
+    [Fact]
+    public async Task Paces_a_flood_and_can_take_it_back()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Received();
+        for (var i = 0; i < 30; i++)
+        {
+            await p.Network.SayAsync("#a", "line " + i);
+        }
+
+        await p.Settle();
+        var first = server.Received().Count;
+        Assert.InRange(first, 3, 6);
+        await p.Pass(10);
+        Assert.InRange(server.Received().Count, 3, 6);
+        server.Send("PING :x");
+        await server.Expect("PONG x");
+        Assert.InRange(await p.Network.CancelQueuedMessagesAsync(), 15, 25);
+        await p.Pass(20);
+        Assert.DoesNotContain(server.Received(), l => l.StartsWith("PRIVMSG", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Does_not_pace_or_join_for_a_bouncer()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a"));
+        p.Network.Connect();
+        var server = await p.Arrive("soju.im/bouncer-networks");
+        for (var i = 0; i < 30; i++)
+        {
+            await p.Network.SayAsync("#a", "line " + i);
+        }
+
+        await p.Settle();
+        var lines = server.Received();
+        Assert.Equal(30, lines.Count(l => l.StartsWith("PRIVMSG", StringComparison.Ordinal)));
+        Assert.DoesNotContain(lines, l => l.StartsWith("JOIN", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(":s 465 me :You are banned", DisconnectReason.Banned)]
+    [InlineData(":s 464 me :Password incorrect", DisconnectReason.ServerPasswordRefused)]
+    public async Task Stops_where_trying_again_would_hurt(string line, DisconnectReason reason)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send(line);
+        var ended = await p.Next<DisconnectedEvent>();
+        Assert.Equal((reason, null), (ended.Reason, ended.RetryIn));
+        await p.Pass(400);
+        Assert.False(p.HasNewConnection);
+    }
+
+    [Fact]
+    public async Task Stays_away_longer_when_told_it_comes_too_often()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send("ERROR :Closing Link: (Throttled: Reconnecting too fast)");
+        server.Hang();
+        Assert.True((await p.Next<DisconnectedEvent>()).RetryIn > TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task Follows_a_server_to_its_secure_port_and_never_goes_back()
+    {
+        var promises = new MemorySecurePromiseStore();
+        var settings = new NetworkSettings { Host = "irc.test", Port = 6667, UseTls = false, Nick = "me" };
+        await using (var p = new Pretend(settings, promises))
+        {
+            p.Network.Connect();
+            var plain = await p.Accept();
+            Assert.False(plain.Options.UseTls);
+            plain.Send(":s CAP * LS :sts=port=6697");
+            var secure = await p.Arrive("sts=duration=1000");
+            Assert.Equal((6697, true, true), (secure.Options.Port, secure.Options.UseTls, secure.Options.MustBeVouchedFor));
+            Assert.Equal(6697, promises.Find("IRC.test")!.Port);
+            await p.Pass(50);
+            p.Refusals.Enqueue(new IOException("no"));
+            secure.Hang();
+            Assert.True((await p.AcceptLater()).Options.UseTls);
+            Assert.True(promises.Find("irc.test")!.ExpiresAt > p.Clock.GetUtcNow() + TimeSpan.FromSeconds(900));
+        }
+
+        // The promise holds in a later run, whose clock starts over here.
+        await using var later = new Pretend(settings, promises);
+        later.Network.Connect();
+        Assert.Equal((6697, true), (await later.Accept() is var c ? (c.Options.Port, c.Options.UseTls) : default));
+    }
+
+    [Fact]
+    public async Task Checks_or_retries_at_once_after_waking_up()
+    {
+        await using var p = new Pretend();
+        p.Refusals.Enqueue(new IOException("no"));
+        p.Network.Connect();
+        await p.Next<DisconnectedEvent>();
+        p.Network.CheckNow();
+        var server = await p.Arrive();
+        p.Network.CheckNow();
+        await server.Expect("PING");
+    }
+
+    [Fact]
+    public async Task Refuses_to_send_when_not_connected()
+    {
+        await using var p = new Pretend();
+        await Assert.ThrowsAsync<NotConnectedException>(() => p.Network.SayAsync("#a", "hi"));
+        await Assert.ThrowsAsync<FormatException>(() => p.Network.SendAsync(new IrcMessage("PRIVMSG", "#a", "a\nb")));
+        await p.Network.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => p.Network.SayAsync("#a", "hi"));
+        await p.Network.DisconnectAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Raw_lines_hide_secrets()
+    {
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", ServerPassword = "hunter2" });
+        p.Network.ReportsRawLines = true;
+        p.Network.Connect();
+        await p.Arrive();
+        var lines = p.Seen.OfType<RawLineEvent>().Select(l => l.Line).ToList();
+        Assert.Contains(lines, l => l.StartsWith("PASS", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains("hunter2", StringComparison.Ordinal));
+    }
+}

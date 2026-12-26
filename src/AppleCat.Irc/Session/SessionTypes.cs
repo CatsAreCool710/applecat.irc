@@ -1,0 +1,111 @@
+using System.Collections.Immutable;
+using System.Text;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>An account to log in to as we connect.</summary>
+public sealed class LoginDetails
+{
+    /// <summary>The account's name.</summary>
+    public required string Account { get; init; }
+
+    /// <summary>Its password. Not needed with a client certificate.</summary>
+    public string? Password { get; init; }
+
+    /// <summary>Log in with the connection's client certificate.</summary>
+    public bool UseClientCertificate { get; init; }
+
+    /// <summary>
+    /// A short name for this device, for servers that keep track of what each has seen. Only
+    /// sent to a server known to do so.
+    /// </summary>
+    public string? Device { get; init; }
+
+    /// <summary>Carry on without the account when logging in fails, which can show your address to everyone.</summary>
+    public bool IsOptional { get; init; }
+
+    /// <summary>The account only: never the password.</summary>
+    public override string ToString() => Account;
+}
+
+/// <summary>What one connection's session needs to know.</summary>
+internal sealed class SessionOptions
+{
+    public required string Nick { get; init; }
+
+    public ImmutableArray<string> OtherNicks { get; init; } = [];
+
+    public string? UserName { get; init; }
+
+    public string? RealName { get; init; }
+
+    public string? ServerPassword { get; init; }
+
+    public LoginDetails? Login { get; init; }
+
+    public bool IsSecure { get; init; }
+
+    /// <summary>Nobody can listen in, because it is encrypted or never leaves this computer.</summary>
+    public bool IsPrivate { get; init; }
+
+    public BouncerKind Bouncer { get; init; }
+
+    /// <summary>The network to use, on a soju that has several.</summary>
+    public string? BouncerNetworkId { get; init; }
+
+    public string? VersionReply { get; init; }
+
+    public Encoding Encoding { get; init; } = Text.TextEncodings.Utf8;
+
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
+    public Random Random { get; init; } = Random.Shared;
+}
+
+/// <summary>Whose turn it is when lines have to wait.</summary>
+internal enum SendPriority
+{
+    /// <summary>Goes at once: connecting, answering pings, quitting.</summary>
+    Immediate,
+
+    /// <summary>Something the user did.</summary>
+    User,
+
+    /// <summary>Something done for the user.</summary>
+    Automatic,
+
+    /// <summary>Something nobody is waiting for.</summary>
+    Background,
+}
+
+/// <summary>Why the session wants its connection closed.</summary>
+internal enum SessionEnd
+{
+    LoginFailed,
+    LoginUnavailable,
+    NoNickAccepted,
+    ServerPasswordRefused,
+    Banned,
+}
+
+/// <summary>What the session wants done. It never does anything itself.</summary>
+internal abstract record SessionEffect;
+
+internal sealed record SendEffect(ImmutableArray<IrcMessage> Lines, SendPriority Priority, long? SendId = null) : SessionEffect
+{
+    public SendEffect(IrcMessage message, SendPriority priority, long? sendId = null)
+        : this([message], priority, sendId)
+    {
+    }
+}
+
+internal sealed record RaiseEffect(IrcEvent Event) : SessionEffect;
+
+internal sealed record EndEffect(SessionEnd Reason, string Detail) : SessionEffect;
+
+/// <summary>The server wants us back on this encrypted port.</summary>
+internal sealed record UpgradeEffect(int Port) : SessionEffect;
+
+/// <summary>The server promises to stay encrypted for this long; zero takes the promise back.</summary>
+internal sealed record StaySecureEffect(TimeSpan Duration) : SessionEffect;

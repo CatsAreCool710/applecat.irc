@@ -1,0 +1,270 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+
+namespace AppleCat.Irc.Net;
+
+/// <summary>The server's certificate wasn't acceptable.</summary>
+public sealed class CertificateRefusedException : IOException
+{
+    internal CertificateRefusedException(string fingerprint, string subject, string problems)
+        : base("The server's certificate was refused: " + problems)
+    {
+        Fingerprint = fingerprint;
+        Subject = subject;
+        Problems = problems;
+    }
+
+    /// <summary>The certificate's SHA-256 fingerprint, for accepting it from now on.</summary>
+    public string Fingerprint { get; }
+
+    /// <summary>Who the certificate says it's for.</summary>
+    public string Subject { get; }
+
+    /// <summary>What was wrong, for a log.</summary>
+    public string Problems { get; }
+}
+
+/// <summary>The proxy couldn't or wouldn't connect us.</summary>
+public sealed class ProxyException : IOException
+{
+    internal ProxyException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>Where and how to open one connection.</summary>
+internal sealed record TransportOptions(
+    string Host,
+    int Port,
+    bool UseTls,
+    ProxySettings? Proxy,
+    X509Certificate2? ClientCertificate,
+    ImmutableArray<string> AcceptedCertificates,
+    bool MustBeVouchedFor);
+
+/// <summary>An open connection that carries lines.</summary>
+internal interface ITransport : IAsyncDisposable
+{
+    /// <summary>Encrypted, to a server that an authority vouches for.</summary>
+    bool IsVouchedFor { get; }
+
+    /// <summary>The next line without its ending, or null at the end.</summary>
+    ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation);
+
+    /// <summary>Writes a line and its ending.</summary>
+    ValueTask WriteLineAsync(ReadOnlyMemory<byte> line, CancellationToken cancellation);
+}
+
+internal interface ITransportFactory
+{
+    Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation);
+}
+
+/// <summary>Lines over any stream.</summary>
+internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false) : ITransport
+{
+    // Tags allow 8 KB and long-line servers 16 KB. Past this it isn't IRC.
+    private const int LongestLine = 64 * 1024;
+    private byte[] _buffer = new byte[8192];
+    private int _start;
+    private int _end;
+    private bool _skipping;
+
+    public bool IsVouchedFor => isVouchedFor;
+
+    public async ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation)
+    {
+        var searched = _start;
+        while (true)
+        {
+            var found = _buffer.AsSpan(searched, _end - searched).IndexOfAny((byte)'\n', (byte)'\r');
+            if (found >= 0)
+            {
+                var end = searched + found;
+                var line = _buffer[_start..end];
+                searched = _start = end + 1;
+
+                // Each half of a CR LF ends a line, and the empty one between is nothing.
+                if (_skipping)
+                {
+                    _skipping = false;
+                }
+                else if (line.Length > 0)
+                {
+                    return line;
+                }
+
+                continue;
+            }
+
+            if (_end - _start > LongestLine)
+            {
+                _skipping = true;
+                _start = _end;
+            }
+
+            if (_start > 0)
+            {
+                _buffer.AsSpan(_start, _end - _start).CopyTo(_buffer);
+                _end -= _start;
+                _start = 0;
+            }
+
+            if (_end == _buffer.Length)
+            {
+                Array.Resize(ref _buffer, _buffer.Length * 2);
+            }
+
+            searched = _end;
+            var read = await stream.ReadAsync(_buffer.AsMemory(_end), cancellation).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return null;
+            }
+
+            _end += read;
+        }
+    }
+
+    public async ValueTask WriteLineAsync(ReadOnlyMemory<byte> line, CancellationToken cancellation)
+    {
+        var whole = new byte[line.Length + 2];
+        line.CopyTo(whole);
+        whole[^2] = (byte)'\r';
+        whole[^1] = (byte)'\n';
+        await stream.WriteAsync(whole, cancellation).ConfigureAwait(false);
+        await stream.FlushAsync(cancellation).ConfigureAwait(false);
+    }
+
+    public ValueTask DisposeAsync() => stream.DisposeAsync();
+}
+
+/// <summary>Opens real connections.</summary>
+internal sealed class TcpTransportFactory : ITransportFactory
+{
+    public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
+    {
+        var host = ToAscii(options.Host);
+        var proxy = options.Proxy;
+        var socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? options.Port, cancellation).ConfigureAwait(false);
+        Stream stream = new NetworkStream(socket, ownsSocket: true);
+        try
+        {
+            if (proxy is not null)
+            {
+                await ProxyGreeting.SendAsync(stream, proxy, host, options.Port, cancellation).ConfigureAwait(false);
+            }
+
+            if (options.UseTls)
+            {
+                (stream, var isVouchedFor) = await EncryptAsync(stream, host, options, cancellation).ConfigureAwait(false);
+                return new StreamTransport(stream, isVouchedFor);
+            }
+
+            return new StreamTransport(stream);
+        }
+        catch
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    // Tries IPv6 and IPv4 side by side, so a broken one doesn't hold us up.
+    private static async Task<Socket> OpenAsync(string host, int port, CancellationToken cancellation)
+    {
+        using var arguments = new SocketAsyncEventArgs();
+        arguments.RemoteEndPoint = IPAddress.TryParse(host, out var address) ? new IPEndPoint(address, port) : new DnsEndPoint(host, port);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        arguments.Completed += (_, _) => done.TrySetResult();
+        if (Socket.ConnectAsync(SocketType.Stream, ProtocolType.Tcp, arguments, ConnectAlgorithm.Parallel))
+        {
+            await using (cancellation.Register(() => Socket.CancelConnectAsync(arguments)).ConfigureAwait(false))
+            {
+                await done.Task.ConfigureAwait(false);
+            }
+        }
+
+        if (cancellation.IsCancellationRequested)
+        {
+            arguments.ConnectSocket?.Dispose();
+            cancellation.ThrowIfCancellationRequested();
+        }
+
+        if (arguments.SocketError != SocketError.Success || arguments.ConnectSocket is not { } socket)
+        {
+            throw new SocketException((int)arguments.SocketError);
+        }
+
+        socket.NoDelay = true;
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        return socket;
+    }
+
+    private static async Task<(Stream Stream, bool IsVouchedFor)> EncryptAsync(
+        Stream stream, string host, TransportOptions options, CancellationToken cancellation)
+    {
+        CertificateRefusedException? refused = null;
+        var isVouchedFor = false;
+        var tls = new SslStream(stream, leaveInnerStreamOpen: false);
+        try
+        {
+            var details = new SslClientAuthenticationOptions
+            {
+                TargetHost = host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                ClientCertificates = options.ClientCertificate is null ? null : [options.ClientCertificate],
+                RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                {
+                    isVouchedFor = errors == SslPolicyErrors.None;
+                    refused = Check(certificate, errors, options);
+                    return refused is null;
+                },
+            };
+            await tls.AuthenticateAsClientAsync(details, cancellation).ConfigureAwait(false);
+            return (tls, isVouchedFor);
+        }
+        catch (Exception e)
+        {
+            await tls.DisposeAsync().ConfigureAwait(false);
+            if (refused is not null && e is not OperationCanceledException)
+            {
+                throw refused;
+            }
+
+            throw;
+        }
+    }
+
+    internal static CertificateRefusedException? Check(
+        X509Certificate? certificate, SslPolicyErrors errors, TransportOptions options)
+    {
+        if (certificate is null)
+        {
+            return new CertificateRefusedException("", "", "none was sent");
+        }
+
+        var fingerprint = Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
+        var isAccepted = options.AcceptedCertificates.Any(a =>
+            a.Replace(":", "", StringComparison.Ordinal).Equals(fingerprint, StringComparison.OrdinalIgnoreCase));
+        if (!options.AcceptedCertificates.IsEmpty && !isAccepted)
+        {
+            return new CertificateRefusedException(fingerprint, certificate.Subject, "it isn't the one accepted before");
+        }
+
+        // A server that promised to stay secure must be vouched for, whatever was accepted before.
+        return errors == SslPolicyErrors.None || (isAccepted && !options.MustBeVouchedFor)
+            ? null
+            : new CertificateRefusedException(fingerprint, certificate.Subject, errors.ToString());
+    }
+
+    private static string ToAscii(string host) => Ascii.IsValid(host) ? host : new IdnMapping().GetAscii(host);
+}

@@ -1,0 +1,125 @@
+using System.Collections.Immutable;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>What someone is doing with their message box.</summary>
+public enum TypingState
+{
+    /// <summary>Typing. Stops counting six seconds after the last time it is said.</summary>
+    Active,
+
+    /// <summary>Has text but stopped typing. Stops counting after thirty seconds.</summary>
+    Paused,
+
+    /// <summary>Cleared the text.</summary>
+    Done,
+}
+
+/// <summary>Someone started or stopped typing. A message from them, or their leaving, ends it too.</summary>
+public sealed record TypingEvent(IrcSource Sender, string Conversation, TypingState State) : IrcEvent;
+
+/// <summary>Someone reacted to a message, or took a reaction back.</summary>
+public sealed record ReactionEvent(
+    IrcSource Sender, string Conversation, string MessageId, string Reaction, bool IsAdded, bool IsOwn) : IrcEvent;
+
+/// <summary>A message was deleted. Others may still have it.</summary>
+public sealed record RedactedEvent(string Conversation, string MessageId, IrcSource? By, string Reason) : IrcEvent;
+
+/// <summary>How far a conversation was read, here or on another device: null when never.</summary>
+public sealed record ReadMarkerEvent(string Conversation, DateTimeOffset? ReadUpTo) : IrcEvent;
+
+/// <summary>A channel got another name. Everyone is still in it.</summary>
+public sealed record ChannelRenamedEvent(string OldName, string NewName, IrcSource? By, string Reason) : IrcEvent;
+
+/// <summary>Someone we watch for came or went.</summary>
+public sealed record PresenceEvent(string Nick, bool IsOnline) : IrcEvent;
+
+/// <summary>A bouncer has finished sending what we missed.</summary>
+public sealed record PlaybackEndedEvent : IrcEvent;
+
+/// <summary>An account was made, or needs a code that was sent to its owner first.</summary>
+public sealed record AccountCreatedEvent(string Account, bool NeedsVerification, string Text) : IrcEvent;
+
+/// <summary>
+/// Whether the server keeps us connected while no program is. <paramref name="Setting"/> is
+/// what the account asks for: ON, OFF or DEFAULT.
+/// </summary>
+public sealed record AlwaysOnEvent(string Setting, bool IsInEffect) : IrcEvent;
+
+/// <summary>A network that a bouncer looks after. The attributes are those of soju's bouncer-networks.</summary>
+public sealed record BouncerNetwork(string Id, ImmutableSortedDictionary<string, string> Attributes)
+{
+    /// <summary>Its name.</summary>
+    public string Name => Attributes.GetValueOrDefault("name") ?? Attributes.GetValueOrDefault("host") ?? Id;
+
+    /// <summary>Whether the bouncer is connected to it: connected, connecting or disconnected.</summary>
+    public string State => Attributes.GetValueOrDefault("state", "");
+
+    /// <summary>Why it isn't connected, in the bouncer's words.</summary>
+    public string? Error => Attributes.GetValueOrDefault("error");
+}
+
+/// <summary>A bouncer's network was listed, changed or removed.</summary>
+public sealed record BouncerNetworkEvent(BouncerNetwork Network, bool IsRemoved) : IrcEvent;
+
+/// <summary>A bouncer did what was asked: ADDNETWORK, CHANGENETWORK or DELNETWORK.</summary>
+public sealed record BouncerDoneEvent(string Command, string NetworkId) : IrcEvent;
+
+/// <summary>A bouncer of ours: a program that stays connected in our place.</summary>
+public enum BouncerKind
+{
+    /// <summary>None: this is the network itself.</summary>
+    None,
+
+    /// <summary>ZNC.</summary>
+    Znc,
+
+    /// <summary>soju.</summary>
+    Soju,
+}
+
+/// <summary>Which part of a conversation's history to get.</summary>
+public enum HistoryRange
+{
+    /// <summary>The newest, back to a point if there is one.</summary>
+    Latest,
+
+    /// <summary>What came just before a point.</summary>
+    Before,
+
+    /// <summary>What came just after a point.</summary>
+    After,
+
+    /// <summary>What is on both sides of a point.</summary>
+    Around,
+}
+
+/// <summary>A point in a conversation: a message's time, and its identifier when it has one.</summary>
+public sealed record HistoryPoint(DateTimeOffset Time, string? MessageId = null);
+
+/// <summary>
+/// A piece of history. It can hold joins and the like as well as messages. A short one isn't
+/// the last one: only <paramref name="IsEnd"/> says that.
+/// </summary>
+public sealed record HistoryPage(ImmutableArray<IrcEvent> Events, bool IsEnd);
+
+/// <summary>A conversation the server has history of, and the time of its newest message.</summary>
+public sealed record ConversationInfo(string Conversation, DateTimeOffset LastMessageAt);
+
+/// <summary>The server refused a request, or never answered it.</summary>
+public sealed class RequestFailedException : Exception
+{
+    internal RequestFailedException(string code, string message)
+        : base(message) => Code = code;
+
+    /// <summary>The server's code, or TIMEOUT, or UNSUPPORTED.</summary>
+    public string Code { get; }
+}
+
+/// <summary>Stands for one line of a list of conversations while it is gathered.</summary>
+internal sealed record ConversationFoundEvent(string Conversation) : IrcEvent;
+
+/// <summary>The answer to a request made with <c>Ask</c>. A code means it failed.</summary>
+internal sealed record AnswerEffect(long Id, ImmutableArray<IrcEvent> Events, bool IsEnd, string? Code = null, string Detail = "")
+    : SessionEffect;

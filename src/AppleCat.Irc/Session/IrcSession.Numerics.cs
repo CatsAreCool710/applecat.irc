@@ -1,0 +1,262 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using AppleCat.Irc.Protocol;
+
+namespace AppleCat.Irc.Session;
+
+/// <summary>The server's numbered replies.</summary>
+internal sealed partial class IrcSession
+{
+    private bool _rulesAreStale;
+
+    private void HandleNumeric(IrcMessage message, string code, Context context, DateTimeOffset time)
+    {
+        // The first parameter is always our nick, so the interesting ones start at 1.
+        switch (code)
+        {
+            case "001": Welcome(message, time); break;
+            case "005":
+                var rules = _rulesAreStale ? ServerRules.Default : Rules;
+                _rulesAreStale = false;
+                UseRules(rules.With(message.Parameters.Skip(1).Take(Math.Max(message.Parameters.Length - 2, 0))), time);
+                break;
+            case "221": Raise(new OwnModeChangedEvent(ModeChange.ParseUser(message[1])), time); break;
+
+            case "375": _motd.Clear(); break;
+            case "372": _motd.Add(message.Last); break;
+            case "376":
+                Raise(new MessageOfTheDayEvent([.. _motd]), time);
+                _motd.Clear();
+                BecomeReady(time);
+                break;
+            case "422": BecomeReady(time); break;
+
+            case "301" when _whois.ContainsKey(Rules.CaseMapping.Fold(message[1])): AddToWhois(message, code); break;
+            case "301": Raise(new AwayReplyEvent(message[1], message.Last), time); break;
+            case "305": Raise(new OwnAwayChangedEvent(IsAway: false), time); break;
+            case "306": Raise(new OwnAwayChangedEvent(IsAway: true), time); break;
+
+            case "311" or "312" or "313" or "317" or "319" or "330" or "671" or "276" or "307" or "310" or "320"
+                or "335" or "338" or "350" or "378" or "379" or "326" or "569" or "616":
+                AddToWhois(message, code);
+                break;
+
+            // Numbers that mean something else on other servers, so only when a whois is under way.
+            case "275" or "344" when _whois.ContainsKey(Rules.CaseMapping.Fold(message[1])): AddToWhois(message, code); break;
+            case "318": WhoisEnded(message[1], time); break;
+
+            case "321": break;
+            case "322":
+                // Some servers put the channel's modes before its topic.
+                _ = int.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var count);
+                Raise(new ListedChannelEvent(message[1], count, message.Parameters.Length > 3 ? ListedModes().Replace(message.Last, "") : ""), time);
+                break;
+            case "323": Raise(new ListEndedEvent(), time); break;
+
+            case "324":
+                Raise(new ChannelModesEvent(ChannelName(message[1]), ModeChange.ParseChannel(message[2], message.Parameters.Skip(3), Rules)), time);
+                break;
+            case "331": ToldTopic(message[1], null, time); break;
+            case "332": ToldTopic(message[1], message.Last, time); break;
+            case "333": Raise(new TopicSetByEvent(ChannelName(message[1]), message[2], UnixTime(message[3])), time); break;
+            case "341":
+                // Most servers say the nick first, but some the channel.
+                var channelFirst = Rules.IsChannel(message[1]);
+                Raise(
+                    new InvitedEvent(message[channelFirst ? 1 : 2], message[channelFirst ? 2 : 1], new IrcSource(Nick), IsSelf: false),
+                    time);
+                break;
+            case "353": ListNames(message.Parameters.Length > 2 ? message.Parameters[^2] : "", message.Last); break;
+            case "366": NamesEnded(message[1], time); break;
+
+            case "303": Polled(message.Last, time); break;
+            case "730": SetOnline(message.Last, ',', isOnline: true, time); break;
+            case "731": SetOnline(message.Last, ',', isOnline: false, time); break;
+            case "600" or "604": SetOnline(message[1], isOnline: true, time); break;
+            case "601" or "605": SetOnline(message[1], isOnline: false, time); break;
+            case "602" or "603" or "606" or "607": break;
+            case "352" or "354" when ToldWho(message, code): break;
+
+            // Asked too often. The details aren't worth asking again for.
+            case "263" when message[1].Equals("WHO", StringComparison.OrdinalIgnoreCase) && _askedWho.Count > 0: _askedWho.Clear(); break;
+            case "315" when WhoEnded(message[1], time): break;
+            case "396":
+                var shown = message[1];
+                _host = shown[(shown.IndexOf('@', StringComparison.Ordinal) + 1)..];
+                break;
+
+            case "432": NickRefused(message, isTaken: false, time); break;
+            case "433" or "436": NickRefused(message, isTaken: true, time); break;
+
+            // Servers have four numbers for not letting us change nick, and use 437 for channels too.
+            case "437" when !Rules.IsChannel(message[1]) || IsJoined(message[1]): NickRefused(message, isTaken: true, time); break;
+            case "435" or "438" or "447" when _nickAskedFor is not null || _isRegaining: NickRefused(message, isTaken: true, time); break;
+
+            case "464" when !IsRegistered: EndFor(SessionEnd.ServerPasswordRefused, message, code, time); break;
+            case "465": EndFor(SessionEnd.Banned, message, code, time); break;
+
+            case "900": SetOwnAccount(message[2], time); break;
+            case "901": SetOwnAccount(null, time); break;
+            case "903": LoginSucceeded(message.Last, time); break;
+            case "902" or "904" or "905" or "906" or "907": LoginRefused(message.Last, time); break;
+            case "908":
+                _methodsNamed = [.. message[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+                break;
+
+            // We can be in a channel and still not allowed to speak, so this one means either.
+            case "403" or "405" or "437" or "471" or "473" or "474" or "475" or "476" or "477" or "489" or "520"
+                when Rules.IsChannel(message[1]) && !IsJoined(message[1]) && LabelOf(message, context) is null:
+                Raise(new JoinFailedEvent(message[1], code, message.Last), time);
+                break;
+
+            case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"
+                or "477" or "486" or "489" or "492" or "531" or "716"
+                when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message[1]):
+                break;
+
+            default:
+                var subject = message.Parameters.Length > 2 ? message.Parameters[1..^1] : [];
+                Raise(
+                    new ServerReplyEvent(code[0] is '4' or '5' ? ReplySeverity.Error : ReplySeverity.Info, code, subject, message.Last),
+                    time);
+                break;
+        }
+    }
+
+    [GeneratedRegex(@"^\[\+[^\]]*\] ?", RegexOptions.CultureInvariant)]
+    private static partial Regex ListedModes();
+
+    private void EndFor(SessionEnd reason, IrcMessage message, string code, DateTimeOffset time)
+    {
+        _isEnding = true;
+        Raise(new ServerReplyEvent(ReplySeverity.Error, code, [], message.Last), time);
+        _effects.Add(new EndEffect(reason, message.Last));
+    }
+
+    private void ToldTopic(string name, string? topic, DateTimeOffset time)
+    {
+        if (_channels.TryGet(name, out var channel))
+        {
+            channel.Topic = topic;
+        }
+
+        Raise(new TopicEvent(ChannelName(name), topic, null, IsNew: false), time);
+    }
+
+    // FAIL command code context... :description
+    private void StandardReply(IrcMessage message, Context context, DateTimeOffset time)
+    {
+        var details = message.Parameters.Length > 3 ? message.Parameters[2..^1] : [];
+        var severity = message.Command.ToUpperInvariant() switch
+        {
+            "FAIL" => ReplySeverity.Error,
+            "WARN" => ReplySeverity.Warning,
+            _ => ReplySeverity.Info,
+        };
+        var label = LabelOf(message, context);
+        if (severity == ReplySeverity.Error)
+        {
+            var command = message[0].ToUpperInvariant();
+            if (RequestRefused(command, message[1], message.Last)
+                || (command == "BATCH" && LongMessageRefused(label, message.Last, time))
+                || ((label is not null || command is "PRIVMSG" or "NOTICE")
+                    && Undelivered(label, details.IsEmpty ? "" : details[0], message.Last, time)))
+            {
+                return;
+            }
+
+            if (command == "NICK" && (_nickAskedFor is not null || _isRegaining))
+            {
+                NickRefused(message, isTaken: true, time);
+                return;
+            }
+
+            if (message[1] == "ACCOUNT_REQUIRED" && !IsRegistered)
+            {
+                EndFor(SessionEnd.LoginFailed, message, message[1], time);
+                return;
+            }
+        }
+
+        Raise(new ServerReplyEvent(severity, message[1], details, message.Last), time);
+    }
+
+    // ---- Whois, gathered from several replies into one answer.
+
+    private sealed class WhoisBuilder(string nick)
+    {
+        public UserInfo User { get; set; } = new(nick);
+
+        public string? Server { get; set; }
+
+        public List<string> Channels { get; } = [];
+
+        public TimeSpan? Idle { get; set; }
+
+        public DateTimeOffset? SignedOn { get; set; }
+
+        public string? AwayReason { get; set; }
+
+        public bool IsOperator { get; set; }
+
+        public bool IsSecure { get; set; }
+
+        public List<string> Other { get; } = [];
+    }
+
+    private void AddToWhois(IrcMessage message, string code)
+    {
+        var key = Rules.CaseMapping.Fold(message[1]);
+        if (!_whois.TryGetValue(key, out var whois))
+        {
+            _whois[key] = whois = new WhoisBuilder(message[1]);
+        }
+
+        switch (code)
+        {
+            case "311":
+                whois.User = whois.User with { Nick = message[1], User = message[2], Host = message[3], RealName = message.Last };
+                break;
+            case "312": whois.Server = message[2]; break;
+            case "313": whois.IsOperator = true; break;
+            case "317":
+                if (long.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var idle) && idle < int.MaxValue)
+                {
+                    whois.Idle = TimeSpan.FromSeconds(idle);
+                }
+
+                whois.SignedOn = UnixTime(message[3]);
+                break;
+            case "319": whois.Channels.AddRange(message.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries)); break;
+            case "330": whois.User = whois.User with { Account = message[2] }; break;
+            case "671" or "275": whois.IsSecure = true; break;
+            case "301":
+                whois.AwayReason = message.Last;
+                whois.User = whois.User with { IsAway = true };
+                break;
+            default: whois.Other.Add(string.Join(' ', message.Parameters.Skip(2))); break;
+        }
+    }
+
+    private void WhoisEnded(string nick, DateTimeOffset time)
+    {
+        if (_whois.Remove(Rules.CaseMapping.Fold(nick), out var whois))
+        {
+            Raise(
+                new WhoisEvent
+                {
+                    User = whois.User,
+                    Server = whois.Server,
+                    Channels = [.. whois.Channels],
+                    Idle = whois.Idle,
+                    SignedOn = whois.SignedOn,
+                    AwayReason = whois.AwayReason,
+                    IsOperator = whois.IsOperator,
+                    IsSecure = whois.IsSecure,
+                    Other = [.. whois.Other],
+                },
+                time);
+        }
+    }
+}

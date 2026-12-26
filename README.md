@@ -1,0 +1,69 @@
+# AppleCat.Irc
+
+An IRC client library for .NET 11. It has no interface code, no Windows code and no packages it depends on. AppleCat is built on it, but it knows nothing about AppleCat.
+
+Status: written, with 145 automatic tests passing on Windows. Not yet tried against a real server, or on Mac or Linux.
+
+## Using it
+
+One `IrcNetwork` looks after one network. It connects, logs in, joins channels and does it again when the connection is lost, until told to stop. Every method can be called from any thread. What happens comes out of `Events`, in order, for one reader.
+
+```csharp
+await using var network = new IrcNetwork(new NetworkSettings
+{
+    Host = "irc.example.org",
+    Nick = "ann",
+    Channels = [new ChannelToJoin("#cats")],
+});
+network.Connect();
+await foreach (var happened in network.Events.ReadAllAsync())
+{
+    if (happened is MessageEvent { IsHistory: false, IsOwn: false } message)
+    {
+        Console.WriteLine($"{message.Sender.Name}: {FormattedText.Strip(message.Text)}");
+    }
+}
+```
+
+Good to know:
+
+- **Your own messages** come back as a `MessageEvent` with the number `SayAsync` returned, or as a `SendFailedEvent`. Until then a `MessageQueuedEvent` stands for them.
+- **`IsHistory`** marks anything replayed. Show it, but never alert, answer or act on it.
+- **Replayed messages can repeat ones you have.** Compare message IDs. Where there are none, compare time, sender and text. Two lines with different IDs are different, even with the same text.
+- **`CapabilitiesChangedEvent`** says what the server can do, such as `draft/chathistory` for `GetHistoryAsync`. Asking for something it can't do throws `RequestFailedException`.
+- **A certificate that can't be trusted** ends the attempt with a `CertificateRefusedException` inside `DisconnectedEvent`. Add it to `AcceptedCertificates` if the user accepts it.
+- **`ISecurePromiseStore`** should be saved to disk. It remembers servers that said to always use encryption.
+- **Raw lines** come with passwords hidden, when `ReportsRawLines` is on.
+
+## Bouncers
+
+Set `Bouncer` in the settings, and leave the server password and account empty.
+
+- **ZNC:** give the user, network and device. Set `SeenUpTo` to the time of the newest message you kept, so its playback module sends the rest. `PlaybackEndedEvent` follows. If two devices share a name, each may miss messages.
+- **soju:** the same, with `NetworkId` in place of the name if you know it. Without either, you are connected to soju itself, and `BouncerNetworkEvent` lists its networks. Change them with `SendAsync(new IrcMessage("BOUNCER", "ADDNETWORK", IrcMessage.FormatAttributes(...)))`.
+- **Ergo** needs no bouncer setting. Set `Device` in the login. `PERSISTENCE GET` is answered with an `AlwaysOnEvent`.
+
+ZNC's password goes out as typed. Without encryption, others can read it.
+
+## How it is built
+
+- **`Protocol`, `Text`, `Sasl`:** lines, names, server rules, formatting, message splitting, login methods.
+- **`Session`:** one connection as a state machine. A line goes in; what to send and what happened come out. No network, threads or clock of its own.
+- **`Net`:** sockets, encryption, proxies, the sending queue, the wait between attempts.
+- **`IrcNetwork`:** ties them together on a single loop, across reconnects.
+
+Not included: DCC file transfers, FiSH, OTR, server metadata, web push and file upload.
+
+## Tests
+
+```sh
+scripts/check.sh
+```
+
+This runs every check and test. The tests use the [public IRC parser tests](https://github.com/ircdocs/parser-tests), which keep their own license notes, a pretend server with a pretend clock, local sockets with real encryption and proxies, and random lines. Nothing leaves the computer.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for branches, commits and hooks, and [CHANGELOG.md](CHANGELOG.md) for what changed.
+
+## License
+
+Not chosen yet.

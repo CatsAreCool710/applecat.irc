@@ -1,0 +1,181 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+
+namespace AppleCat.Irc.Protocol;
+
+/// <summary>What a server says about itself in its ISUPPORT (005) replies, with the usual defaults until it does.</summary>
+public sealed class ServerRules
+{
+    private readonly ImmutableDictionary<string, string> _tokens;
+
+    private ServerRules(ImmutableDictionary<string, string> tokens)
+    {
+        _tokens = tokens;
+        CaseMapping = CaseMapping.FromName(Text("CASEMAPPING", "rfc1459"));
+        ChannelTypes = Text("CHANTYPES", "#&");
+        (StatusModes, StatusSymbols) = ParsePrefix(Text("PREFIX", "(ov)@+"));
+        var kinds = Text("CHANMODES", "beI,k,l,imnpst").Split(',');
+        ListModes = Kind(kinds, 0);
+        SettingModes = Kind(kinds, 1);
+        SettingWhenAddedModes = Kind(kinds, 2);
+        StatusMessageSymbols = Text("STATUSMSG", "");
+        NetworkName = tokens.GetValueOrDefault("NETWORK");
+        NickLength = Number("NICKLEN");
+        TopicLength = Number("TOPICLEN");
+        LineLength = Math.Clamp(Number("LINELEN") ?? 512, 512, 16384);
+        HasMonitor = tokens.ContainsKey("MONITOR");
+        HasWatch = tokens.ContainsKey("WATCH");
+        HasWhox = tokens.ContainsKey("WHOX");
+        WatchLimit = Number(HasMonitor ? "MONITOR" : "WATCH") ?? 100;
+        HistoryLimit = Number("CHATHISTORY");
+        HistoryPoints = [.. Text("MSGREFTYPES", "msgid,timestamp").Split(',')];
+        IsUtf8Only = tokens.ContainsKey("UTF8ONLY");
+    }
+
+    /// <summary>The rules before a server has said anything.</summary>
+    public static ServerRules Default { get; } =
+        new(ImmutableDictionary.Create<string, string>(StringComparer.Ordinal));
+
+    /// <summary>Everything the server said, by name.</summary>
+    public IReadOnlyDictionary<string, string> Tokens => _tokens;
+
+    /// <summary>How names are compared.</summary>
+    public CaseMapping CaseMapping { get; }
+
+    /// <summary>The characters a channel's name can start with.</summary>
+    public string ChannelTypes { get; }
+
+    /// <summary>The modes that give a person a status, highest first, such as "ov".</summary>
+    public string StatusModes { get; }
+
+    /// <summary>The symbols shown for <see cref="StatusModes"/>, in the same order, such as "@+".</summary>
+    public string StatusSymbols { get; }
+
+    /// <summary>Channel modes that are lists, such as bans.</summary>
+    public string ListModes { get; }
+
+    /// <summary>Channel modes that always have a value, such as the key.</summary>
+    public string SettingModes { get; }
+
+    /// <summary>Channel modes that have a value only when added, such as the limit.</summary>
+    public string SettingWhenAddedModes { get; }
+
+    /// <summary>Symbols that can go before a channel to reach only people with that status.</summary>
+    public string StatusMessageSymbols { get; }
+
+    /// <summary>The network's name.</summary>
+    public string? NetworkName { get; }
+
+    /// <summary>The longest nick allowed.</summary>
+    public int? NickLength { get; }
+
+    /// <summary>The longest topic allowed.</summary>
+    public int? TopicLength { get; }
+
+    /// <summary>The longest line in bytes, with its ending and without tags.</summary>
+    public int LineLength { get; }
+
+    /// <summary>The server can say when people come and go.</summary>
+    public bool HasMonitor { get; }
+
+    /// <summary>The server can say the same in an older way.</summary>
+    public bool HasWatch { get; }
+
+    /// <summary>WHO can be asked for particular details.</summary>
+    public bool HasWhox { get; }
+
+    /// <summary>How many people it watches for at once.</summary>
+    public int WatchLimit { get; }
+
+    /// <summary>The most messages of history it gives at once, or null when it has no limit.</summary>
+    public int? HistoryLimit { get; }
+
+    /// <summary>What history can be counted from: "msgid", "timestamp" or both.</summary>
+    public ImmutableHashSet<string> HistoryPoints { get; }
+
+    /// <summary>The server refuses text that isn't UTF-8.</summary>
+    public bool IsUtf8Only { get; }
+
+    /// <summary>True for a channel's name, false for a person's.</summary>
+    public bool IsChannel(string name) => !string.IsNullOrEmpty(name) && ChannelTypes.Contains(name[0], StringComparison.Ordinal);
+
+    /// <summary>True when the server passes on a tag between programs. Its name goes without the +.</summary>
+    public bool AllowsTag(string name)
+    {
+        // A list of refused ones, where * is all and -name is an exception to that.
+        var refused = Text("CLIENTTAGDENY", "").Split(',');
+        return !refused.Contains(name) && (!refused.Contains("*") || refused.Contains("-" + name));
+    }
+
+    /// <summary>The rules after one more 005 reply. Takes only its tokens, not the nick or the closing text.</summary>
+    internal ServerRules With(IEnumerable<string> tokens)
+    {
+        var all = _tokens.ToBuilder();
+        foreach (var token in tokens)
+        {
+            if (token.StartsWith('-'))
+            {
+                all.Remove(token[1..].ToUpperInvariant());
+                continue;
+            }
+
+            var equals = token.IndexOf('=', StringComparison.Ordinal);
+            var name = (equals < 0 ? token : token[..equals]).ToUpperInvariant();
+            if (name.Length > 0)
+            {
+                all[name] = equals < 0 ? "" : Unescape(token[(equals + 1)..]);
+            }
+        }
+
+        return new ServerRules(all.ToImmutable());
+    }
+
+    private static string Kind(string[] kinds, int index) => index < kinds.Length ? kinds[index] : "";
+
+    private static (string Modes, string Symbols) ParsePrefix(string value)
+    {
+        var close = value.IndexOf(')', StringComparison.Ordinal);
+        if (!value.StartsWith('(') || close < 0 || value.Length - close - 1 != close - 1)
+        {
+            // Empty means the server has no statuses. Anything else malformed is the same.
+            return ("", "");
+        }
+
+        return (value[1..close], value[(close + 1)..]);
+    }
+
+    // Values write some characters as \x20.
+    private static string Unescape(string value)
+    {
+        if (!value.Contains(@"\x", StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        var bytes = new List<byte>(value.Length);
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (i + 3 < value.Length && value[i] == '\\' && value[i + 1] == 'x'
+                && byte.TryParse(value.AsSpan(i + 2, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var b))
+            {
+                bytes.Add(b);
+                i += 3;
+            }
+            else
+            {
+                var length = char.IsHighSurrogate(value[i]) && i + 1 < value.Length ? 2 : 1;
+                bytes.AddRange(Encoding.UTF8.GetBytes(value.Substring(i, length)));
+                i += length - 1;
+            }
+        }
+
+        return Encoding.UTF8.GetString([.. bytes]);
+    }
+
+    private string Text(string name, string whenMissing) => _tokens.GetValueOrDefault(name, whenMissing);
+
+    private int? Number(string name) =>
+        int.TryParse(_tokens.GetValueOrDefault(name), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+        && number > 0 ? number : null;
+}

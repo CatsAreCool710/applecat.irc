@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AppleCat.Irc/AppleCat.Irc.csproj" />
+  <Project Path="tests/AppleCat.Irc.Tests/AppleCat.Irc.Tests.csproj" />
+</Solution>
