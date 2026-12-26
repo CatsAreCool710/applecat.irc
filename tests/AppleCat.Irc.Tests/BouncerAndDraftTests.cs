@@ -259,6 +259,18 @@ public sealed class BouncerAndDraftTests
         Assert.Equal(("m1", true), (t.One<MessageEvent>().ReplyTo, t.One<MessageEvent>().IsFromBot));
     }
 
+    [Theory]
+    [InlineData("draft/relaymsg")]
+    [InlineData("relaymsg")]
+    public void Says_who_passed_a_message_on(string tag)
+    {
+        var t = Tester.Ready(Modern + " draft/relaymsg");
+        t.Server(":s CAP me DEL :draft/relaymsg", ":s CAP me NEW :draft/relaymsg");
+        Assert.Contains("CAP REQ draft/relaymsg", t.Sent.Select(l => l.Replace(":", "", StringComparison.Ordinal).TrimEnd()));
+        t.Server($"@{tag}=bridge :ann/discord!relay@h PRIVMSG #a :hi", ":ann!u@h PRIVMSG #a :hi");
+        Assert.Equal(["bridge", null], t.Events.OfType<MessageEvent>().Select(m => m.RelayedBy));
+    }
+
     [Fact]
     public void Says_typing_no_more_than_it_should()
     {

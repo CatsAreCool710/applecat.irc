@@ -224,6 +224,7 @@ internal sealed partial class IrcSession
                 OnlyFor = onlyFor,
                 IsPrivateInChannel = isPrivateInChannel,
                 IsEncrypted = isEncrypted,
+                RelayedBy = NullIfEmpty(message.Tags.GetValueOrDefault("draft/relaymsg") ?? message.Tags.GetValueOrDefault("relaymsg")),
                 IsFromBot = message.Tags.ContainsKey("bot") || message.Tags.ContainsKey("draft/bot"),
             },
             time,

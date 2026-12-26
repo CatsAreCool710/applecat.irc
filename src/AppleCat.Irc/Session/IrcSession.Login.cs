@@ -21,7 +21,7 @@ internal sealed partial class IrcSession
         "cap-notify", "multi-prefix", "userhost-in-names", "extended-join", "account-notify", "account-tag",
         "away-notify", "chghost", "setname", "invite-notify", "extended-monitor", PreAway,
         "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
-        "draft/channel-rename", Metadata, "draft/account-registration", "draft/persistence",
+        "draft/channel-rename", "draft/relaymsg", Metadata, "draft/account-registration", "draft/persistence",
         "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found,
         "znc.in/self-message", "znc.in/playback",
     ];
