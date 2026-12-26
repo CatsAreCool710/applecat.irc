@@ -160,7 +160,11 @@ public sealed record MessageEvent : IrcEvent
 public sealed record SendFailedEvent(long SendId, string Target, string Text, string Detail, bool MayHaveArrived) : IrcEvent;
 
 /// <summary>Someone's program asked ours something, such as its version.</summary>
-public sealed record CtcpRequestEvent(IrcSource Sender, string Target, string Command, string Argument, bool WasAnswered) : IrcEvent;
+public sealed record CtcpRequestEvent(IrcSource Sender, string Target, string Command, string Argument, bool WasAnswered) : IrcEvent
+{
+    /// <summary>The sender's account, if the server says it.</summary>
+    public string? Account { get; init; }
+}
 
 /// <summary>An answer to a question we asked someone's program.</summary>
 public sealed record CtcpReplyEvent(IrcSource Sender, string Command, string Argument) : IrcEvent;

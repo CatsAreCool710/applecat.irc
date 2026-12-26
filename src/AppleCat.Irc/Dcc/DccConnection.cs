@@ -1,0 +1,286 @@
+// AppleCat.Irc, an IRC library for .NET
+// Copyright (C) 2026 Jeremiah Ticket
+//
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+// PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using AppleCat.Irc.Net;
+
+namespace AppleCat.Irc.Dcc;
+
+/// <summary>Waits for one person to connect to us.</summary>
+public sealed class DccListener : IDisposable
+{
+    private readonly Socket _socket;
+
+    private DccListener(Socket socket) => _socket = socket;
+
+    /// <summary>The port it listens on.</summary>
+    public int Port => ((IPEndPoint)_socket.LocalEndPoint!).Port;
+
+    /// <summary>Listens on the first free port of these, or on any when both are 0.</summary>
+    public static DccListener Open(int lowest, int highest)
+    {
+        for (var port = lowest; ; port++)
+        {
+            var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                socket.DualMode = true;
+                socket.ExclusiveAddressUse = true;
+                socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+                socket.Listen(1);
+                return new DccListener(socket);
+            }
+            catch (SocketException) when (port < highest)
+            {
+                socket.Dispose();
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>The first connection. No other is let in afterwards.</summary>
+    public async Task<NetworkStream> AcceptAsync(CancellationToken cancellation)
+    {
+        var connection = await _socket.AcceptAsync(cancellation).ConfigureAwait(false);
+        _socket.Dispose();
+        connection.NoDelay = true;
+        return new NetworkStream(connection, ownsSocket: true);
+    }
+
+    /// <summary>Stops listening.</summary>
+    public void Dispose() => _socket.Dispose();
+}
+
+/// <summary>Moves files over a direct connection.</summary>
+public static class DccConnection
+{
+    /// <summary>How long nothing may happen before the other end counts as gone.</summary>
+    public static readonly TimeSpan Patience = TimeSpan.FromMinutes(2);
+
+    private const int BlockSize = 64 * 1024;
+    private static readonly TimeSpan ConnectWithin = TimeSpan.FromSeconds(45);
+
+    /// <summary>Connects to someone, through the proxy if there is one.</summary>
+    public static async Task<NetworkStream> OpenAsync(IPAddress address, int port, ProxySettings? proxy, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(ConnectWithin);
+        try
+        {
+            return await TcpTransportFactory.OpenStreamAsync(address.ToString(), port, proxy, limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new IOException("There was no answer.");
+        }
+    }
+
+    /// <summary>
+    /// Receives a file, from where the stream stands. <paramref name="progress"/> hears how much
+    /// of it there is. Throws an <see cref="IOException"/> when it ends too early.
+    /// </summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="file">Where to write it.</param>
+    /// <param name="size">The whole size, or null when it isn't known.</param>
+    /// <param name="most">The most to accept when it isn't.</param>
+    /// <param name="isTurbo">The sender doesn't want to hear how much has arrived.</param>
+    /// <param name="progress">Hears how much there is. Called from any thread.</param>
+    /// <param name="cancellation">Stops it.</param>
+    public static async Task ReceiveAsync(
+        Stream connection, Stream file, long? size, long most, bool isTurbo, Action<long>? progress, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(file);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var total = file.Position;
+        var buffer = new byte[BlockSize];
+
+        // Most clients only ever read four bytes, which start again at 0 past 4 GB. Those that
+        // know better, expect eight for files of that size.
+        var told = new byte[size > uint.MaxValue ? 8 : 4];
+        var tells = !isTurbo;
+        try
+        {
+            while (total < (size ?? most))
+            {
+                limit.CancelAfter(Patience);
+                var count = await connection.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, (size ?? most) - total)), limit.Token).ConfigureAwait(false);
+                if (count == 0)
+                {
+                    break;
+                }
+
+                await file.WriteAsync(buffer.AsMemory(0, count), cancellation).ConfigureAwait(false);
+                total += count;
+                progress?.Invoke(total);
+                if (tells)
+                {
+                    if (told.Length == 8)
+                    {
+                        BinaryPrimitives.WriteInt64BigEndian(told, total);
+                    }
+                    else
+                    {
+                        BinaryPrimitives.WriteUInt32BigEndian(told, unchecked((uint)total));
+                    }
+
+                    try
+                    {
+                        await connection.WriteAsync(told, limit.Token).ConfigureAwait(false);
+                    }
+                    catch (IOException)
+                    {
+                        // They don't listen any more, but the rest of the file may still be on its way.
+                        tells = false;
+                    }
+                }
+            }
+
+            await file.FlushAsync(cancellation).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new IOException("Nothing came for two minutes.");
+        }
+
+        if (total < size)
+        {
+            throw new IOException("They closed the connection before the end.");
+        }
+
+        if (size is null && total >= most)
+        {
+            throw new IOException("It is bigger than what is accepted when no size is given.");
+        }
+    }
+
+    /// <summary>Sends a file, from where the stream stands, and waits until it has arrived.</summary>
+    /// <param name="connection">The connection.</param>
+    /// <param name="file">What to send.</param>
+    /// <param name="progress">Hears how much has gone out. Called from any thread.</param>
+    /// <param name="cancellation">Stops it.</param>
+    public static async Task SendAsync(NetworkStream connection, Stream file, Action<long>? progress, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(file);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var size = file.Length;
+        var arrived = new Arrivals(size);
+        var listening = arrived.ListenAsync(connection, limit);
+        var total = file.Position;
+        var buffer = new byte[BlockSize];
+        try
+        {
+            while (total < size)
+            {
+                var count = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, size - total)), cancellation).ConfigureAwait(false);
+                if (count == 0)
+                {
+                    throw new IOException("The file became shorter.");
+                }
+
+                limit.CancelAfter(Patience);
+                await connection.WriteAsync(buffer.AsMemory(0, count), limit.Token).ConfigureAwait(false);
+                total += count;
+                progress?.Invoke(total);
+            }
+
+            // Closing now could cut off what is still on its way. Those who tell how much they
+            // have will say when they have it all, and the others close when they see the end.
+            arrived.IsAllSent = true;
+            connection.Socket.Shutdown(SocketShutdown.Send);
+            limit.CancelAfter(Patience);
+            await listening.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            if (!arrived.IsEverything)
+            {
+                throw new IOException("They took nothing for two minutes.");
+            }
+        }
+        catch (Exception e) when (e is IOException or SocketException && arrived.IsEverything)
+        {
+            // They hung up as soon as they had it.
+        }
+        finally
+        {
+            await limit.CancelAsync().ConfigureAwait(false);
+            await listening.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        if (arrived is { HasHeard: true, IsEverything: false })
+        {
+            throw new IOException("They closed the connection before the end.");
+        }
+    }
+
+    /// <summary>What the receiver says about how much it has.</summary>
+    private sealed class Arrivals(long size)
+    {
+        private readonly uint _goal = unchecked((uint)size);
+        private volatile bool _isEverything;
+        private volatile bool _hasHeard;
+        private volatile bool _isAllSent;
+
+        public bool IsEverything => _isEverything;
+
+        public bool HasHeard => _hasHeard;
+
+        public bool IsAllSent
+        {
+            set => _isAllSent = value;
+        }
+
+        public async Task ListenAsync(NetworkStream connection, CancellationTokenSource limit)
+        {
+            // Eight bytes are two times four, of which the second says enough. Some clients send
+            // the bytes the other way around.
+            var told = new byte[4];
+            while (true)
+            {
+                try
+                {
+                    await connection.ReadExactlyAsync(told, limit.Token).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    return;
+                }
+
+                _hasHeard = true;
+                _isEverything = BinaryPrimitives.ReadUInt32BigEndian(told) == _goal || BinaryPrimitives.ReadUInt32LittleEndian(told) == _goal;
+                if (_isAllSent)
+                {
+                    if (_isEverything)
+                    {
+                        return;
+                    }
+
+                    limit.CancelAfter(Patience);
+                }
+            }
+        }
+    }
+}

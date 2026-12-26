@@ -109,6 +109,12 @@ public sealed class IrcNetwork : IAsyncDisposable
     public string Nick { get; private set; }
 
     /// <summary>
+    /// This computer's address, as seen from the network that the latest connection went through.
+    /// Null before there is one, and with a proxy. A router may give it another one outside.
+    /// </summary>
+    public System.Net.IPAddress? OwnAddress { get; private set; }
+
+    /// <summary>
     /// The time up to which nothing was missed, for <see cref="NetworkSettings.SeenUpTo"/> the next
     /// time. It stays behind while a bouncer still plays what it kept.
     /// </summary>
@@ -249,6 +255,21 @@ public sealed class IrcNetwork : IAsyncDisposable
             Apply(connection, effects);
             return ids;
         });
+
+    /// <summary>
+    /// Logs in to an account on this connection, such as when that failed while connecting.
+    /// A refusal comes as a <see cref="LoginFailedEvent"/> too. Throws
+    /// <see cref="RequestFailedException"/> when it didn't work, with the code UNSUPPORTED on
+    /// servers without such logins.
+    /// </summary>
+    public async Task LogInAsync(LoginDetails details) => _ = await RequestAsync(s => s.LogIn(details)).ConfigureAwait(false);
+
+    /// <summary>
+    /// Asks ZNC which networks it has. Only for connections to ZNC. Their identifiers are their
+    /// names, and "server" among the attributes is what the server calls itself, not its address.
+    /// </summary>
+    public async Task<ImmutableArray<BouncerNetwork>> ListZncNetworksAsync() =>
+        [.. (await RequestAsync(s => s.ListZncNetworks()).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
 
     /// <summary>Joins a channel, now and after every reconnect.</summary>
     public Task JoinAsync(string channel, string? key = null)
@@ -846,7 +867,12 @@ public sealed class IrcNetwork : IAsyncDisposable
             }
 
             var isVouchedFor = transport.IsVouchedFor;
-            Post(() => Opened(connection, isVouchedFor));
+            var own = transport.OwnAddress;
+            Post(() =>
+            {
+                OwnAddress = own;
+                Opened(connection, isVouchedFor);
+            });
             var writing = WriteAsync(connection, transport, cancellation);
             await ReadAsync(connection, transport, cancellation).ConfigureAwait(false);
             await writing.ConfigureAwait(false);

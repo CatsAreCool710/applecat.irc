@@ -1,0 +1,133 @@
+// AppleCat.Irc, an IRC library for .NET
+// Copyright (C) 2026 Jeremiah Ticket
+//
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+// PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>Logging in when already on the server.</summary>
+public class LaterLoginTests
+{
+    private static readonly LoginDetails Details = new() { Account = "acc", Password = "pw" };
+
+    private static AnswerEffect Answer(Tester t) => Assert.Single(t.Others.OfType<AnswerEffect>());
+
+    private static Tester Asked(string methods = "=PLAIN")
+    {
+        var t = Tester.Ready();
+        t.Server($":s CAP me NEW :sasl{methods}");
+        t.Clear();
+        t.Do(t.Session.LogIn(Details).Effects);
+        return t;
+    }
+
+    [Fact]
+    public void Works_when_there_was_no_login_before()
+    {
+        var t = Asked();
+        Assert.Equal(["CAP REQ sasl"], t.Sent);
+        t.Server(":s CAP me ACK :sasl");
+        Assert.Equal("AUTHENTICATE PLAIN", t.Sent[^1]);
+        t.Server("AUTHENTICATE +", ":s 900 me me!u@h acc :Logged in", ":s 903 me :Done");
+        Assert.Equal("acc", t.One<OwnAccountChangedEvent>().Account);
+        Assert.Null(Answer(t).Code);
+
+        // Again, to the same account, is told of too.
+        t.Clear();
+        t.Do(t.Session.LogIn(Details).Effects);
+        Assert.Equal(["AUTHENTICATE PLAIN"], t.Sent);
+        t.Server("AUTHENTICATE +", ":s 900 me me!u@h acc :Logged in", ":s 903 me :Done");
+        t.One<OwnAccountChangedEvent>();
+
+        // As are servers that don't name it.
+        t.Clear();
+        t.Do(t.Session.LogIn(Details).Effects);
+        t.Server("AUTHENTICATE +", ":s 903 me :Done");
+        t.One<OwnAccountChangedEvent>();
+        t.Clear();
+        t.Do(t.Session.LogIn(new LoginDetails { Account = "other", Password = "pw" }).Effects);
+        t.Server("AUTHENTICATE +", ":s 903 me :Done");
+        Assert.Equal("other", t.One<OwnAccountChangedEvent>().Account);
+    }
+
+    [Fact]
+    public void Says_when_it_is_refused_and_can_be_tried_again()
+    {
+        var t = Asked();
+        t.Server(":s CAP me ACK :sasl", "AUTHENTICATE +", ":s 904 me :No");
+        Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+        Assert.Equal("LOGIN_FAILED", Answer(t).Code);
+        Assert.Empty(t.Others.OfType<EndEffect>());
+        t.Clear();
+        t.Do(t.Session.LogIn(Details).Effects);
+        Assert.Equal(["AUTHENTICATE PLAIN"], t.Sent);
+    }
+
+    [Fact]
+    public void Ends_when_the_server_will_not_or_does_not_answer()
+    {
+        var t = Asked();
+        Assert.Equal("BUSY", Assert.Throws<RequestFailedException>(() => t.Session.LogIn(Details)).Code);
+        t.Server(":s CAP me NAK :sasl");
+        Assert.Equal("LOGIN_FAILED", Answer(t).Code);
+        Assert.Equal("UNSUPPORTED", Assert.Throws<RequestFailedException>(() => t.Session.LogIn(Details)).Code);
+
+        t = Asked();
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Answer(t).Code);
+
+        t = Asked();
+        t.Do(t.Session.ConnectionLost());
+        Assert.Equal("DISCONNECTED", Answer(t).Code);
+    }
+
+    [Fact]
+    public void Reads_the_networks_that_ZNC_has_in_any_language()
+    {
+        var t = Tester.Ready();
+        t.Clear();
+        t.Do(t.Session.ListZncNetworks().Effects);
+        Assert.Equal(["ZNC *status ListNetworks", "PING applecat-networks"], t.Sent);
+        Assert.Equal("BUSY", Assert.Throws<RequestFailedException>(() => t.Session.ListZncNetworks()).Code);
+        const string From = ":*status!znc@znc.in PRIVMSG me :";
+        t.Server(
+            From + "+--------+--------+-------------------+--------+----------+",
+            From + "| Network | Im IRC | IRC-Server | IRC-Benutzer | Channels |",
+            From + "+--------+--------+-------------------+--------+----------+",
+            From + "| libera | Ja | copper.libera.chat | me!u@h | 12 |",
+            From + "| oftc | Nein |  |  |  |",
+            From + "+--------+--------+-------------------+--------+----------+",
+            From + "Something else",
+            ":ann!u@h PRIVMSG me :| fake | Yes | s | m | 1 |",
+            ":irc.znc.in PONG irc.znc.in applecat-networks");
+        var answer = Answer(t);
+        Assert.Null(answer.Code);
+        Assert.Equal(["libera connected", "oftc disconnected"], answer.Events.OfType<BouncerNetworkEvent>().Select(e => $"{e.Network.Id} {e.Network.State}"));
+        Assert.Equal(["Something else", "| fake | Yes | s | m | 1 |"], t.Events.OfType<MessageEvent>().Select(m => m.Text));
+
+        // Not asked for, a table is only something that ZNC says.
+        t.Clear();
+        t.Server(From + "| libera | Yes | copper.libera.chat | me!u@h | 12 |");
+        t.One<MessageEvent>();
+
+        t.Do(t.Session.ListZncNetworks().Effects);
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Answer(t).Code);
+    }
+}

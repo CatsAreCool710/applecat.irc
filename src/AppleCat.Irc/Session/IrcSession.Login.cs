@@ -54,7 +54,14 @@ internal sealed partial class IrcSession
     private bool _loginSettled;
     private bool _isEnding;
     private string? _account;
+    private LoginDetails? _details;
     private SaslExchange? _login;
+
+    /// <summary>The account that the server named while logging in.</summary>
+    private string? _loggedInAs;
+
+    /// <summary>The request to log in that is being answered, and when it was made.</summary>
+    private (long Id, long At)? _loginAsked;
     private string _challenge = "";
     private string _wantedNick;
     private int _nickTries;
@@ -129,6 +136,11 @@ internal sealed partial class IrcSession
 
             case "NAK":
                 Refused(names);
+                if (_loginAsked is not null && !_offered.ContainsKey("sasl"))
+                {
+                    LoginFailed(LoginFailure.NotOffered, "", time);
+                }
+
                 EndNegotiationIfDone(time);
                 break;
         }
@@ -182,7 +194,7 @@ internal sealed partial class IrcSession
         }
 
         var wanted = Understood.Where(c => _offered.ContainsKey(c) && !_enabled.Contains(c)).ToList();
-        if (_options.Login is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
+        if (_details is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
         {
             wanted.Add("sasl");
         }
@@ -265,7 +277,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        if (_options.Login is not null && !_loginSettled)
+        if (_details is not null && !_loginSettled)
         {
             // Nothing to ask and no exchange running, so there was never a login to be had.
             LoginFailed(LoginFailure.NotOffered, "", time);
@@ -292,9 +304,61 @@ internal sealed partial class IrcSession
 
     // ---- Logging in.
 
+    /// <summary>Logs in after having been let in, whether or not we are logged in already.</summary>
+    public (long Id, ImmutableArray<SessionEffect> Effects) LogIn(LoginDetails details)
+    {
+        ArgumentNullException.ThrowIfNull(details);
+        if (!IsRegistered || !_offered.ContainsKey("sasl"))
+        {
+            throw NotOffered();
+        }
+
+        if (_loginAsked is not null || _login is not null)
+        {
+            throw new RequestFailedException("BUSY", "Already logging in.");
+        }
+
+        var id = ++_lastQuestionId;
+        _loginAsked = (id, _options.Clock.GetTimestamp());
+        _details = details;
+        _loginSettled = false;
+        _loggedInAs = null;
+        _methodsTried.Clear();
+        _methodsNamed = [];
+        if (Has("sasl"))
+        {
+            StartLogin(Now);
+        }
+        else
+        {
+            Request();
+        }
+
+        return (id, Take());
+    }
+
+    private void AnswerLogin(string? code = null, string detail = "")
+    {
+        if (_loginAsked is { } asked)
+        {
+            _loginAsked = null;
+            _effects.Add(new AnswerEffect(asked.Id, [], IsEnd: true, code, detail));
+        }
+    }
+
+    private void GiveUpOnLogin()
+    {
+        if (_loginAsked is { } asked && _options.Clock.GetElapsedTime(asked.At) > AnswerQuestionWithin)
+        {
+            _login = null;
+            _loginSettled = true;
+            AnswerLogin("TIMEOUT", "The server didn't answer.");
+        }
+    }
+
     private void StartLogin(DateTimeOffset time)
     {
-        if (_options.Login is not { } details || _login is not null || _loginSettled)
+        if (_details is not { } details || _login is not null || _loginSettled)
         {
             return;
         }
@@ -398,7 +462,14 @@ internal sealed partial class IrcSession
         }
 
         _loginSettled = true;
-        SetOwnAccount(_account ?? _options.Login!.Account, time);
+        if (_loginAsked is not null && _loggedInAs is null && _account == _details!.Account)
+        {
+            // It was asked for, so say so even when nothing changed.
+            Raise(new OwnAccountChangedEvent(_account), time);
+        }
+
+        SetOwnAccount(_loggedInAs ?? _details!.Account, time);
+        AnswerLogin();
         EndNegotiationIfDone(time);
     }
 
@@ -436,7 +507,8 @@ internal sealed partial class IrcSession
     {
         _loginSettled = true;
         Raise(new LoginFailedEvent(failure, detail), time);
-        if (!IsRegistered && !_isEnding && _options.Login is { IsOptional: false })
+        AnswerLogin("LOGIN_FAILED", detail);
+        if (!IsRegistered && !_isEnding && _details is { IsOptional: false })
         {
             _isEnding = true;
             _effects.Add(new EndEffect(
@@ -471,7 +543,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        if (_options.Login is not null && !_loginSettled)
+        if (_details is not null && !_loginSettled)
         {
             // Let in by a server that never heard of logging in.
             LoginFailed(LoginFailure.NotOffered, "", time);

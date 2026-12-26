@@ -6,6 +6,9 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- Files that go straight between people (DCC): reading and writing the messages, listening, connecting through a proxy, sending, receiving and going on where it stopped.
+- Logging in on a connection that is there already.
+- The networks that ZNC has.
 - A license: the GNU General Public License, version 3 or later.
 - Connecting with TLS, client certificates, SOCKS5 and HTTP proxies, strict transport security, and reconnecting.
 - Logging in with SCRAM, PLAIN or a certificate.

@@ -73,6 +73,9 @@ internal interface ITransport : IAsyncDisposable
     /// <summary>Encrypted, to a server that an authority vouches for.</summary>
     bool IsVouchedFor { get; }
 
+    /// <summary>This computer's address on that network, unless a proxy is in between.</summary>
+    IPAddress? OwnAddress => null;
+
     /// <summary>The next line without its ending, or null at the end.</summary>
     ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation);
 
@@ -86,7 +89,7 @@ internal interface ITransportFactory
 }
 
 /// <summary>Lines over any stream.</summary>
-internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false) : ITransport
+internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false, IPAddress? ownAddress = null) : ITransport
 {
     // Tags allow 8 KB and long-line servers 16 KB. Past this it isn't IRC.
     private const int LongestLine = 64 * 1024;
@@ -96,6 +99,8 @@ internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false) 
     private bool _skipping;
 
     public bool IsVouchedFor => isVouchedFor;
+
+    public IPAddress? OwnAddress => ownAddress;
 
     public async ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation)
     {
@@ -170,23 +175,38 @@ internal sealed class TcpTransportFactory : ITransportFactory
     public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         var host = ToAscii(options.Host);
-        var proxy = options.Proxy;
-        var socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? options.Port, cancellation).ConfigureAwait(false);
-        Stream stream = new NetworkStream(socket, ownsSocket: true);
+        var opened = await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
+        var own = options.Proxy is null ? (opened.Socket.LocalEndPoint as IPEndPoint)?.Address : null;
+        Stream stream = opened;
+        try
+        {
+            if (options.UseTls)
+            {
+                (stream, var isVouchedFor) = await EncryptAsync(stream, host, options, cancellation).ConfigureAwait(false);
+                return new StreamTransport(stream, isVouchedFor, own);
+            }
+
+            return new StreamTransport(stream, ownAddress: own);
+        }
+        catch
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static async Task<NetworkStream> OpenStreamAsync(string host, int port, ProxySettings? proxy, CancellationToken cancellation)
+    {
+        var socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? port, cancellation).ConfigureAwait(false);
+        var stream = new NetworkStream(socket, ownsSocket: true);
         try
         {
             if (proxy is not null)
             {
-                await ProxyGreeting.SendAsync(stream, proxy, host, options.Port, cancellation).ConfigureAwait(false);
+                await ProxyGreeting.SendAsync(stream, proxy, host, port, cancellation).ConfigureAwait(false);
             }
 
-            if (options.UseTls)
-            {
-                (stream, var isVouchedFor) = await EncryptAsync(stream, host, options, cancellation).ConfigureAwait(false);
-                return new StreamTransport(stream, isVouchedFor);
-            }
-
-            return new StreamTransport(stream);
+            return stream;
         }
         catch
         {

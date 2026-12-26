@@ -55,7 +55,9 @@ ZNC's password goes out as typed. Without encryption, others can read it.
 - **`Net`:** sockets, encryption, proxies, the sending queue, the wait between attempts.
 - **`IrcNetwork`:** ties them together on a single loop, across reconnects.
 
-Not included: DCC file transfers, FiSH, OTR, server metadata, web push and file upload.
+- **`Dcc`:** files that go straight from one person to another.
+
+Not included: encrypted DCC, FiSH, OTR and web push. FiSH and OTR can be added from outside, through `NetworkSettings.Cipher`.
 
 ## Tests
 

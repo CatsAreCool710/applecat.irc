@@ -49,6 +49,7 @@ internal sealed partial class IrcSession
     public IrcSession(SessionOptions options)
     {
         _options = options;
+        _details = options.Login;
         Nick = options.Nick;
         _wantedNick = options.Nick;
     }
@@ -96,6 +97,8 @@ internal sealed partial class IrcSession
         ReleaseStuckBatches();
         GiveUpOnUnconfirmedSends();
         GiveUpOnQuestions();
+        GiveUpOnLogin();
+        GiveUpOnNetworks();
         PollIfDue();
         LetGoOfRegistering();
         return Take();
@@ -112,6 +115,8 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ConnectionLost()
     {
         FailAllSends("The connection was lost.");
+        AnswerLogin("DISCONNECTED", "The connection was lost.");
+        AnswerNetworks("DISCONNECTED", "The connection was lost.");
         while (_questions.Count > 0)
         {
             _effects.Add(new AnswerEffect(_questions.Dequeue().Id, [], IsEnd: false, "DISCONNECTED", "The connection was lost."));
@@ -210,7 +215,11 @@ internal sealed partial class IrcSession
                 Raise(new ServerReplyEvent(ReplySeverity.Error, "ERROR", [], message.Last), time);
                 break;
             case "PONG":
-                if (message.Last == PlaybackMark)
+                if (message.Last == NetworksMark)
+                {
+                    AnswerNetworks();
+                }
+                else if (message.Last == PlaybackMark)
                 {
                     _isPlayed = true;
                     Raise(new PlaybackEndedEvent(), time);

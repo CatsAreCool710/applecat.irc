@@ -195,6 +195,11 @@ internal sealed partial class IrcSession
             return;
         }
 
+        if (TakeNetworkRow(source.Name, text))
+        {
+            return;
+        }
+
         var isOwn = source.Name.Length > 0 && IsMe(source.Name);
         var conversation = ConversationOf(target, source, isOwn, context, out var onlyFor);
         var isPrivateInChannel = false;
@@ -216,7 +221,7 @@ internal sealed partial class IrcSession
             {
                 if (!isOwn && !context.InHistory && !IsOld(message, time))
                 {
-                    Asked(source, target, command, argument, kind, time);
+                    Asked(source, target, command, argument, kind, NullIfEmpty(message.Tags.GetValueOrDefault("account")), time);
                 }
 
                 return;
@@ -444,7 +449,7 @@ internal sealed partial class IrcSession
 
     // ---- Requests between programs.
 
-    private void Asked(IrcSource source, string target, string command, string argument, MessageKind kind, DateTimeOffset time)
+    private void Asked(IrcSource source, string target, string command, string argument, MessageKind kind, string? account, DateTimeOffset time)
     {
         if (kind == MessageKind.Notice)
         {
@@ -466,7 +471,7 @@ internal sealed partial class IrcSession
             Send(SendPriority.Automatic, "NOTICE", source.Name, $"\x01{command} {answer}\x01");
         }
 
-        Raise(new CtcpRequestEvent(source, target, command, argument, answers), time);
+        Raise(new CtcpRequestEvent(source, target, command, argument, answers) { Account = account }, time);
     }
 
     private bool MayAnswer()

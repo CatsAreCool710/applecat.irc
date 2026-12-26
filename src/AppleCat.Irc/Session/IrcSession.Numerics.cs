@@ -134,7 +134,20 @@ internal sealed partial class IrcSession
             case "464" when !IsRegistered: EndFor(SessionEnd.ServerPasswordRefused, message, code, time); break;
             case "465": EndFor(SessionEnd.Banned, message, code, time); break;
 
-            case "900": SetOwnAccount(message[2], time); break;
+            case "900":
+                if (_login is not null)
+                {
+                    if (_loginAsked is not null && _account == message[2])
+                    {
+                        // It was asked for, so say so even when nothing changed.
+                        Raise(new OwnAccountChangedEvent(_account), time);
+                    }
+
+                    _loggedInAs = message[2];
+                }
+
+                SetOwnAccount(message[2], time);
+                break;
             case "901": SetOwnAccount(null, time); break;
             case "903": LoginSucceeded(message.Last, time); break;
 
@@ -143,6 +156,7 @@ internal sealed partial class IrcSession
                 _login = null;
                 _loginSettled = true;
                 Raise(new ServerReplyEvent(ReplySeverity.Info, code, [], message.Last), time);
+                AnswerLogin();
                 break;
             case "902" or "904" or "905" or "906" or "907": LoginRefused(message.Last, time); break;
             case "908":

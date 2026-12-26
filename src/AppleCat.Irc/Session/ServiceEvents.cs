@@ -139,7 +139,7 @@ public sealed class RequestFailedException : Exception
     internal RequestFailedException(string code, string message)
         : base(message) => Code = code;
 
-    /// <summary>The server's code, or TIMEOUT, or UNSUPPORTED.</summary>
+    /// <summary>The server's code, or TIMEOUT, UNSUPPORTED, DISCONNECTED, BUSY or LOGIN_FAILED.</summary>
     public string Code { get; }
 }
 
