@@ -9,6 +9,8 @@ namespace AppleCat.Irc.Session;
 /// <summary>Getting in: capabilities, logging in, and finding a free nick.</summary>
 internal sealed partial class IrcSession
 {
+    private const string PreAway = "draft/pre-away";
+    private const string OldExtendedMonitor = "draft/extended-monitor";
     private const int MostNickTries = 12;
     private const int MostChallengeLength = 65536;
 
@@ -17,7 +19,7 @@ internal sealed partial class IrcSession
     [
         "message-tags", "server-time", "batch", "labeled-response", "echo-message", "standard-replies",
         "cap-notify", "multi-prefix", "userhost-in-names", "extended-join", "account-notify", "account-tag",
-        "away-notify", "chghost", "setname", "invite-notify", "extended-monitor",
+        "away-notify", "chghost", "setname", "invite-notify", "extended-monitor", PreAway,
         "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
         "draft/channel-rename", "draft/account-registration", "draft/persistence",
         "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found,
@@ -166,6 +168,11 @@ internal sealed partial class IrcSession
             wanted.Add("sasl");
         }
 
+        if (_offered.ContainsKey(OldExtendedMonitor) && !_offered.ContainsKey("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
+        {
+            wanted.Add(OldExtendedMonitor);
+        }
+
         if (_offered.ContainsKey("draft/chathistory"))
         {
             // Ergo has both, and this way of doing it is the poorer one.
@@ -248,6 +255,12 @@ internal sealed partial class IrcSession
         if (_options.BouncerNetworkId is { } network && Has("soju.im/bouncer-networks"))
         {
             SendNow("BOUNCER", "BIND", network);
+        }
+
+        if (_options.AwayReason is { } reason && Has(PreAway))
+        {
+            // Nobody sees us come back when we haven't.
+            SendNow("AWAY", reason);
         }
 
         SendNow("CAP", "END");
@@ -456,6 +469,11 @@ internal sealed partial class IrcSession
         {
             IsReady = true;
             Raise(new ReadyEvent(), time);
+            if (_options.AwayReason is { } reason && !Has(PreAway))
+            {
+                Send(SendPriority.Automatic, "AWAY", reason);
+            }
+
             UpdateWatching();
         }
         else if (_watchingIsStale)

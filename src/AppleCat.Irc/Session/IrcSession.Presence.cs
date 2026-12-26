@@ -15,6 +15,9 @@ internal sealed partial class IrcSession
     private readonly Queue<string[]> _polled = new();
     private readonly NameMap<bool> _askedWho = new(CaseMapping.Rfc1459);
     private ImmutableArray<string> _watchedFor = [];
+
+    /// <summary>What we were told about friends who share no channel with us.</summary>
+    private readonly NameMap<User> _friends = new(CaseMapping.Rfc1459);
     private long _polledAt;
     private bool _watchingIsStale;
 
@@ -27,6 +30,7 @@ internal sealed partial class IrcSession
         }
 
         _watchedFor = nicks;
+        _friends.Clear();
         UpdateWatching();
         return Take();
     }
@@ -132,6 +136,7 @@ internal sealed partial class IrcSession
 
         if (!isOnline)
         {
+            _friends.Remove(nick);
             NickIsFree(nick);
         }
     }

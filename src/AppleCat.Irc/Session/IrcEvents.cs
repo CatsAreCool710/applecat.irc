@@ -222,6 +222,15 @@ public sealed record ListedChannelEvent(string Channel, int Users, string Topic)
 /// <summary>The end of the network's channel list.</summary>
 public sealed record ListEndedEvent : IrcEvent;
 
+/// <summary>An entry of a channel's list of bans or the like, with who set it and when if the server says.</summary>
+public sealed record ChannelListEntry(string Mask, string? SetBy, DateTimeOffset? SetAt);
+
+/// <summary>
+/// A whole list of a channel, asked for with its mode alone. <paramref name="Mode"/> is b for
+/// bans, e for exceptions from them, I for those who need no invitation, and q for quiets.
+/// </summary>
+public sealed record ChannelListEvent(string Channel, char Mode, ImmutableArray<ChannelListEntry> Entries) : IrcEvent;
+
 /// <summary>The server's message of the day.</summary>
 public sealed record MessageOfTheDayEvent(ImmutableArray<string> Lines) : IrcEvent;
 

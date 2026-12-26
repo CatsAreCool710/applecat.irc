@@ -50,6 +50,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     private ImmutableArray<string> _watchedFor = [];
     private int _disposed;
 
+    /// <summary>Why we are away, to say it again after a reconnect.</summary>
+    private string? _away;
+
     /// <summary>Makes a network. Nothing happens until <see cref="Connect"/>.</summary>
     public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null)
         : this(settings, promises, new TcpTransportFactory(), TimeProvider.System, Random.Shared)
@@ -98,6 +101,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (!_isWanted)
         {
             // A fresh start. After a lost connection, where we were matters more than the settings.
+            _away = null;
             _wanted.Clear();
             _wanted.AddRange(_settings.Channels);
         }
@@ -260,6 +264,11 @@ public sealed class IrcNetwork : IAsyncDisposable
                 throw new ArgumentException("That is too long for the server.", nameof(message));
             }
 
+            if (message.Command.Equals("AWAY", StringComparison.OrdinalIgnoreCase))
+            {
+                _away = message[0].Length > 0 ? message[0] : null;
+            }
+
             Enqueue(connection, message, SendPriority.User, null);
             return true;
         });
@@ -299,6 +308,53 @@ public sealed class IrcNetwork : IAsyncDisposable
         var answer = await RequestAsync(s => s.AskSearch(text, conversation, from, limit)).ConfigureAwait(false);
         return [.. answer.Events.OfType<MessageEvent>()];
     }
+
+    /// <summary>
+    /// Adds a network to soju, and gives its identifier. The attributes are those of its
+    /// bouncer-networks extension, of which "host" is needed. Throws
+    /// <see cref="RequestFailedException"/> with soju's reason when it won't.
+    /// </summary>
+    public async Task<string> AddBouncerNetworkAsync(IReadOnlyDictionary<string, string> attributes)
+    {
+        ArgumentNullException.ThrowIfNull(attributes);
+        var answer = await RequestAsync(s => s.AskBouncer("ADDNETWORK", null, attributes)).ConfigureAwait(false);
+        return ((BouncerDoneEvent)answer.Events[0]).NetworkId;
+    }
+
+    /// <summary>Changes some attributes of one of soju's networks. An empty value takes the attribute away.</summary>
+    public Task ChangeBouncerNetworkAsync(string networkId, IReadOnlyDictionary<string, string> attributes)
+    {
+        ArgumentNullException.ThrowIfNull(attributes);
+        return RequestAsync(s => s.AskBouncer("CHANGENETWORK", networkId, attributes));
+    }
+
+    /// <summary>Removes one of soju's networks, with everything soju keeps of it.</summary>
+    public Task RemoveBouncerNetworkAsync(string networkId) => RequestAsync(s => s.AskBouncer("DELNETWORK", networkId, null));
+
+    /// <summary>
+    /// Leaves a channel here while the bouncer stays in it and keeps what is said there. Joining
+    /// it again brings that back. Throws <see cref="RequestFailedException"/> without a bouncer.
+    /// </summary>
+    public Task DetachAsync(string channel) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.Detach(channel));
+        return true;
+    });
+
+    /// <summary>
+    /// Asks how far a private chat was read on our other devices, which a
+    /// <see cref="ReadMarkerEvent"/> then says. Servers tell it for channels by themselves.
+    /// Does nothing where the server can't.
+    /// </summary>
+    public Task AskReadMarkerAsync(string conversation) => WithConnection(connection =>
+    {
+        if (connection.Session.Has("draft/read-marker"))
+        {
+            Enqueue(connection, new IrcMessage("MARKREAD", conversation), SendPriority.Background, null);
+        }
+
+        return true;
+    });
 
     /// <summary>Says how far a conversation was read, for our other devices. Does nothing where the server can't.</summary>
     public Task MarkReadAsync(string conversation, DateTimeOffset upTo) => WithConnection(connection =>
@@ -606,6 +662,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             IsSecure = useTls,
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
             VersionReply = settings.VersionReply,
+            AwayReason = _away,
             Encoding = settings.SendEncoding,
             Clock = _clock,
             Random = _random,

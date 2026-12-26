@@ -26,12 +26,62 @@ internal sealed partial class IrcSession
     /// <summary>Someone else holds back what we send too fast.</summary>
     public bool NeedsNoPace => IsBouncer || Rules.Tokens.ContainsKey("SOJU.IM/SAFERATE");
 
+    /// <summary>Asks soju to add, change or remove a network. The answer has a <see cref="BouncerDoneEvent"/>.</summary>
+    public (long Id, ImmutableArray<SessionEffect> Effects) AskBouncer(
+        string command, string? network, IReadOnlyDictionary<string, string>? attributes)
+    {
+        if (!Has("soju.im/bouncer-networks"))
+        {
+            throw NotOffered();
+        }
+
+        List<string> parameters = [command];
+        if (network is not null)
+        {
+            parameters.Add(network);
+        }
+
+        if (attributes is not null)
+        {
+            parameters.Add(IrcMessage.FormatAttributes(attributes));
+        }
+
+        return Ask(new IrcMessage("BOUNCER", parameters), "", null);
+    }
+
+    /// <summary>
+    /// Leaves a channel here while the bouncer stays in it. It keeps what is said there, and
+    /// joining the channel again shows it.
+    /// </summary>
+    public ImmutableArray<SessionEffect> Detach(string channel)
+    {
+        CheckTarget(channel);
+        switch (Bouncer)
+        {
+            case BouncerKind.Soju: Send(SendPriority.User, "PART", channel, "detach"); break;
+            case BouncerKind.Znc: Send(SendPriority.User, "DETACH", channel); break;
+            default: throw NotOffered();
+        }
+
+        return Take();
+    }
+
     private void HandleBouncer(IrcMessage message, DateTimeOffset time)
     {
         var id = message[1];
         if (!message[0].Equals("NETWORK", StringComparison.OrdinalIgnoreCase))
         {
-            Raise(new BouncerDoneEvent(message[0].ToUpperInvariant(), id), time);
+            var done = new BouncerDoneEvent(message[0].ToUpperInvariant(), id) { Time = time };
+            Raise(done, time);
+
+            // Networks have no identifier until they are added, so only the others can be compared.
+            if (_questions.TryPeek(out var question) && question.AskedAt is not null
+                && question.Message.Command == "BOUNCER" && question.Message[0] == done.Command
+                && (done.Command == "ADDNETWORK" || question.Message[1] == id))
+            {
+                Answer([done], isEnd: true);
+            }
+
             return;
         }
 

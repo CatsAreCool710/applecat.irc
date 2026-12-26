@@ -80,7 +80,22 @@ internal sealed partial class IrcSession
 
             // Asked too often. The details aren't worth asking again for.
             case "263" when message[1].Equals("WHO", StringComparison.OrdinalIgnoreCase) && _askedWho.Count > 0: _askedWho.Clear(); break;
+
+            // The list never comes, so whoever waits for its end would wait forever.
+            case "263" when message[1].Equals("LIST", StringComparison.OrdinalIgnoreCase):
+                Raise(new ServerReplyEvent(ReplySeverity.Error, code, [], message.Last), time);
+                Raise(new ListEndedEvent(), time);
+                break;
             case "315" when WhoEnded(message[1], time): break;
+
+            case "367": AddToList(message, 'b', 2); break;
+            case "346": AddToList(message, 'I', 2); break;
+            case "348": AddToList(message, 'e', 2); break;
+            case "728": AddToList(message, message[2] is [var kind, ..] ? kind : 'q', 3); break;
+            case "368": ModeListEnded(message[1], 'b', time); break;
+            case "347": ModeListEnded(message[1], 'I', time); break;
+            case "349": ModeListEnded(message[1], 'e', time); break;
+            case "729": ModeListEnded(message[1], message[2] is [var ended, ..] ? ended : 'q', time); break;
             case "396":
                 var shown = message[1];
                 _host = shown[(shown.IndexOf('@', StringComparison.Ordinal) + 1)..];
@@ -171,7 +186,11 @@ internal sealed partial class IrcSession
         if (severity == ReplySeverity.Error)
         {
             var command = message[0].ToUpperInvariant();
-            if (RequestRefused(command, message[1], message.Last)
+
+            // soju says what is wrong, and only beside that with what.
+            var problem = command == "BOUNCER" && message[1].EndsWith("_ATTRIBUTE", StringComparison.Ordinal) && !details.IsEmpty
+                ? $"{message.Last} ({details[^1]})" : message.Last;
+            if (RequestRefused(command, message[1], problem)
                 || (command == "BATCH" && LongMessageRefused(label, message.Last, time))
                 || ((label is not null || command is "PRIVMSG" or "NOTICE")
                     && Undelivered(label, details.IsEmpty ? "" : details[0], message.Last, time)))
@@ -193,6 +212,28 @@ internal sealed partial class IrcSession
         }
 
         Raise(new ServerReplyEvent(severity, message[1], details, message.Last), time);
+    }
+
+    // ---- Lists of bans and the like, gathered into one answer.
+
+    private readonly Dictionary<(string Channel, char Mode), ImmutableArray<ChannelListEntry>.Builder> _modeLists = [];
+
+    private void AddToList(IrcMessage message, char mode, int at)
+    {
+        var key = (Rules.CaseMapping.Fold(message[1]), mode);
+        if (!_modeLists.TryGetValue(key, out var list))
+        {
+            _modeLists[key] = list = ImmutableArray.CreateBuilder<ChannelListEntry>();
+        }
+
+        // Old servers give only the mask.
+        list.Add(new ChannelListEntry(message[at], NullIfStar(message[at + 1]), UnixTime(message[at + 2])));
+    }
+
+    private void ModeListEnded(string channel, char mode, DateTimeOffset time)
+    {
+        _modeLists.Remove((Rules.CaseMapping.Fold(channel), mode), out var list);
+        Raise(new ChannelListEvent(ChannelName(channel), mode, list?.ToImmutable() ?? []), time);
     }
 
     // ---- Whois, gathered from several replies into one answer.

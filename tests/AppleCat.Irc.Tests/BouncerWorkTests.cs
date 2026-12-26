@@ -1,0 +1,161 @@
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>Looking after a bouncer's networks and channels, and what goes with being on several devices.</summary>
+public sealed class BouncerWorkTests
+{
+    private const string Soju = "batch soju.im/bouncer-networks soju.im/bouncer-networks-notify";
+
+    [Fact]
+    public async Task Adds_changes_and_removes_a_network_of_soju()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send($":s CAP * LS :{Soju}", $":s CAP * ACK :{Soju}", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+
+        var adding = p.Network.AddBouncerNetworkAsync(new Dictionary<string, string> { ["host"] = "irc.example.org", ["name"] = "My net" });
+        Assert.Equal(@"BOUNCER ADDNETWORK host=irc.example.org;name=My\snet", await server.Expect("BOUNCER"));
+
+        // Asked while the first is still open: it waits its turn, so that answers can't be mixed up.
+        var changing = p.Network.ChangeBouncerNetworkAsync("7", new Dictionary<string, string> { ["port"] = "cat" });
+        server.Send(":s BOUNCER ADDNETWORK 44");
+        Assert.Equal("44", await adding);
+        Assert.Equal("BOUNCER CHANGENETWORK 7 port=cat", await server.Expect("BOUNCER"));
+        server.Send(":s FAIL BOUNCER INVALID_ATTRIBUTE CHANGENETWORK 7 port :Invalid attribute value");
+        var refused = await Assert.ThrowsAsync<RequestFailedException>(() => changing);
+        Assert.Equal(("INVALID_ATTRIBUTE", "Invalid attribute value (port)"), (refused.Code, refused.Message));
+
+        var removing = p.Network.RemoveBouncerNetworkAsync("7");
+        await server.Expect("BOUNCER DELNETWORK 7");
+        server.Send(":s BOUNCER DELNETWORK 7");
+        await removing;
+    }
+
+    [Fact]
+    public async Task Says_so_when_there_is_no_bouncer()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        await p.Arrive();
+        await Assert.ThrowsAsync<RequestFailedException>(() => p.Network.RemoveBouncerNetworkAsync("7"));
+        await Assert.ThrowsAsync<RequestFailedException>(() => p.Network.DetachAsync("#a"));
+    }
+
+    [Theory]
+    [InlineData(Soju, "PART #a detach")]
+    [InlineData("batch znc.in/playback", "DETACH #a")]
+    public void Detaches_a_channel(string capabilities, string line)
+    {
+        var t = Tester.Ready(capabilities);
+        t.Do(t.Session.Detach("#a"));
+        Assert.Equal([line], t.Sent);
+    }
+
+    [Fact]
+    public void Asks_znc_for_what_was_said_while_detached()
+    {
+        var t = Tester.Ready("batch server-time znc.in/playback");
+        t.Do(t.Session.AskPlayback(null));
+
+        // ZNC joins us to everything as we connect, which the first question covers.
+        t.Server(":me!u@h JOIN #a", ":me!u@h JOIN #b");
+        Assert.DoesNotContain(t.Sent, s => s.Contains("PLAY #", StringComparison.Ordinal));
+        t.Server(":irc.znc.in PONG irc.znc.in applecat-played", "@time=2026-12-26T12:00:00.500Z :me!u@h PART #a");
+        t.Clear();
+        t.Server(":me!u@h JOIN #A");
+        Assert.Equal("ZNC *playback PLAY #A 1798286400.500", Assert.Single(t.Sent));
+
+        // One that was detached before we came: everything ZNC has.
+        t.Clear();
+        t.Server(":me!u@h JOIN #c");
+        Assert.Equal("ZNC *playback PLAY #c 0", Assert.Single(t.Sent));
+    }
+
+    [Theory]
+    [InlineData("extended-monitor away-notify", "extended-monitor")]
+    [InlineData("draft/extended-monitor away-notify", "draft/extended-monitor")]
+    public void Hears_of_friends_outside_our_channels(string capabilities, string asked)
+    {
+        var t = new Tester();
+        t.Server($":s CAP * LS :{capabilities}");
+        Assert.Contains(t.Sent, s => s.StartsWith("CAP REQ", StringComparison.Ordinal) && s.Contains(asked, StringComparison.Ordinal));
+
+        t = Tester.Ready(capabilities, "MONITOR=100");
+        t.Do(t.Session.WatchFor(["Ann"]));
+        t.Server(":s 730 me :Ann!u@h", ":eve!u@h AWAY :Out", ":ann!u@h AWAY :Lunch", ":ann!u@h AWAY");
+        var changes = t.Events.OfType<UserChangedEvent>().ToList();
+        Assert.Equal(["Lunch", null], changes.Select(c => c.AwayReason));
+        Assert.Equal((false, true, false), (changes[0].Before.IsAway, changes[0].After.IsAway, changes[1].After.IsAway));
+
+        // Gone and back again: nothing is known any more.
+        t.Clear();
+        t.Server(":ann!u@h AWAY :Bed", ":s 731 me :Ann", ":s 730 me :Ann!u@h", ":ann!u@h AWAY");
+        Assert.Single(t.Events.OfType<UserChangedEvent>());
+    }
+
+    [Theory]
+    [InlineData("draft/pre-away")]
+    [InlineData("batch")]
+    public async Task Stays_away_after_a_lost_connection(string capabilities)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        async Task<PretendConnection> Arrive(PretendConnection server)
+        {
+            await server.Expect("USER");
+            server.Send($":s CAP * LS :{capabilities}", $":s CAP * ACK :{capabilities}", ":s 001 me :Hi", ":s 376 me :End");
+            await p.Next<ReadyEvent>();
+            return server;
+        }
+
+        var server = await Arrive(await p.Accept());
+        await p.Network.SendAsync(new IrcMessage("AWAY", "Out for lunch"));
+        await server.Expect("AWAY");
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        server = await Arrive(await p.AcceptLater());
+        Assert.Equal("AWAY :Out for lunch", await server.Expect("AWAY"));
+
+        // Back is back: the next line after a reconnect is the one we send.
+        await p.Network.SendAsync(new IrcMessage("AWAY"));
+        await server.Expect("AWAY");
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        server = await Arrive(await p.AcceptLater());
+        await p.Network.SendAsync(new IrcMessage("AWAY", "again"));
+        Assert.Equal("AWAY again", await server.Expect("AWAY"));
+    }
+
+    [Fact]
+    public void Gathers_lists_of_bans_and_the_like()
+    {
+        var t = Tester.Ready();
+        t.Server(":me!u@h JOIN #Cats");
+        t.Clear();
+        t.Server(
+            ":s 367 me #cats *!*@bad.test ann!u@h 1798286400", ":s 367 me #cats eve!*@*", ":s 368 me #cats :End",
+            ":s 349 me #cats :End", ":s 728 me #cats q *!*@loud.test ann 1798286400", ":s 729 me #cats q :End");
+        var lists = t.Events.OfType<ChannelListEvent>().ToList();
+        Assert.Equal([('b', 2), ('e', 0), ('q', 1)], lists.Select(l => (l.Mode, l.Entries.Length)));
+        Assert.All(lists, l => Assert.Equal("#Cats", l.Channel));
+        Assert.Equal(new ChannelListEntry("*!*@bad.test", "ann!u@h", DateTimeOffset.FromUnixTimeSeconds(1798286400)), lists[0].Entries[0]);
+        Assert.Equal(new ChannelListEntry("eve!*@*", null, null), lists[0].Entries[1]);
+        Assert.Equal("*!*@loud.test", lists[2].Entries[0].Mask);
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+    }
+
+    [Fact]
+    public void A_refused_list_of_channels_ends()
+    {
+        var t = Tester.Ready();
+        t.Server(":s 263 me LIST :Try again later");
+        Assert.Equal("Try again later", t.One<ServerReplyEvent>().Text);
+        t.One<ListEndedEvent>();
+    }
+}

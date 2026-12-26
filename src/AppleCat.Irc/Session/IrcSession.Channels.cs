@@ -81,6 +81,10 @@ internal sealed partial class IrcSession
 
             channel.Members[user.Nick] = "";
             Raise(new JoinedEvent(channel.Name, user.Info, isSelf), time);
+            if (isSelf)
+            {
+                AskPlaybackOf(channel.Name);
+            }
         }
     }
 
@@ -91,6 +95,11 @@ internal sealed partial class IrcSession
             if (_channels.TryGet(name, out var channel))
             {
                 var user = InfoOf(source);
+                if (IsMe(source.Name))
+                {
+                    _leftAt[channel.Name] = time;
+                }
+
                 Leave(channel, source.Name);
                 Raise(new PartedEvent(channel.Name, user, reason, IsMe(source.Name)), time);
             }
@@ -218,9 +227,16 @@ internal sealed partial class IrcSession
 
     private void Change(IrcSource source, Action<User> change, string? awayReason, DateTimeOffset time)
     {
-        if (!_users.TryGet(source.Name, out var user))
+        // Servers with extended-monitor tell of friends too, wherever they are.
+        if (!_users.TryGet(source.Name, out var user) && !_friends.TryGet(source.Name, out user))
         {
-            return;
+            if (!_watchedFor.Contains(source.Name, Rules.CaseMapping))
+            {
+                return;
+            }
+
+            _friends[source.Name] = user = new User(source.Name);
+            user.Learn(source);
         }
 
         var before = user.Info;
@@ -369,6 +385,8 @@ internal sealed partial class IrcSession
         _listing.Use(rules.CaseMapping);
         _online.Use(rules.CaseMapping);
         _askedWho.Use(rules.CaseMapping);
+        _friends.Use(rules.CaseMapping);
+        _leftAt.Use(rules.CaseMapping);
         foreach (var channel in _channels.Values)
         {
             channel.Members.Use(rules.CaseMapping);

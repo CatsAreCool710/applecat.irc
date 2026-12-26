@@ -14,6 +14,8 @@ internal sealed partial class IrcSession
     private static readonly TimeSpan AnswerQuestionWithin = TimeSpan.FromSeconds(60);
 
     private readonly Queue<Question> _questions = new();
+    private readonly NameMap<DateTimeOffset> _leftAt = new(CaseMapping.Rfc1459);
+    private bool _isPlayed;
     private long _lastQuestionId;
     private bool _inHistory;
     private ImmutableArray<IrcEvent>.Builder? _gathering;
@@ -73,8 +75,7 @@ internal sealed partial class IrcSession
     {
         if (Has("znc.in/playback"))
         {
-            var from = since is { } time
-                ? (time.ToUnixTimeMilliseconds() / 1000m).ToString("0.000", CultureInfo.InvariantCulture) : "0";
+            var from = since is { } time ? Seconds(time) : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
 
             // ZNC answers this itself, and in order, so the answer means the playing is over.
@@ -84,11 +85,31 @@ internal sealed partial class IrcSession
         return Take();
     }
 
+    /// <summary>
+    /// We are back in a channel that ZNC had detached. It holds back what was said there until
+    /// asked, as it does when we connect.
+    /// </summary>
+    private void AskPlaybackOf(string channel)
+    {
+        if (_isPlayed && Has("znc.in/playback"))
+        {
+            var from = _leftAt.TryGet(channel, out var time) ? Seconds(time) : "0";
+            Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", channel, from);
+        }
+
+        _leftAt.Remove(channel);
+    }
+
+    private static string Seconds(DateTimeOffset time) =>
+        (time.ToUnixTimeMilliseconds() / 1000m).ToString("0.000", CultureInfo.InvariantCulture);
+
+    private static RequestFailedException NotOffered() => new("UNSUPPORTED", "The server doesn't offer that.");
+
     private void Need(string capability)
     {
         if (!Has(capability) || !Has("batch"))
         {
-            throw new RequestFailedException("UNSUPPORTED", "The server doesn't offer that.");
+            throw NotOffered();
         }
     }
 

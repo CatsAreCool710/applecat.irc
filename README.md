@@ -43,7 +43,7 @@ Good to know:
 Set `Bouncer` in the settings, and leave the server password and account empty.
 
 - **ZNC:** give the user, network and device. Set `SeenUpTo` to the time of the newest message you kept, so its playback module sends the rest. `PlaybackEndedEvent` follows. If two devices share a name, each may miss messages.
-- **soju:** the same, with `NetworkId` in place of the name if you know it. Without either, you are connected to soju itself, and `BouncerNetworkEvent` lists its networks. Change them with `SendAsync(new IrcMessage("BOUNCER", "ADDNETWORK", IrcMessage.FormatAttributes(...)))`.
+- **soju:** the same, with `NetworkId` in place of the name if you know it. Without either, you are connected to soju itself, and `BouncerNetworkEvent` lists its networks. Change them with `AddBouncerNetworkAsync`, `ChangeBouncerNetworkAsync` and `RemoveBouncerNetworkAsync`.
 - **Ergo** needs no bouncer setting. Set `Device` in the login. `PERSISTENCE GET` is answered with an `AlwaysOnEvent`.
 
 ZNC's password goes out as typed. Without encryption, others can read it.

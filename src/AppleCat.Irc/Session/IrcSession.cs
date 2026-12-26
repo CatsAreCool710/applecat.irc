@@ -187,6 +187,7 @@ internal sealed partial class IrcSession
             case "PONG":
                 if (message.Last == PlaybackMark)
                 {
+                    _isPlayed = true;
                     Raise(new PlaybackEndedEvent(), time);
                 }
 

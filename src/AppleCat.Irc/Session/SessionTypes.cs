@@ -56,6 +56,9 @@ internal sealed class SessionOptions
 
     public string? VersionReply { get; init; }
 
+    /// <summary>We were away before the connection broke, and still are.</summary>
+    public string? AwayReason { get; init; }
+
     public Encoding Encoding { get; init; } = Text.TextEncodings.Utf8;
 
     public TimeProvider Clock { get; init; } = TimeProvider.System;
