@@ -54,6 +54,9 @@ public sealed class ServerRules
     public static ServerRules Default { get; } =
         new(ImmutableDictionary.Create<string, string>(StringComparer.Ordinal));
 
+    /// <summary>The same, for a server whose way of comparing names is known from before.</summary>
+    public static ServerRules ForCaseMapping(string name) => Default.With(["CASEMAPPING=" + name]);
+
     /// <summary>Everything the server said, by name.</summary>
     public IReadOnlyDictionary<string, string> Tokens => _tokens;
 

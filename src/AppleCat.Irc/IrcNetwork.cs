@@ -68,6 +68,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private long _retrySetAt;
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
+    private long _seenTicks;
     private ImmutableArray<string> _watchedFor = [];
     private bool _hasPlayed;
     private int _disposed;
@@ -93,6 +94,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         _delay = new ReconnectDelay(random);
         Nick = settings.Nick;
         _seenUpTo = settings.SeenUpTo;
+        _seenTicks = settings.SeenUpTo?.UtcTicks ?? 0;
         _timer = clock.CreateTimer(_ => Post(static () => { }), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _loop = Task.Run(RunAsync);
     }
@@ -105,6 +107,12 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>Our nick, as the server last had it.</summary>
     public string Nick { get; private set; }
+
+    /// <summary>
+    /// The time up to which nothing was missed, for <see cref="NetworkSettings.SeenUpTo"/> the next
+    /// time. It stays behind while a bouncer still plays what it kept.
+    /// </summary>
+    public DateTimeOffset? SeenUpTo => Interlocked.Read(ref _seenTicks) is > 0 and var ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
     /// <summary>What the server says about itself.</summary>
     public ServerRules Rules { get; private set; } = ServerRules.Default;
@@ -1148,6 +1156,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (connection.IsCaughtUp && connection.SeenUpTo is { } seen && !(seen <= _seenUpTo))
         {
             _seenUpTo = seen;
+            Interlocked.Exchange(ref _seenTicks, seen.UtcTicks);
         }
 
         if (happened.IsHistory)

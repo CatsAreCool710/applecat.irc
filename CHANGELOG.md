@@ -13,6 +13,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Following each sent message until it is confirmed or refused, with flood control.
 - ZNC and soju, including missed messages and a bouncer's list of networks.
 - Adding, changing and removing soju's networks, and detaching channels on both bouncers. ZNC is asked for what was said in a channel when it is attached again.
+- How far ZNC played, to go on from there after the program was closed.
 - Staying away after a lost connection.
 - Asking how far a private chat was read on other devices.
 - Lists of bans, exceptions, invitation exceptions and quiets, each as one event.
