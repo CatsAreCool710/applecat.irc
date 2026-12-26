@@ -273,7 +273,17 @@ public sealed class IrcNetwork : IAsyncDisposable
         string conversation, HistoryRange range = HistoryRange.Latest, HistoryPoint? point = null, int limit = 100)
     {
         var answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
-        return new HistoryPage(answer.Events, answer.IsEnd);
+        if (point?.MessageId is not { } id || !answer.Events.IsEmpty)
+        {
+            return new HistoryPage(answer.Events, answer.IsEnd);
+        }
+
+        // Either there is no more, or the server has forgotten that message and doesn't say so.
+        // Asking by time tells which. That goes back a little too far, so leave out what is known.
+        answer = await RequestAsync(s => s.AskHistory(conversation, range, point with { MessageId = null }, limit)).ConfigureAwait(false);
+        var isForward = range is HistoryRange.After or HistoryRange.Latest;
+        var news = answer.Events.RemoveAll(e => (isForward && e.Time < point.Time) || (e is MessageEvent message && message.MessageId == id));
+        return new HistoryPage(news, answer.IsEnd || news.IsEmpty);
     }
 
     /// <summary>Lists the conversations that have messages between two times: private ones we may not know of, and channels.</summary>

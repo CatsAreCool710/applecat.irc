@@ -604,6 +604,104 @@ public sealed class BouncerAndDraftTests
         Assert.Equal("PRIVMSG #a ab", await server.Expect("PRIVMSG"));
     }
 
+    // ---- From the notes on how real servers differ.
+
+    [Theory]
+    [InlineData("439", "ann")]
+    [InlineData("707", "ann")]
+    [InlineData("477", "#elsewhere")]
+    public void Tells_when_a_server_would_not_pass_a_message_on(string code, string target)
+    {
+        var t = Tester.Ready();
+        var id = Assert.Single(t.Say(target, "hi"));
+        t.Clear();
+        t.Server($":s {code} me {target} :No");
+        Assert.Equal(id, t.One<SendFailedEvent>().SendId);
+        Assert.Single(t.Events);
+        t.Server($":s {code} me #other :No");
+        Assert.Equal(code == "707" ? 0 : 1, t.Events.OfType<JoinFailedEvent>().Count());
+    }
+
+    [Fact]
+    public void A_label_ties_any_refusal_to_its_message()
+    {
+        var t = Tester.Ready("batch labeled-response echo-message message-tags");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server($"@label=s{id} :s 599 me something odd :No");
+        Assert.Equal((id, "No"), (t.One<SendFailedEvent>().SendId, t.One<SendFailedEvent>().Detail));
+        t.Server("@label=other :s 599 me something odd :No");
+        t.One<ServerReplyEvent>();
+    }
+
+    [Fact]
+    public void A_name_soju_refuses_is_a_failed_login()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :soju.im/bouncer-networks");
+        t.Clear();
+        t.Server(":s 432 * me :Names differ");
+        Assert.Empty(t.Sent);
+        Assert.Equal(SessionEnd.LoginFailed, Assert.IsType<EndEffect>(Assert.Single(t.Others)).Reason);
+    }
+
+    [Fact]
+    public void Being_logged_in_already_is_no_failure_but_proves_nothing_before()
+    {
+        var details = new LoginDetails { Account = "acc", Password = "pw", IsOptional = true };
+        var t = new Tester(details);
+        t.Server(":s CAP * LS :cap-notify", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        t.Server(":s CAP me NEW :sasl=PLAIN", ":s CAP me ACK :sasl", ":s 907 me :Already");
+        Assert.Empty(t.Events.OfType<LoginFailedEvent>());
+        t.One<ServerReplyEvent>();
+
+        t = new Tester(details);
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", ":s 907 * :Already");
+        t.One<LoginFailedEvent>();
+        Assert.Null(t.Session.Account);
+    }
+
+    [Fact]
+    public void Copes_with_a_split_list_of_capabilities_that_does_not_say_so()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :multi-prefix", ":s CAP * LS :extended-join", ":s CAP * ACK :multi-prefix");
+        Assert.DoesNotContain("CAP END", t.Sent);
+        t.Server(":s CAP * ACK :extended-join");
+        Assert.Single(t.Sent, "CAP END");
+    }
+
+    [Fact]
+    public async Task Asks_by_time_when_the_server_forgot_the_message()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send($":s CAP * LS :{Modern}", $":s CAP * ACK :{Modern}", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        var point = new HistoryPoint(new DateTimeOffset(2026, 12, 25, 10, 0, 5, 250, TimeSpan.Zero), "gone");
+        async Task<HistoryPage> Get(params string[] lines)
+        {
+            var asked = p.Network.GetHistoryAsync("#a", HistoryRange.After, point);
+            Assert.Equal("CHATHISTORY AFTER #a msgid=gone 100", await server.Expect("CHATHISTORY"));
+            server.Send(":s BATCH +1 chathistory #a", ":s BATCH -1");
+            Assert.Equal("CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:04.999Z 100", await server.Expect("CHATHISTORY"));
+            server.Send([":s BATCH +2 chathistory #a", .. lines, ":s BATCH -2"]);
+            return await asked;
+        }
+
+        const string Older = "@batch=2;msgid=w;time=2026-12-25T10:00:05.100Z :ann!u@h PRIVMSG #a :older";
+        const string Same = "@batch=2;msgid=gone;time=2026-12-25T10:00:05.250Z :ann!u@h PRIVMSG #a :same";
+        var page = await Get(Older, Same, "@batch=2;msgid=x;time=2026-12-25T10:00:05.250Z :ann!u@h PRIVMSG #a :new");
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(page.Events)).Text);
+        Assert.False(page.IsEnd);
+
+        // Only what we know already means there is nothing newer.
+        page = await Get(Older, Same);
+        Assert.Empty(page.Events);
+        Assert.True(page.IsEnd);
+    }
+
     /// <summary>Whatever a server sends, in whatever order, nothing may escape and end the connection.</summary>
     [Theory]
     [InlineData(1)]

@@ -86,6 +86,8 @@ internal sealed partial class IrcSession
                 _host = shown[(shown.IndexOf('@', StringComparison.Ordinal) + 1)..];
                 break;
 
+            // soju says this when the user names we gave it disagree, or for an unknown user. No other nick would help.
+            case "432" when !IsRegistered && Bouncer == BouncerKind.Soju: EndFor(SessionEnd.LoginFailed, message, code, time); break;
             case "432": NickRefused(message, isTaken: false, time); break;
             case "433" or "436": NickRefused(message, isTaken: true, time); break;
 
@@ -99,21 +101,32 @@ internal sealed partial class IrcSession
             case "900": SetOwnAccount(message[2], time); break;
             case "901": SetOwnAccount(null, time); break;
             case "903": LoginSucceeded(message.Last, time); break;
+
+            // Logged in already, on servers that allow it only once. Before being let in it proves nothing.
+            case "907" when IsRegistered && _login is not null:
+                _login = null;
+                _loginSettled = true;
+                Raise(new ServerReplyEvent(ReplySeverity.Info, code, [], message.Last), time);
+                break;
             case "902" or "904" or "905" or "906" or "907": LoginRefused(message.Last, time); break;
             case "908":
                 _methodsNamed = [.. message[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
                 break;
 
-            // We can be in a channel and still not allowed to speak, so this one means either.
-            case "403" or "405" or "437" or "471" or "473" or "474" or "475" or "476" or "477" or "489" or "520"
+            // Before failed joins: some of these mean either, and a message we just sent there is the likelier cause.
+            case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"
+                or "439" or "477" or "486" or "489" or "492" or "531" or "707" or "716"
+                when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message[1]):
+                break;
+
+            case "403" or "405" or "437" or "439" or "471" or "473" or "474" or "475" or "476" or "477" or "479" or "480"
+                or "485" or "488" or "489" or "520"
                 when Rules.IsChannel(message[1]) && !IsJoined(message[1]) && LabelOf(message, context) is null:
                 Raise(new JoinFailedEvent(message[1], code, message.Last), time);
                 break;
 
-            case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"
-                or "477" or "486" or "489" or "492" or "531" or "716"
-                when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message[1]):
-                break;
+            // Any other refusal that carries a message's label is about that message.
+            case ['4' or '5', ..] when LabelOf(message, context) is { } label && Undelivered(label, "", message.Last, time): break;
 
             default:
                 var subject = message.Parameters.Length > 2 ? message.Parameters[1..^1] : [];

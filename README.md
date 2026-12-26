@@ -2,7 +2,7 @@
 
 An IRC client library for .NET 11. It has no interface code, no Windows code and no packages it depends on. AppleCat is built on it, but it knows nothing about AppleCat.
 
-Status: written, with 145 automatic tests passing on Windows. Not yet tried against a real server, or on Mac or Linux.
+Status: written, with automatic tests passing on Windows. Not yet tried against a real server, or on Mac or Linux.
 
 ## Using it
 
@@ -30,6 +30,9 @@ Good to know:
 - **Your own messages** come back as a `MessageEvent` with the number `SayAsync` returned, or as a `SendFailedEvent`. Until then a `MessageQueuedEvent` stands for them.
 - **`IsHistory`** marks anything replayed. Show it, but never alert, answer or act on it.
 - **Replayed messages can repeat ones you have.** Compare message IDs. Where there are none, compare time, sender and text. Two lines with different IDs are different, even with the same text.
+- **Paging through history:** go on from the oldest or newest event of any kind, not only messages, and stop at `IsEnd`. A page can be all joins, and a short page isn't the last.
+- **Clocks differ,** so count from the times on events, never from the computer's own clock.
+- **`QuitEvent.IsNetsplit`** can be a guess from the reason, which people can imitate. Use it for wording only.
 - **`CapabilitiesChangedEvent`** says what the server can do, such as `draft/chathistory` for `GetHistoryAsync`. Asking for something it can't do throws `RequestFailedException`.
 - **A certificate that can't be trusted** ends the attempt with a `CertificateRefusedException` inside `DisconnectedEvent`. Add it to `AcceptedCertificates` if the user accepts it.
 - **`ISecurePromiseStore`** should be saved to disk. It remembers servers that said to always use encryption.
