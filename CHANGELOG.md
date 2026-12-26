@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- A license: the GNU General Public License, version 3 or later.
 - Connecting with TLS, client certificates, SOCKS5 and HTTP proxies, strict transport security, and reconnecting.
 - Logging in with SCRAM, PLAIN or a certificate.
 - Channels, people, messages, formatting, whois, and the server's own rules for names and modes.

@@ -71,4 +71,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for branches, commits and hooks, and [CHA
 
 ## License
 
-Not chosen yet.
+Copyright (C) 2026 Jeremiah Ticket.
+
+This library is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. It comes without any warranty. Programs that include it and are given to others have to be under a compatible license.

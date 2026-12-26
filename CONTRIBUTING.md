@@ -51,3 +51,7 @@ A change that those programs would notice also gets a line in `CHANGELOG.md`, in
 4. Bring `dev` along: `git switch dev && git merge main`.
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a breaking change raises the second number.
+
+## License
+
+Every source file starts with the notice of the GNU General Public License, version 3 or later. `scripts/headers.sh --add` writes it into new files, and the commit hook checks for it. What you contribute is under the same license.
