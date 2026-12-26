@@ -28,6 +28,7 @@ internal sealed partial class IrcSession
 {
     private const string PreAway = "draft/pre-away";
     private const string OldExtendedMonitor = "draft/extended-monitor";
+    private const string OldServerTime = "znc.in/server-time-iso";
     private const int MostNickTries = 12;
     private const int MostChallengeLength = 65536;
 
@@ -57,6 +58,7 @@ internal sealed partial class IrcSession
     private string _challenge = "";
     private string _wantedNick;
     private int _nickTries;
+    private string? _serverName;
 
     public bool Has(string capability) => _enabled.Contains(capability);
 
@@ -188,6 +190,11 @@ internal sealed partial class IrcSession
         if (_offered.ContainsKey(OldExtendedMonitor) && !_offered.ContainsKey("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
         {
             wanted.Add(OldExtendedMonitor);
+        }
+
+        if (_offered.ContainsKey(OldServerTime) && !_offered.ContainsKey("server-time") && !_enabled.Contains(OldServerTime))
+        {
+            wanted.Add(OldServerTime);
         }
 
         if (_offered.ContainsKey("draft/chathistory"))
@@ -410,6 +417,13 @@ internal sealed partial class IrcSession
             // It never said what it takes, or has only now said it isn't this. Try the next.
             StartLogin(time);
         }
+        else if (tried.StartsWith("SCRAM", StringComparison.Ordinal) && _options.IsPrivate && !_methodsTried.Contains("PLAIN")
+            && (_methodsNamed.IsEmpty ? _offered.GetValueOrDefault("sasl", "").Split(',') : [.. _methodsNamed]).Contains("PLAIN", StringComparer.OrdinalIgnoreCase))
+        {
+            // Accounts from before a server knew this way can't use it, and it doesn't say so.
+            _methodsTried.UnionWith(["SCRAM-SHA-512", "SCRAM-SHA-256"]);
+            StartLogin(time);
+        }
         else
         {
             LoginFailed(LoginFailure.Refused, detail, time);
@@ -468,6 +482,7 @@ internal sealed partial class IrcSession
         }
 
         IsRegistered = true;
+        _serverName = message.Source is { User: null, Host: null } server ? server.Name : null;
         Nick = message[0].Length > 0 ? message[0] : Nick;
 
         // The greeting often ends with nick!user@host. Later lines correct it if not.

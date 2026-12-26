@@ -17,6 +17,7 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Text;
 
@@ -41,7 +42,9 @@ internal sealed partial class IrcSession
     private readonly List<string> _motd = [];
     private string? _user;
     private string? _host;
-    private TimeSpan? _clockDifference;
+
+    // The server's time, and ours when it was that. Ours can be wrong, and be put right.
+    private (DateTimeOffset Time, long At, bool IsSure)? _serverTime;
 
     public IrcSession(SessionOptions options)
     {
@@ -94,6 +97,7 @@ internal sealed partial class IrcSession
         GiveUpOnUnconfirmedSends();
         GiveUpOnQuestions();
         PollIfDue();
+        LetGoOfRegistering();
         return Take();
     }
 
@@ -145,6 +149,8 @@ internal sealed partial class IrcSession
 
     private void SendNow(string command, params IEnumerable<string> parameters) =>
         Send(SendPriority.Immediate, command, parameters);
+
+    private Encoding Encoding => Rules.IsUtf8Only ? Text.TextEncodings.Utf8 : _options.Encoding;
 
     private bool IsMe(string nick) => Rules.CaseMapping.Equals(nick, Nick);
 
@@ -246,19 +252,28 @@ internal sealed partial class IrcSession
             return Now;
         }
 
-        // The smallest delay seen is the difference between the two clocks, near enough.
-        var difference = Now - time;
-        if (_clockDifference is null || difference < _clockDifference)
+        if (message.Command is "PING" or "PONG")
         {
-            _clockDifference = difference;
+            // Never replayed, as even the greeting can be, so this is the server's present.
+            _serverTime = (time, _options.Clock.GetTimestamp(), true);
+        }
+        else if (_serverTime is null || (_serverTime is { IsSure: false } && time > ServerTime))
+        {
+            _serverTime = (time, _options.Clock.GetTimestamp(), false);
         }
 
         return time;
     }
 
+    /// <summary>The server's present. Until it tells, the newest time it gave, or our own.</summary>
+    public DateTimeOffset ServerTime => _serverTime is { } known ? known.Time + _options.Clock.GetElapsedTime(known.At) : Now;
+
+    /// <summary>Takes the server's present from a line that wasn't given to <see cref="Receive"/>.</summary>
+    public void LearnTime(IrcMessage message) => TimeOf(message);
+
     /// <summary>True for a line sent long before the server's present, replayed without saying so.</summary>
     private bool IsOld(IrcMessage message, DateTimeOffset time) =>
-        message.Tags.ContainsKey("time") && Now - time - (_clockDifference ?? TimeSpan.Zero) > OldAge;
+        message.Tags.ContainsKey("time") && ServerTime - time > OldAge;
 
     private static string? LabelOf(IrcMessage message, Context context) =>
         message.Tags.TryGetValue("label", out var label) ? label : context.Label;

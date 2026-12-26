@@ -44,6 +44,9 @@ internal sealed partial class IrcSession
     private sealed record Question(long Id, IrcMessage Message, string BatchType, string? Place)
     {
         public long? AskedAt { get; set; }
+
+        /// <summary>When it went out, after waiting its turn.</summary>
+        public long? LeftAt { get; set; }
     }
 
     public (long Id, ImmutableArray<SessionEffect> Effects) AskHistory(string conversation, HistoryRange range, HistoryPoint? point, int limit)
@@ -92,7 +95,8 @@ internal sealed partial class IrcSession
     {
         if (Has("znc.in/playback"))
         {
-            var from = since is { } time ? Seconds(time) : "0";
+            // It gives that moment too, which we have.
+            var from = since is { } time ? Seconds(time.AddMilliseconds(1)) : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
 
             // ZNC answers this itself, and in order, so the answer means the playing is over.
@@ -218,7 +222,7 @@ internal sealed partial class IrcSession
 
     private void GiveUpOnQuestions()
     {
-        if (_questions.TryPeek(out var question) && question.AskedAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin)
+        if (_questions.TryPeek(out var question) && question.LeftAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin)
         {
             Answer([], isEnd: false, "TIMEOUT", "The server didn't answer.");
         }

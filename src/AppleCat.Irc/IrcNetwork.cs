@@ -19,6 +19,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Text;
 using System.Threading.Channels;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
@@ -43,6 +44,8 @@ public sealed class IrcNetwork : IAsyncDisposable
     private static readonly TimeSpan QuitWithin = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan HurriedAnswerWithin = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LoginWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
 
     private readonly ISecurePromiseStore _promises;
@@ -57,6 +60,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private readonly List<ChannelToJoin> _wanted = [];
     private readonly Dictionary<string, string> _keys = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TaskCompletionSource> _awaitingDisconnect = [];
+    private readonly Dictionary<string, DateTimeOffset> _readUpTo = new(StringComparer.OrdinalIgnoreCase);
     private NetworkSettings _settings;
     private Connection? _connection;
     private bool _isWanted;
@@ -130,6 +134,8 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (_connection is { } leaving)
         {
             Close(leaving, DisconnectReason.Requested, "", willReopen: true);
+            _awaitingDisconnect.ForEach(w => w.TrySetResult());
+            _awaitingDisconnect.Clear();
         }
 
         Open();
@@ -161,6 +167,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             }
             else if (_connection.QuitAt is null)
             {
+                TellRead(_connection, SendPriority.Immediate);
                 _connection.QuitAt = _clock.GetTimestamp();
                 Enqueue(_connection, new IrcMessage("QUIT", message), SendPriority.Immediate, null);
                 SetState(ConnectionState.Disconnecting);
@@ -184,9 +191,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             _delay.Reset();
             Open();
         }
-        else if (_connection is { RegisteredAt: not null, PingToken: null } connection)
+        else if (_connection is { RegisteredAt: not null, QuitAt: null } connection)
         {
+            // A question from before may have gone out on a connection that is long gone.
             Ping(connection);
+            connection.IsHurried = true;
         }
     });
 
@@ -254,6 +263,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     public Task PartAsync(string channel, string reason = "") =>
         SendAsync(reason.Length == 0 ? new IrcMessage("PART", channel) : new IrcMessage("PART", channel, reason));
 
+    /// <summary>Doesn't join a channel again after the next reconnect. For leaving one while there is no connection.</summary>
+    public void Forget(string channel) => Post(() => _wanted.RemoveAll(c => SameName(c.Name, channel)));
+
     /// <summary>Changes our nick. It is also the one to get back whenever it was taken.</summary>
     public Task ChangeNickAsync(string nick) => WithConnection(connection =>
     {
@@ -277,7 +289,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             // Some servers cut a longer line short, and others hang up.
             var line = IrcMessage.Make(new IrcMessage("X").Tags, null, message.Command, message.Parameters).ToLine();
-            if (_settings.SendEncoding.GetByteCount(line) > connection.Session.Rules.LineLength - 2)
+            if (EncodingOf(connection).GetByteCount(line) > connection.Session.Rules.LineLength - 2)
             {
                 throw new ArgumentException("That is too long for the server.", nameof(message));
             }
@@ -299,10 +311,19 @@ public sealed class IrcNetwork : IAsyncDisposable
     public async Task<HistoryPage> GetHistoryAsync(
         string conversation, HistoryRange range = HistoryRange.Latest, HistoryPoint? point = null, int limit = 100)
     {
-        var answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
-        if (point?.MessageId is not { } id || !answer.Events.IsEmpty)
+        AnswerEffect? answer = null;
+        try
         {
-            return new HistoryPage(answer.Events, answer.IsEnd);
+            answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
+        }
+        catch (RequestFailedException e) when (point?.MessageId is not null && e.Code is not ("DISCONNECTED" or "TIMEOUT" or "UNSUPPORTED"))
+        {
+            // Some servers say so when they have forgotten that message.
+        }
+
+        if (point?.MessageId is not { } id || answer is { Events.IsEmpty: false })
+        {
+            return new HistoryPage(answer!.Events, answer.IsEnd);
         }
 
         // Either there is no more, or the server has forgotten that message and doesn't say so.
@@ -416,17 +437,35 @@ public sealed class IrcNetwork : IAsyncDisposable
         return true;
     });
 
-    /// <summary>Says how far a conversation was read, for our other devices. Does nothing where the server can't.</summary>
-    public Task MarkReadAsync(string conversation, DateTimeOffset upTo) => WithConnection(connection =>
+    /// <summary>
+    /// Says how far a conversation was read, for our other devices. Only the newest goes out, every
+    /// few seconds, or once connected again. Does nothing where the server can't.
+    /// </summary>
+    public void MarkRead(string conversation, DateTimeOffset upTo)
     {
-        if (connection.Session.Has("draft/read-marker"))
+        CheckLine(conversation);
+        Post(() =>
         {
-            var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-            Enqueue(connection, new IrcMessage("MARKREAD", conversation, time), SendPriority.Background, null);
-        }
+            if (!_readUpTo.TryGetValue(conversation, out var before) || before < upTo)
+            {
+                _readUpTo[conversation] = upTo;
+            }
+        });
+    }
 
-        return true;
-    });
+    private void TellRead(Connection connection, SendPriority priority)
+    {
+        if (connection.Session.IsReady && _readUpTo.Count > 0)
+        {
+            foreach (var (conversation, upTo) in connection.Session.Has("draft/read-marker") ? _readUpTo.ToArray() : [])
+            {
+                var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+                Enqueue(connection, new IrcMessage("MARKREAD", conversation, time), priority, null);
+            }
+
+            _readUpTo.Clear();
+        }
+    }
 
     /// <summary>
     /// Says that the user is typing. Call it whenever the text changes: it goes out only as often
@@ -512,10 +551,9 @@ public sealed class IrcNetwork : IAsyncDisposable
                 CheckDeadlines();
                 Pump();
             }
-            catch (Exception e) when (_connection is not null)
+            catch (Exception e)
             {
-                // A mistake of ours. A new connection gives everything a clean start.
-                Close(_connection, DisconnectReason.InternalError, e.ToString());
+                StartOver(e);
             }
 
             SetTimer();
@@ -523,6 +561,30 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         await _timer.DisposeAsync().ConfigureAwait(false);
         _events.Writer.TryComplete();
+    }
+
+    /// <summary>A mistake of ours. A new connection gives everything a clean start.</summary>
+    private void StartOver(Exception mistake)
+    {
+        if (_connection is { } connection)
+        {
+            try
+            {
+                Close(connection, DisconnectReason.InternalError, mistake.ToString());
+                return;
+            }
+            catch (Exception)
+            {
+                // Not even that works.
+                _connection = null;
+                connection.Dispose();
+            }
+        }
+
+        _isWanted = false;
+        _retryIn = null;
+        Raise(new DisconnectedEvent(DisconnectReason.InternalError, mistake.ToString(), null, null));
+        SetState(ConnectionState.Disconnected);
     }
 
     private bool Post(Action action) => _inbox.Writer.TryWrite(action);
@@ -628,8 +690,15 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             connection.LastTickAt = _clock.GetTimestamp();
             Apply(connection, connection.Session.Tick());
+            TellRead(connection, SendPriority.Background);
         }
 
+        if (connection.HoldsJoinsSince is { } heldSince && IsPast(heldSince, LoginWithin))
+        {
+            JoinWanted(connection);
+        }
+
+        var limit = connection.IsHurried ? HurriedAnswerWithin : AnswerWithin;
         var pingedAt = connection.PingedAt ?? registeredAt;
         if (connection.PingToken is null)
         {
@@ -638,7 +707,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 Ping(connection);
             }
         }
-        else if (IsPast(pingedAt, AnswerWithin) && IsPast(connection.LastHeardAt, AnswerWithin))
+        else if (IsPast(pingedAt, limit) && IsPast(connection.LastHeardAt, limit))
         {
             Close(connection, DisconnectReason.TimedOut, "");
         }
@@ -722,6 +791,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             IsSecure = useTls,
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
             VersionReply = settings.VersionReply,
+            MayAnswer = source => _settings.MayAnswer?.Invoke(source) != false,
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,
             ClearsPlayback = settings.ClearsPlayback,
@@ -730,11 +800,16 @@ public sealed class IrcNetwork : IAsyncDisposable
             Clock = _clock,
             Random = _random,
         });
-        var connection = _connection = new Connection(session, new SendQueue(_clock) { Pace = settings.Pace }, _clock.GetTimestamp());
+        var port = _upgradePort ?? (settings.UseTls ? settings.Port : promise?.Port ?? settings.Port);
+        var connection = _connection = new Connection(session, new SendQueue(_clock) { Pace = settings.Pace }, _clock.GetTimestamp())
+        {
+            Host = settings.Host,
+            Port = port,
+        };
         SetState(ConnectionState.Connecting);
         var options = new TransportOptions(
             settings.Host,
-            _upgradePort ?? (settings.UseTls ? settings.Port : promise?.Port ?? settings.Port),
+            port,
             useTls,
             settings.Proxy,
             settings.ClientCertificate,
@@ -881,9 +956,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
 
         // Promises run from the end of the connection, so being connected for long doesn't use them up.
-        if (connection.IsVouchedFor && _promises.Find(_settings.Host) is { } promise)
+        if (connection.IsVouchedFor && _promises.Find(connection.Host) is { } promise)
         {
-            _promises.Keep(_settings.Host, promise with { ExpiresAt = _clock.GetUtcNow() + promise.Duration });
+            _promises.Keep(connection.Host, promise with { ExpiresAt = _clock.GetUtcNow() + promise.Duration });
         }
 
         var isFinal = reason is DisconnectReason.Requested or DisconnectReason.CertificateRefused or DisconnectReason.LoginFailed
@@ -929,6 +1004,8 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (connection.PingToken is { } token && message.Command == "PONG" && message.Last == token)
         {
             connection.PingToken = null;
+            connection.IsHurried = false;
+            connection.Session.LearnTime(message);
             Raise(new LagEvent(_clock.GetElapsedTime(connection.PingedAt!.Value)));
             return;
         }
@@ -962,10 +1039,12 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
     {
-        var encoding = connection.Session.Rules.IsUtf8Only ? TextEncodings.Utf8 : _settings.SendEncoding;
-        var bytes = encoding.GetBytes(string.Join("\r\n", lines.Select(l => l.ToLine())));
+        var bytes = EncodingOf(connection).GetBytes(string.Join("\r\n", lines.Select(l => l.ToLine())));
         connection.Queue.Add(new OutgoingLine(lines, bytes, sendId), priority);
     }
+
+    private Encoding EncodingOf(Connection connection) =>
+        connection.Session.Rules.IsUtf8Only ? TextEncodings.Utf8 : _settings.SendEncoding;
 
     private TimeSpan? _sendWait;
 
@@ -982,6 +1061,8 @@ public sealed class IrcNetwork : IAsyncDisposable
         connection.Queue.Pace = connection.Session.NeedsNoPace ? SendPace.None : _settings.Pace;
         while (connection.Queue.Take(out _sendWait) is { } line)
         {
+            // Before it goes, since the answer can be here before we hear that it went.
+            connection.Session.Leaving(line.Lines, line.SendId);
             connection.Outbox.Writer.TryWrite(line);
         }
     }
@@ -1027,8 +1108,8 @@ public sealed class IrcNetwork : IAsyncDisposable
                     Notice(connection, raise.Event);
                     break;
                 case StaySecureEffect promise when connection.IsVouchedFor:
-                    _promises.Keep(_settings.Host, promise.Duration <= TimeSpan.Zero ? null
-                        : new SecurePromise(_upgradePort ?? _settings.Port, promise.Duration, _clock.GetUtcNow() + promise.Duration));
+                    _promises.Keep(connection.Host, promise.Duration <= TimeSpan.Zero ? null
+                        : new SecurePromise(connection.Port, promise.Duration, _clock.GetUtcNow() + promise.Duration));
                     break;
                 case UpgradeEffect upgrade:
                     // Never go back to an unencrypted connection because this one doesn't work.
@@ -1058,7 +1139,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (happened is MessageEvent message && (!message.IsOwn || connection.Session.Has("echo-message"))
             && !(happened.Time <= connection.SeenUpTo))
         {
-            connection.SeenUpTo = happened.Time;
+            // A line from the future would hide all that comes before its time.
+            var present = connection.Session.ServerTime;
+            connection.SeenUpTo = happened.Time < present ? happened.Time : present;
         }
 
         connection.IsCaughtUp |= happened is PlaybackEndedEvent;
@@ -1070,6 +1153,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (happened.IsHistory)
         {
             return;
+        }
+
+        if (connection.HoldsJoinsSince is not null && IsLetIn(connection, happened))
+        {
+            JoinWanted(connection);
         }
 
         switch (happened)
@@ -1132,8 +1220,53 @@ public sealed class IrcNetwork : IAsyncDisposable
             if (IrcMessage.TryParse(line, out var command))
             {
                 Enqueue(connection, command, SendPriority.Automatic, null);
+                if (connection.Session.Account is null && ServiceFor(command) is { } service)
+                {
+                    (connection.HoldsJoinsSince, connection.Service) = (_clock.GetTimestamp(), service);
+                }
             }
         }
+
+        TellRead(connection, SendPriority.Background);
+        if (connection.HoldsJoinsSince is null)
+        {
+            JoinWanted(connection);
+        }
+    }
+
+    /// <summary>The service that a command logs in with, or null when it does something else.</summary>
+    private static string? ServiceFor(IrcMessage message)
+    {
+        static string Word(string text, int index) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(index)?.ToUpperInvariant() ?? "";
+        const string Services = "NICKSERV";
+        var (service, text) = message.Command.ToUpperInvariant() switch
+        {
+            "PRIVMSG" or "SQUERY" => (message[0].Split('@')[0], message.Last),
+            "NS" or "NICKSERV" => (Services, string.Join(' ', message.Parameters)),
+            "IDENTIFY" => (Services, "IDENTIFY"),
+            _ => ("", ""),
+        };
+        return Word(text, 0) is "IDENTIFY" or "LOGIN" or "AUTH" or "ID" ? service : null;
+    }
+
+    /// <summary>
+    /// Being logged in can matter for getting into channels, and hides our address where the server
+    /// does that. Not every service says it in a way programs know.
+    /// </summary>
+    private static bool IsLetIn(Connection connection, IrcEvent happened) => happened switch
+    {
+        OwnAccountChangedEvent { Account: not null } => true,
+        OwnModeChangedEvent mode => mode.Changes.Any(c => c is { IsAdded: true, Mode: 'r' or 'R' }),
+
+        // Most ask for the password first, which may only now come.
+        MessageEvent { Kind: MessageKind.Notice, IsOwn: false } notice => notice.Sender.Name.Equals(connection.Service, StringComparison.OrdinalIgnoreCase)
+            && !notice.Text.Contains("identify", StringComparison.OrdinalIgnoreCase) && !notice.Text.Contains("regist", StringComparison.OrdinalIgnoreCase),
+        _ => false,
+    };
+
+    private void JoinWanted(Connection connection)
+    {
+        connection.HoldsJoinsSince = null;
 
         // A bouncer is in our channels already.
         if (connection.Session.IsBouncer)

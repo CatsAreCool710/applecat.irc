@@ -126,18 +126,22 @@ internal sealed partial class IrcSession
         }
     }
 
-    private void Polled(string online, DateTimeOffset time)
+    /// <summary>Who is there of those we asked for. Returns false when the user asked.</summary>
+    private bool Polled(string online, DateTimeOffset time)
     {
-        if (!_polled.TryDequeue(out var asked))
+        var here = online.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!_polled.TryPeek(out var asked) || here.Except(asked, Rules.CaseMapping).Any())
         {
-            return;
+            return false;
         }
 
-        var here = online.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        _polled.Dequeue();
         foreach (var nick in asked)
         {
             SetOnline(nick, here.Contains(nick, Rules.CaseMapping), time);
         }
+
+        return true;
     }
 
     private void SetOnline(string nick, bool isOnline, DateTimeOffset time)

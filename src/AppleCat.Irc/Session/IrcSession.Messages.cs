@@ -29,6 +29,7 @@ internal sealed partial class IrcSession
     private const int MostAutomaticAnswers = 3;
     private static readonly TimeSpan AnswerWindow = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ConfirmWithin = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan RefusedWithin = TimeSpan.FromSeconds(10);
 
     private readonly List<Sending> _sending = [];
     private readonly Queue<long> _answeredAt = new();
@@ -76,7 +77,7 @@ internal sealed partial class IrcSession
         var command = kind == MessageKind.Notice ? "NOTICE" : "PRIVMSG";
         var wrapping = kind == MessageKind.Action ? "\u0001ACTION \x01".Length : 0;
         var room = Rules.LineLength - 2 - OwnPrefixLength() - command.Length - 3
-            - _options.Encoding.GetByteCount(target) - wrapping;
+            - Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
         room = Math.Max(room, 64);
         var place = WithoutStatus(target);
@@ -97,7 +98,7 @@ internal sealed partial class IrcSession
         }
 
         var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
-            ?? [.. MessageSplitter.Split(text, room, _options.Encoding).Select(p => (p, ImmutableArray.Create(One(p))))];
+            ?? [.. MessageSplitter.Split(text, room, Encoding).Select(p => (p, ImmutableArray.Create(One(p))))];
         _typingTo = null;
         foreach (var (piece, lines) in messages)
         {
@@ -118,12 +119,26 @@ internal sealed partial class IrcSession
         return (ids.ToImmutable(), Take());
     }
 
+    /// <summary>Lines are about to go to the server. Its answers only count from here on.</summary>
+    public void Leaving(ImmutableArray<IrcMessage> lines, long? sendId)
+    {
+        if (sendId is not null && _sending.Find(s => s.Id == sendId) is { } sending)
+        {
+            sending.WrittenAt = _options.Clock.GetTimestamp();
+        }
+
+        if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
+        {
+            question.LeftAt = _options.Clock.GetTimestamp();
+        }
+    }
+
     /// <summary>A message left for the server.</summary>
     public ImmutableArray<SessionEffect> Written(long sendId)
     {
         if (_sending.Find(s => s.Id == sendId) is { } sending)
         {
-            sending.WrittenAt = _options.Clock.GetTimestamp();
+            sending.WrittenAt ??= _options.Clock.GetTimestamp();
             if (!Has("echo-message"))
             {
                 // Nothing will confirm it, so show it now. It can still turn out to be refused.
@@ -169,7 +184,7 @@ internal sealed partial class IrcSession
 
     // The server puts nick!user@host before our text when passing it on, and cuts what no longer fits.
     private int OwnPrefixLength() =>
-        1 + _options.Encoding.GetByteCount(Nick) + 1 + (_user?.Length ?? 12) + 1 + (_host is null ? 64 : _options.Encoding.GetByteCount(_host)) + 1;
+        1 + Encoding.GetByteCount(Nick) + 1 + (_user?.Length ?? 12) + 1 + (_host is null ? 64 : Encoding.GetByteCount(_host)) + 1;
 
     private void Said(IrcMessage message, IrcSource source, MessageKind kind, Context context, DateTimeOffset time)
     {
@@ -208,6 +223,12 @@ internal sealed partial class IrcSession
             }
 
             (kind, text) = (MessageKind.Action, argument);
+        }
+
+        if (kind != MessageKind.Notice && string.IsNullOrWhiteSpace(text))
+        {
+            // Some programs send nothing at all to keep a connection busy.
+            return;
         }
 
         var isEncrypted = false;
@@ -266,8 +287,12 @@ internal sealed partial class IrcSession
         return Rules.IsChannel(target) ? ChannelName(target)
             : context.Place is { } place && !Rules.IsChannel(place) ? place
             : isOwn ? target
-            : source.IsServer || source.Name.Length == 0 ? null : source.Name;
+            : IsServer(source) || source.Name.Length == 0 ? null : source.Name;
     }
+
+    /// <summary>A server, even one on this computer whose name has no dot.</summary>
+    private bool IsServer(IrcSource source) =>
+        source.IsServer || (source.User is null && source.Name.Length > 0 && source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The conversation of a name such as @#channel.</summary>
     private string WithoutStatus(string target)
@@ -351,8 +376,11 @@ internal sealed partial class IrcSession
     /// <summary>The server refused something to this target. Returns true when it was a message of ours.</summary>
     private bool Undelivered(string? label, string target, string detail, DateTimeOffset time)
     {
+        bool CouldBe(Sending s) => s.WrittenAt is not null && !s.AwaitsSecondCopy && Same(s.Target, target);
+
+        // Refusals come soon and in order. One that was shown and not refused by now has arrived.
         var sending = label is null
-            ? _sending.Find(s => s.WrittenAt is not null && !s.AwaitsSecondCopy && Same(s.Target, target))
+            ? _sending.Find(s => CouldBe(s) && !(s.IsShown && _options.Clock.GetElapsedTime(s.WrittenAt!.Value) > RefusedWithin)) ?? _sending.FindLast(CouldBe)
             : _sending.Find(s => s.Label == label);
         if (sending is null)
         {
@@ -425,7 +453,7 @@ internal sealed partial class IrcSession
         }
 
         // Only to us alone: answering a whole channel's question lets one line set off many.
-        var answer = !IsMe(target) || source.Name.Length == 0 || source.IsServer ? null : command switch
+        var answer = !IsMe(target) || source.Name.Length == 0 || IsServer(source) || _options.MayAnswer?.Invoke(source) == false ? null : command switch
         {
             "PING" => argument,
             "VERSION" => _options.VersionReply,

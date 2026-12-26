@@ -38,6 +38,22 @@ public static class TextEncodings
     public static string Decode(ReadOnlySpan<byte> line, Encoding fallback)
     {
         ArgumentNullException.ThrowIfNull(fallback);
-        return (System.Text.Unicode.Utf8.IsValid(line) ? PlainUtf8 : fallback).GetString(line);
+        if (System.Text.Unicode.Utf8.IsValid(line))
+        {
+            return PlainUtf8.GetString(line);
+        }
+
+        // A server may have cut a long line in the middle of a character. The rest is still good.
+        // Other characters show that it is UTF-8, which text in another encoding hardly ever is.
+        for (var cut = 1; cut <= 3 && cut < line.Length; cut++)
+        {
+            var whole = line[..^cut];
+            if (line[^cut] >= 0xC2 && System.Text.Unicode.Utf8.IsValid(whole) && (whole.ContainsAnyInRange((byte)0x80, (byte)0xFF) || line.Length > 400))
+            {
+                return PlainUtf8.GetString(whole);
+            }
+        }
+
+        return fallback.GetString(line);
     }
 }

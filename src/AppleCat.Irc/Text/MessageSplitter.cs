@@ -28,7 +28,10 @@ namespace AppleCat.Irc.Text;
 public static class MessageSplitter
 {
     /// <summary>Splits text into pieces of at most so many bytes. Blank lines are left out.</summary>
-    public static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding = null)
+    public static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding = null) =>
+        Split(text, maxBytes, encoding, repeatsFormatting: true);
+
+    internal static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding, bool repeatsFormatting)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 64);
@@ -38,20 +41,21 @@ public static class MessageSplitter
         {
             if (!string.IsNullOrWhiteSpace(FormattedText.Strip(line)))
             {
-                SplitLine(line, maxBytes, encoding, pieces);
+                SplitLine(line, maxBytes, encoding, repeatsFormatting, pieces);
             }
         }
 
         return pieces.ToImmutable();
     }
 
-    private static void SplitLine(string line, int maxBytes, Encoding encoding, ImmutableArray<string>.Builder pieces)
+    private static void SplitLine(
+        string line, int maxBytes, Encoding encoding, bool repeatsFormatting, ImmutableArray<string>.Builder pieces)
     {
         var style = default(TextStyle);
         var start = 0;
         while (start < line.Length)
         {
-            var opening = Opening(style, line[start]);
+            var opening = repeatsFormatting ? Opening(style, line[start]) : "";
             var used = encoding.GetByteCount(opening);
             var end = start;
             var endStyle = style;

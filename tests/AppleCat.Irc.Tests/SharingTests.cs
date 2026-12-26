@@ -58,7 +58,7 @@ public sealed class SharingTests
     }
 
     [Theory]
-    [InlineData(PlaybackRange.Missed, "100.000")]
+    [InlineData(PlaybackRange.Missed, "100.001")]
     [InlineData(PlaybackRange.Everything, "0")]
     [InlineData(PlaybackRange.None, null)]
     public async Task Asks_znc_for_as_much_as_is_wanted(PlaybackRange range, string? from)

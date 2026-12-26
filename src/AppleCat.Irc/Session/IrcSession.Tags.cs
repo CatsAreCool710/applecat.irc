@@ -102,7 +102,8 @@ internal sealed partial class IrcSession
         var pieces = new List<(string Text, bool Continues)>();
         foreach (var line in text.ReplaceLineEndings("\n").Trim('\n').Split('\n'))
         {
-            var parts = MessageSplitter.Split(line, room, _options.Encoding);
+            // These are put together again on arrival, where formatting goes on by itself.
+            var parts = MessageSplitter.Split(line, room, Encoding, repeatsFormatting: false);
             pieces.AddRange(parts.IsEmpty ? [("", false)] : parts.Select((p, i) => (p, i > 0)));
         }
 
@@ -117,7 +118,7 @@ internal sealed partial class IrcSession
             var bytes = 0;
             var count = 0;
             while (start + count < pieces.Count && count < mostLines
-                && (bytes += _options.Encoding.GetByteCount(pieces[start + count].Text) + 1) <= mostBytes + 1)
+                && (bytes += Encoding.GetByteCount(pieces[start + count].Text) + 1) <= mostBytes + 1)
             {
                 count++;
             }

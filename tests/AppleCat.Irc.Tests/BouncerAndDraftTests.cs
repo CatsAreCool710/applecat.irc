@@ -134,14 +134,14 @@ public sealed class BouncerAndDraftTests
         }
 
         var server = await Arrive(await p.Accept());
-        Assert.Equal("ZNC *playback PLAY * 1000.500", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1000.501", await server.Expect("ZNC"));
 
         // Something new arrives, then the connection breaks before the rest was played.
         server.Send("@time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new");
         server.Hang();
         await p.Next<DisconnectedEvent>();
         server = await Arrive(await p.AcceptLater());
-        Assert.Equal("ZNC *playback PLAY * 1000.500", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1000.501", await server.Expect("ZNC"));
         var mark = await server.Expect("PING");
         server.Send(
             ":s BATCH +1 znc.in/playback #a", "@batch=1;time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new", ":s BATCH -1",
@@ -151,7 +151,7 @@ public sealed class BouncerAndDraftTests
         server.Hang();
         await p.Next<DisconnectedEvent>();
         server = await Arrive(await p.AcceptLater());
-        Assert.Equal("ZNC *playback PLAY * 1798286400.000", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1798286400.001", await server.Expect("ZNC"));
     }
 
     [Fact]
@@ -576,7 +576,7 @@ public sealed class BouncerAndDraftTests
         await p.Next<DisconnectedEvent>();
         server = await p.AcceptLater();
         await Arrive(server);
-        Assert.Equal("ZNC *playback PLAY * 1767225600.000", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1767225600.001", await server.Expect("ZNC"));
     }
 
     [Fact]

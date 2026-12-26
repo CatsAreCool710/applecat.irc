@@ -73,6 +73,8 @@ internal sealed class SessionOptions
 
     public string? VersionReply { get; init; }
 
+    public Func<IrcSource, bool>? MayAnswer { get; init; }
+
     public IMessageCipher? Cipher { get; init; }
 
     public ImmutableArray<string> MetadataKeys { get; init; } = [];

@@ -23,4 +23,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Facts that servers keep about channels and people (metadata), such as soju's muted and pinned conversations.
 - How much of ZNC's playback to get, asking for it again, and having ZNC forget it.
 - A place for a cipher that encrypts and reads what is said in some conversations.
+- Steadier in odd cases: a computer that was asleep or has a wrong clock, servers whose names have no dot, services that change our nick, lines cut inside a character, refusals of one message among several, and ircu's way of changing addresses.
+- Joining waits up to ten seconds for NickServ and the like to let us in, when a command on connecting logs in there.
+- PLAIN is tried once when a server refuses SCRAM and offers both, over TLS only.
+- Read positions go out every few seconds, only the newest, and also after reading while disconnected.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.

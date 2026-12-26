@@ -44,7 +44,7 @@ public sealed class ServerRules
         HasMonitor = tokens.ContainsKey("MONITOR");
         HasWatch = tokens.ContainsKey("WATCH");
         HasWhox = tokens.ContainsKey("WHOX");
-        WatchLimit = Number(HasMonitor ? "MONITOR" : "WATCH") ?? 100;
+        WatchLimit = Number(HasMonitor ? "MONITOR" : "WATCH") ?? (HasMonitor || HasWatch ? int.MaxValue : 100);
         HistoryLimit = Number("CHATHISTORY");
         HistoryPoints = [.. Text("MSGREFTYPES", "msgid,timestamp").Split(',')];
         IsUtf8Only = tokens.ContainsKey("UTF8ONLY");

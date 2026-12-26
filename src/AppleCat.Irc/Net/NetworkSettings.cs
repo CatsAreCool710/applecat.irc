@@ -18,6 +18,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
 
 namespace AppleCat.Irc.Net;
@@ -213,6 +214,12 @@ public sealed class NetworkSettings
 
     /// <summary>What to tell people who ask which program this is, or null to say nothing.</summary>
     public string? VersionReply { get; init; }
+
+    /// <summary>
+    /// Says who gets answers to such questions, or null for everyone. Called from the network's own
+    /// loop, so it mustn't wait for anything or use what another thread changes.
+    /// </summary>
+    public Func<IrcSource, bool>? MayAnswer { get; init; }
 
     /// <summary>The address only: the rest holds secrets.</summary>
     public override string ToString() => $"{Host}:{Port}";

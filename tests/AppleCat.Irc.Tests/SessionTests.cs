@@ -92,6 +92,11 @@ internal sealed class Tester
             switch (effect)
             {
                 case SendEffect send:
+                    if (send.SendId is null)
+                    {
+                        Session.Leaving(send.Lines, null);
+                    }
+
                     Sent.AddRange(send.Lines.Select(l => l.ToLine()));
                     break;
                 case RaiseEffect raise:

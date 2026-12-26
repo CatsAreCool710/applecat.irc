@@ -87,7 +87,7 @@ internal sealed partial class IrcSession
             case "353": ListNames(message.Parameters.Length > 2 ? message.Parameters[^2] : "", message.Last); break;
             case "366": NamesEnded(message[1], time); break;
 
-            case "303": Polled(message.Last, time); break;
+            case "303" when Polled(message.Last, time): break;
             case "730": SetOnline(message.Last, ',', isOnline: true, time); break;
             case "731": SetOnline(message.Last, ',', isOnline: false, time); break;
             case "600" or "604": SetOnline(message[1], isOnline: true, time); break;

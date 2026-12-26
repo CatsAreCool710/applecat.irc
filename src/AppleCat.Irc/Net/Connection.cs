@@ -36,6 +36,11 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public Channel<OutgoingLine> Outbox { get; } =
         Channel.CreateUnbounded<OutgoingLine>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
 
+    /// <summary>Where it goes, which later settings don't change.</summary>
+    public required string Host { get; init; }
+
+    public required int Port { get; init; }
+
     public bool IsOpen { get; set; }
 
     /// <summary>An authority, not only an earlier decision of the user's, vouches for the server.</summary>
@@ -53,6 +58,15 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
 
     /// <summary>What we expect back, or null when nothing is outstanding.</summary>
     public string? PingToken { get; set; }
+
+    /// <summary>Somebody waits to hear whether this still works, so the answer has less time.</summary>
+    public bool IsHurried { get; set; }
+
+    /// <summary>When joining began to wait for a service to let us in, or null when nothing waits.</summary>
+    public long? HoldsJoinsSince { get; set; }
+
+    /// <summary>The service that joining waits for.</summary>
+    public string Service { get; set; } = "";
 
     /// <summary>A bouncer has sent all we missed, or there was nothing to send.</summary>
     public bool IsCaughtUp { get; set; }

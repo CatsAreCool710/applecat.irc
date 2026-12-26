@@ -413,7 +413,7 @@ public sealed class LiveServerTests(ErgoServer server) : IClassFixture<ErgoServe
         await kim.Next<PresenceEvent>(p => p is { Nick: "lee", IsOnline: false });
         await kim.Network.SayAsync("#k", "mine");
         var mine = await kim.Next<MessageEvent>(m => m.IsOwn);
-        await kim.Network.MarkReadAsync("#k", mine.Time);
+        kim.Network.MarkRead("#k", mine.Time);
         var marker = await kim.Next<ReadMarkerEvent>(m => m.ReadUpTo is not null);
         Assert.InRange((marker.ReadUpTo!.Value - mine.Time).TotalMilliseconds, -1, 1);
     }

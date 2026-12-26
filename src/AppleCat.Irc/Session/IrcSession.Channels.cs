@@ -97,6 +97,11 @@ internal sealed partial class IrcSession
             }
 
             channel.Members[user.Nick] = "";
+            if (!isSelf && CameBack(user, channel, time))
+            {
+                continue;
+            }
+
             Raise(new JoinedEvent(channel.Name, user.Info, isSelf), time);
             if (isSelf)
             {
@@ -142,8 +147,60 @@ internal sealed partial class IrcSession
         }
 
         _users.Remove(source.Name);
+        if (reason == "Registered" && !inNetsplit && shared.Count > 0)
+        {
+            // How ircu changes the address of someone who logs in: out, and at once back in.
+            _registering[source.Name] = new Registering(user, shared, _options.Clock.GetTimestamp());
+            return;
+        }
+
         Raise(new QuitEvent(user, reason, [.. shared.Select(c => c.Name)], inNetsplit || IsNetsplit(reason)), time);
         NickIsFree(source.Name);
+    }
+
+    /// <summary>Someone who seems to have left, but may be back in a moment.</summary>
+    private sealed record Registering(UserInfo User, List<Channel> Channels, long At)
+    {
+        public bool IsBack { get; set; }
+    }
+
+    private static readonly TimeSpan RegisteredWithin = TimeSpan.FromSeconds(5);
+    private readonly NameMap<Registering> _registering = new(CaseMapping.Rfc1459);
+
+    /// <summary>Someone's return to a channel after logging in, which is news only once and no arrival.</summary>
+    private bool CameBack(User user, Channel channel, DateTimeOffset time)
+    {
+        if (!_registering.TryGet(user.Nick, out var before) || !before.Channels.Remove(channel))
+        {
+            return false;
+        }
+
+        if (!before.IsBack)
+        {
+            before.IsBack = true;
+            Raise(new UserChangedEvent(before.User, user.Info, null), time);
+        }
+
+        if (before.Channels.Count == 0)
+        {
+            _registering.Remove(user.Nick);
+        }
+
+        return true;
+    }
+
+    /// <summary>Those who didn't come back have left after all.</summary>
+    private void LetGoOfRegistering()
+    {
+        foreach (var (nick, gone) in _registering.Where(r => _options.Clock.GetElapsedTime(r.Value.At) >= RegisteredWithin).ToList())
+        {
+            _registering.Remove(nick);
+            Raise(new QuitEvent(gone.User, "Registered", [.. gone.Channels.Select(c => c.Name)], IsNetsplit: false), Now);
+            if (!gone.IsBack)
+            {
+                NickIsFree(nick);
+            }
+        }
     }
 
     // Servers put "Quit: " before what people type, so only a real split has just two server names.
@@ -178,6 +235,12 @@ internal sealed partial class IrcSession
 
         if (isSelf)
         {
+            if (IsReady && _nickAskedFor is null && !_isRegaining)
+            {
+                // Services gave us this one. Taking the other back only starts a fight.
+                _wantedNick = newNick;
+            }
+
             Nick = newNick;
             (_nickAskedFor, _isRegaining) = (null, false);
             UpdateWatching();
@@ -404,6 +467,7 @@ internal sealed partial class IrcSession
         _online.Use(rules.CaseMapping);
         _askedWho.Use(rules.CaseMapping);
         _friends.Use(rules.CaseMapping);
+        _registering.Use(rules.CaseMapping);
         _leftAt.Use(rules.CaseMapping);
         foreach (var channel in _channels.Values)
         {
