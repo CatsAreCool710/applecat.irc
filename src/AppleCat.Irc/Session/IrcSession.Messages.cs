@@ -18,7 +18,7 @@ internal sealed partial class IrcSession
     private long _lastSendId;
 
     /// <summary>A message of ours that the server hasn't confirmed.</summary>
-    private sealed class Sending(long id, string target, string text, MessageKind kind, string? label, bool isLong)
+    private sealed class Sending(long id, string target, string text, MessageKind kind, string? label, bool isLong, bool isEncrypted)
     {
         public long Id { get; } = id;
 
@@ -32,6 +32,8 @@ internal sealed partial class IrcSession
 
         /// <summary>It went as a group of lines.</summary>
         public bool IsLong { get; } = isLong;
+
+        public bool IsEncrypted { get; } = isEncrypted;
 
         /// <summary>When it went out, or null while it waits its turn.</summary>
         public long? WrittenAt { get; set; }
@@ -60,8 +62,24 @@ internal sealed partial class IrcSession
             - _options.Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
         room = Math.Max(room, 64);
-        IrcMessage One(string piece) => new(command, target, kind == MessageKind.Action ? $"\u0001ACTION {piece}\x01" : piece);
-        var messages = (kind == MessageKind.Action ? null : Together(command, target, text, room))
+        var place = WithoutStatus(target);
+        var cipher = _options.Cipher;
+        if (cipher?.RoomFor(place, room) is { } less)
+        {
+            room = Math.Max(less, 1);
+        }
+        else
+        {
+            cipher = null;
+        }
+
+        IrcMessage One(string piece)
+        {
+            piece = cipher?.Encrypt(place, piece) ?? piece;
+            return new(command, target, kind == MessageKind.Action ? $"\u0001ACTION {piece}\x01" : piece);
+        }
+
+        var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
             ?? [.. MessageSplitter.Split(text, room, _options.Encoding).Select(p => (p, ImmutableArray.Create(One(p))))];
         _typingTo = null;
         foreach (var (piece, lines) in messages)
@@ -74,7 +92,7 @@ internal sealed partial class IrcSession
                 first = Replying(first, replyTo);
             }
 
-            _sending.Add(new Sending(id, target, piece, kind, label, lines.Length > 1));
+            _sending.Add(new Sending(id, target, piece, kind, label, lines.Length > 1, cipher is not null));
             _effects.Add(new SendEffect(lines.SetItem(0, first), SendPriority.User, id));
             Raise(new MessageQueuedEvent(id, Rules.IsChannel(target) ? ChannelName(target) : target, piece, kind), Now);
             ids.Add(id);
@@ -175,6 +193,12 @@ internal sealed partial class IrcSession
             (kind, text) = (MessageKind.Action, argument);
         }
 
+        var isEncrypted = false;
+        if (_options.Cipher is not null && conversation is not null && _options.Cipher.Decrypt(conversation, text) is { } said)
+        {
+            (text, isEncrypted) = (said, true);
+        }
+
         long? sendId = null;
         if (isOwn)
         {
@@ -199,6 +223,7 @@ internal sealed partial class IrcSession
                 Account = NullIfEmpty(message.Tags.GetValueOrDefault("account")),
                 OnlyFor = onlyFor,
                 IsPrivateInChannel = isPrivateInChannel,
+                IsEncrypted = isEncrypted,
                 IsFromBot = message.Tags.ContainsKey("bot") || message.Tags.ContainsKey("draft/bot"),
             },
             time,
@@ -225,6 +250,16 @@ internal sealed partial class IrcSession
             : isOwn ? target
             : source.IsServer || source.Name.Length == 0 ? null : source.Name;
     }
+
+    /// <summary>The conversation of a name such as @#channel.</summary>
+    private string WithoutStatus(string target)
+    {
+        var name = target.TrimStart([.. Rules.StatusMessageSymbols]);
+        return !IsJoined(target) && Rules.IsChannel(name) ? name : target;
+    }
+
+    private string? Readable(string conversation, string? text) =>
+        text is null ? null : _options.Cipher?.Decrypt(conversation, text) ?? text;
 
     // Servers may drop formatting or outer spaces from what they pass on.
     private static bool IsSameText(string a, string b) =>
@@ -292,6 +327,7 @@ internal sealed partial class IrcSession
         Kind = sending.Kind,
         IsOwn = true,
         SendId = sending.Id,
+        IsEncrypted = sending.IsEncrypted,
     };
 
     /// <summary>The server refused something to this target. Returns true when it was a message of ours.</summary>

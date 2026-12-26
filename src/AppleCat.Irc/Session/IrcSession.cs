@@ -37,6 +37,8 @@ internal sealed partial class IrcSession
 
     public ServerRules Rules { get; private set; } = ServerRules.Default;
 
+    public bool IsSecure => _options.IsSecure;
+
     public bool IsRegistered { get; private set; }
 
     public bool IsReady { get; private set; }
@@ -189,6 +191,10 @@ internal sealed partial class IrcSession
                 {
                     _isPlayed = true;
                     Raise(new PlaybackEndedEvent(), time);
+                    if (_options.ClearsPlayback)
+                    {
+                        Send(SendPriority.Automatic, "ZNC", "*playback", "CLEAR", "*");
+                    }
                 }
 
                 break;
@@ -197,6 +203,7 @@ internal sealed partial class IrcSession
             case "MARKREAD": ReadUpTo(message, time); break;
             case "RENAME": Renamed(message, time); break;
             case "BOUNCER": HandleBouncer(message, time); break;
+            case "METADATA": ToldMetadata(message[0], message[1], message.Parameters.Length > 3 ? message[3] : null, time); break;
             case "REGISTER" or "VERIFY": Registered(message, time); break;
             case "PERSISTENCE":
                 Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), message[2].Equals("ON", StringComparison.OrdinalIgnoreCase)), time);

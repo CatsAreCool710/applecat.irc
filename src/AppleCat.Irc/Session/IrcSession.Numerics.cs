@@ -96,6 +96,10 @@ internal sealed partial class IrcSession
             case "347": ModeListEnded(message[1], 'I', time); break;
             case "349": ModeListEnded(message[1], 'e', time); break;
             case "729": ModeListEnded(message[1], message[2] is [var ended, ..] ? ended : 'q', time); break;
+            case "761": ToldMetadata(message[1], message[2], message.Last, time); break;
+            case "766": ToldMetadata(message[1], message[2], null, time); break;
+            case "770": Raise(new MetadataFollowedEvent([.. message.Parameters.Skip(1).SelectMany(p => p.Split(' ', StringSplitOptions.RemoveEmptyEntries))]), time); break;
+            case "771" or "772": break;
             case "396":
                 var shown = message[1];
                 _host = shown[(shown.IndexOf('@', StringComparison.Ordinal) + 1)..];
@@ -164,6 +168,7 @@ internal sealed partial class IrcSession
 
     private void ToldTopic(string name, string? topic, DateTimeOffset time)
     {
+        topic = Readable(ChannelName(name), topic);
         if (_channels.TryGet(name, out var channel))
         {
             channel.Topic = topic;

@@ -17,4 +17,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Lists of bans, exceptions, invitation exceptions and quiets, each as one event.
 - News of friends' away state and account outside shared channels, on servers with extended-monitor.
 - Server history and search.
+- Sending files to where the server keeps them (FILEHOST), with the password only for the server's own host or one that was allowed.
+- Facts that servers keep about channels and people (metadata), such as soju's muted and pinned conversations.
+- How much of ZNC's playback to get, asking for it again, and having ZNC forget it.
+- A place for a cipher that encrypts and reads what is said in some conversations.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.

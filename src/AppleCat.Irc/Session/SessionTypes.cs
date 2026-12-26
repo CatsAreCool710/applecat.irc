@@ -56,6 +56,13 @@ internal sealed class SessionOptions
 
     public string? VersionReply { get; init; }
 
+    public IMessageCipher? Cipher { get; init; }
+
+    public ImmutableArray<string> MetadataKeys { get; init; } = [];
+
+    /// <summary>Has ZNC's playback module forget what it has played.</summary>
+    public bool ClearsPlayback { get; init; }
+
     /// <summary>We were away before the connection broke, and still are.</summary>
     public string? AwayReason { get; init; }
 

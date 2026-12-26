@@ -274,6 +274,13 @@ public sealed class NetworkTests
         server.Hang();
         await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal((DisconnectReason.Requested, null), ((await p.Next<DisconnectedEvent>()) is var d ? (d.Reason, d.RetryIn) : default));
+
+        // The connection is let go of just after that.
+        for (var i = 0; i < 500 && !server.IsClosed; i++)
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
         Assert.True(server.IsClosed);
     }
 

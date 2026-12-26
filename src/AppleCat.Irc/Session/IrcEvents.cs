@@ -125,6 +125,9 @@ public sealed record MessageEvent : IrcEvent
 
     /// <summary>The sender says it is a bot.</summary>
     public bool IsFromBot { get; init; }
+
+    /// <summary>It was encrypted between the two programs, and <see cref="Text"/> is what it says.</summary>
+    public bool IsEncrypted { get; init; }
 }
 
 /// <summary>

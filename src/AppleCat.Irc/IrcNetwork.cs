@@ -48,6 +48,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
     private ImmutableArray<string> _watchedFor = [];
+    private bool _hasPlayed;
     private int _disposed;
 
     /// <summary>Why we are away, to say it again after a reconnect.</summary>
@@ -340,6 +341,48 @@ public sealed class IrcNetwork : IAsyncDisposable
         Apply(connection, connection.Session.Detach(channel));
         return true;
     });
+
+    /// <summary>
+    /// Asks ZNC's playback module again for what was said since a time, or for all it has, in one
+    /// conversation or, with *, in all. Throws <see cref="RequestFailedException"/> without it.
+    /// </summary>
+    public Task PlayAgainAsync(string conversation, DateTimeOffset? since = null) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.PlayAgain(conversation, since));
+        return true;
+    });
+
+    /// <summary>Has ZNC's playback module forget one conversation or, with *, all of them.</summary>
+    public Task ForgetPlaybackAsync(string conversation) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.ForgetPlayback(conversation));
+        return true;
+    });
+
+    /// <summary>
+    /// Changes a fact the server keeps about a channel or person, or about us with *. Null takes it
+    /// away. Throws <see cref="RequestFailedException"/> where the server can't.
+    /// </summary>
+    public Task SetMetadataAsync(string target, string key, string? value) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.SetMetadata(target, key, value));
+        return true;
+    });
+
+    /// <summary>
+    /// Sends a file to where the server keeps them, and gives the link to it. It goes the same way
+    /// as the connection, through its proxy too. Throws <see cref="RequestFailedException"/> with
+    /// the reason when that fails: UNTRUSTED_HOST when it wants the password somewhere that isn't
+    /// clearly the server's own, see <see cref="NetworkSettings.TrustedUploadHosts"/>.
+    /// </summary>
+    public async Task<Uri> UploadAsync(Stream content, string name, string type, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var (place, settings, isSecure) = await WithConnection(connection => (
+            connection.Session.Rules.FileHost ?? throw new RequestFailedException("UNSUPPORTED", "The server doesn't take files."),
+            _settings, connection.Session.IsSecure)).ConfigureAwait(false);
+        return await FileUpload.SendAsync(place, settings, isSecure, content, name, type, cancellation).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Asks how far a private chat was read on our other devices, which a
@@ -662,6 +705,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             IsSecure = useTls,
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
             VersionReply = settings.VersionReply,
+            Cipher = settings.Cipher,
+            MetadataKeys = settings.MetadataKeys,
+            ClearsPlayback = settings.ClearsPlayback,
             AwayReason = _away,
             Encoding = settings.SendEncoding,
             Clock = _clock,
@@ -1057,8 +1103,13 @@ public sealed class IrcNetwork : IAsyncDisposable
     private void Arrive(Connection connection)
     {
         Apply(connection, connection.Session.WatchFor(_watchedFor));
-        connection.IsCaughtUp = !connection.Session.Has("znc.in/playback");
-        Apply(connection, connection.Session.AskPlayback(_seenUpTo));
+        connection.IsCaughtUp = !connection.Session.Has("znc.in/playback") || _settings.Playback == PlaybackRange.None;
+        if (_settings.Playback != PlaybackRange.None)
+        {
+            Apply(connection, connection.Session.AskPlayback(_settings.Playback == PlaybackRange.Everything && !_hasPlayed ? null : _seenUpTo));
+            _hasPlayed = true;
+        }
+
         foreach (var line in _settings.CommandsOnConnect)
         {
             if (IrcMessage.TryParse(line, out var command))

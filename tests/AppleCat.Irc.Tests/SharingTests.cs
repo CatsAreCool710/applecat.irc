@@ -1,0 +1,241 @@
+using System.Net;
+using System.Text;
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>Files, facts kept by the server, ZNC's playback on request, and encryption between programs.</summary>
+public sealed class SharingTests
+{
+    [Fact]
+    public void Follows_and_changes_what_soju_shares_between_devices()
+    {
+        var session = new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, MetadataKeys = ["soju.im/muted", "soju.im/pinned"] });
+        var t = Tester.For(session);
+        t.Server(":s CAP * LS :batch draft/metadata-2", ":s CAP * ACK :batch draft/metadata-2", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.Contains("METADATA * SUB soju.im/muted soju.im/pinned", t.Sent);
+        t.Clear();
+        t.Server(
+            ":s BATCH +a metadata #a", "@batch=a :s 761 me #a soju.im/muted * :1", ":s BATCH -a", ":s 770 me soju.im/muted soju.im/pinned",
+            ":s METADATA #b soju.im/pinned * :1", ":s METADATA #b soju.im/pinned *", ":s 766 me #c soju.im/muted :no value");
+        Assert.Equal(
+            [("#a", "soju.im/muted", "1"), ("#b", "soju.im/pinned", "1"), ("#b", "soju.im/pinned", null), ("#c", "soju.im/muted", null)],
+            t.Events.OfType<MetadataEvent>().Select(e => (e.Target, e.Key, e.Value)));
+        Assert.Equal(["soju.im/muted", "soju.im/pinned"], Assert.Single(t.Events.OfType<MetadataFollowedEvent>()).Keys);
+        t.Do(t.Session.SetMetadata("#a", "soju.im/muted", "0"));
+        t.Do(t.Session.SetMetadata("#a", "soju.im/muted", null));
+        Assert.Equal(["METADATA #a SET soju.im/muted 0", "METADATA #a SET soju.im/muted"], t.Sent);
+        Assert.Throws<RequestFailedException>(() => Tester.Ready().Session.SetMetadata("#a", "x", "1"));
+    }
+
+    [Fact]
+    public void Plays_and_forgets_what_znc_kept()
+    {
+        var t = Tester.Ready("batch server-time znc.in/playback");
+        t.Do(t.Session.PlayAgain("#a", DateTimeOffset.FromUnixTimeMilliseconds(1500)));
+        t.Do(t.Session.PlayAgain("*", null));
+        t.Do(t.Session.ForgetPlayback("bob"));
+        Assert.Equal(["ZNC *playback PLAY #a 1.500", "ZNC *playback PLAY * 0", "ZNC *playback CLEAR bob"], t.Sent);
+        Assert.Throws<RequestFailedException>(() => Tester.Ready().Session.ForgetPlayback("bob"));
+    }
+
+    [Theory]
+    [InlineData(PlaybackRange.Missed, "100.000")]
+    [InlineData(PlaybackRange.Everything, "0")]
+    [InlineData(PlaybackRange.None, null)]
+    public async Task Asks_znc_for_as_much_as_is_wanted(PlaybackRange range, string? from)
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.example.org",
+            Nick = "me",
+            Playback = range,
+            ClearsPlayback = true,
+            SeenUpTo = DateTimeOffset.FromUnixTimeSeconds(100),
+        });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :batch znc.in/playback", ":s CAP * ACK :batch znc.in/playback", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        if (from is null)
+        {
+            // The next line to come shows that nothing was asked for.
+            await p.Network.PlayAgainAsync("#only", null);
+            Assert.Equal("ZNC *playback PLAY #only 0", await server.Expect("ZNC"));
+            return;
+        }
+
+        Assert.Equal($"ZNC *playback PLAY * {from}", await server.Expect("ZNC"));
+        server.Send(":s PONG s applecat-played");
+        Assert.Equal("ZNC *playback CLEAR *", await server.Expect("ZNC"));
+    }
+
+    [Fact]
+    public void Encrypts_what_is_said_and_reads_what_comes()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, Cipher = new Backwards() }));
+        t.Server(":s CAP * LS :echo-message", ":s CAP * ACK :echo-message", ":s 001 me :Hi", ":s 005 me CHANTYPES=# STATUSMSG=@ :are", ":s 376 me :End", ":me!u@h JOIN #secret");
+        t.Clear();
+        t.Do(t.Session.Say("#secret", "hello", MessageKind.Message).Effects);
+        t.Do(t.Session.Say("#secret", "waves", MessageKind.Action).Effects);
+        t.Do(t.Session.Say("@#secret", "ops", MessageKind.Message).Effects);
+        t.Do(t.Session.Say("#open", "hello", MessageKind.Message).Effects);
+        Assert.Equal(["PRIVMSG #secret :+X olleh", "PRIVMSG #secret :\u0001ACTION +X sevaw\u0001", "PRIVMSG @#secret :+X spo", "PRIVMSG #open hello"], t.Sent);
+
+        // The echo is matched by what it says, so the message isn't thought lost.
+        t.Do(t.Session.Written(1));
+        t.Server(":me!u@h PRIVMSG #secret :+X olleh", ":bob!b@h PRIVMSG #secret :+X iH", ":bob!b@h PRIVMSG #secret :plain", ":bob!b@h TOPIC #secret :+X cipot");
+        Assert.Equal(
+            [("hello", true, 1L), ("Hi", true, null), ("plain", false, (long?)null)],
+            t.Events.OfType<MessageEvent>().Select(m => (m.Text, m.IsEncrypted, m.SendId)));
+        Assert.Equal("topic", Assert.Single(t.Events.OfType<TopicEvent>()).Topic);
+
+        // Every piece of a long text fits in a line once encrypted.
+        t.Clear();
+        t.Do(t.Session.Say("#secret", string.Join(' ', Enumerable.Repeat("words", 200)), MessageKind.Message).Effects);
+        Assert.True(t.Sent.Count > 2);
+        Assert.All(t.Sent, line => Assert.InRange(line.Length, 20, 502));
+        Assert.All(t.Sent, line => Assert.StartsWith("PRIVMSG #secret :+X ", line, StringComparison.Ordinal));
+    }
+
+    /// <summary>Text the other way around, which takes three bytes more. It stands in for a real cipher.</summary>
+    private sealed class Backwards : IMessageCipher
+    {
+        public int? RoomFor(string conversation, int room) => conversation == "#secret" ? room - 3 : null;
+
+        public string Encrypt(string conversation, string text) => "+X " + string.Concat(text.Reverse());
+
+        public string? Decrypt(string conversation, string text) =>
+            conversation == "#secret" && text.StartsWith("+X ", StringComparison.Ordinal) ? string.Concat(text[3..].Reverse()) : null;
+    }
+
+    [Fact]
+    public async Task Sends_a_file_with_the_login_and_gives_its_link()
+    {
+        using var host = new Host((request, answer) =>
+        {
+            if (request.HttpMethod == "OPTIONS")
+            {
+                answer.AddHeader("Accept-Post", "image/*, text/plain");
+                answer.StatusCode = 204;
+                return;
+            }
+
+            Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("ann:pw")), request.Headers["Authorization"]);
+            Assert.Equal("attachment; filename=\"my caf_.txt\"", request.Headers["Content-Disposition"]);
+            using var reader = new StreamReader(request.InputStream);
+            Assert.Equal("some text", reader.ReadToEnd());
+            answer.StatusCode = 201;
+            answer.AddHeader("Location", "/files/1.txt");
+        });
+        var settings = Settings("localhost");
+        using var content = new MemoryStream("some text"u8.ToArray());
+        var link = await FileUpload.SendAsync(host.Place, settings, false, content, @"C:\x\my café.txt", "text/plain", TestContext.Current.CancellationToken);
+        Assert.Equal(new Uri(host.Place, "/files/1.txt"), link);
+
+        // The type is refused before anything is sent.
+        var refused = await Assert.ThrowsAsync<RequestFailedException>(() =>
+            FileUpload.SendAsync(host.Place, settings, false, content, "a.zip", "application/zip", TestContext.Current.CancellationToken));
+        Assert.Equal("WRONG_TYPE", refused.Code);
+        Assert.Null(host.Problem);
+    }
+
+    [Fact]
+    public async Task Keeps_the_password_from_other_hosts_and_from_open_connections()
+    {
+        var sawLogin = false;
+        using var host = new Host((request, answer) =>
+        {
+            sawLogin |= request.Headers["Authorization"] is not null;
+            answer.StatusCode = request.HttpMethod == "OPTIONS" ? 204 : 401;
+        });
+        using var content = new MemoryStream([1]);
+        var asked = await Assert.ThrowsAsync<RequestFailedException>(() =>
+            FileUpload.SendAsync(host.Place, Settings("irc.example.org"), false, content, "a", "image/png", TestContext.Current.CancellationToken));
+        Assert.Equal(("UNTRUSTED_HOST", false), (asked.Code, sawLogin));
+        var insecure = await Assert.ThrowsAsync<RequestFailedException>(() =>
+            FileUpload.SendAsync(host.Place, Settings("localhost"), true, content, "a", "image/png", TestContext.Current.CancellationToken));
+        Assert.Equal(("INSECURE", false), (insecure.Code, sawLogin));
+    }
+
+    [Theory]
+    [InlineData("irc.example.org", true)]
+    [InlineData("files.irc.example.org", true)]
+    [InlineData("files.example.org", false)]
+    [InlineData("evilirc.example.org", false)]
+    [InlineData("allowed.example.org", true)]
+    public void Knows_whose_host_it_is(string host, bool isTrusted) => Assert.Equal(isTrusted, FileUpload.IsTrusted(host, Settings("irc.example.org")));
+
+    private static NetworkSettings Settings(string host) => new()
+    {
+        Host = host,
+        Nick = "me",
+        Login = new LoginDetails { Account = "ann", Password = "pw" },
+        TrustedUploadHosts = ["allowed.example.org"],
+    };
+
+    /// <summary>A web server on this computer only.</summary>
+    private sealed class Host : IDisposable
+    {
+        private readonly HttpListener _listener;
+
+        public Host(Action<HttpListenerRequest, HttpListenerResponse> answer)
+        {
+            // Any free port. Someone else can take it between finding and using it, so try a few.
+            for (var tries = 0; ; tries++)
+            {
+                using (var finder = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+                {
+                    finder.Start();
+                    Place = new Uri($"http://localhost:{((IPEndPoint)finder.LocalEndpoint).Port}/upload");
+                }
+
+                _listener = new HttpListener { Prefixes = { new Uri(Place, "/").ToString() } };
+                try
+                {
+                    _listener.Start();
+                    break;
+                }
+                catch (HttpListenerException) when (tries < 5)
+                {
+                }
+            }
+
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext context;
+                    try
+                    {
+                        context = await _listener.GetContextAsync();
+                    }
+                    catch (Exception e) when (e is HttpListenerException or ObjectDisposedException)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        answer(context.Request, context.Response);
+                    }
+                    catch (Exception e)
+                    {
+                        Problem = e;
+                        context.Response.StatusCode = 500;
+                    }
+
+                    context.Response.Close();
+                }
+            });
+        }
+
+        public Uri Place { get; }
+
+        public Exception? Problem { get; private set; }
+
+        public void Dispose() => _listener.Close();
+    }
+}

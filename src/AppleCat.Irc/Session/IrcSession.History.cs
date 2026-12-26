@@ -85,6 +85,25 @@ internal sealed partial class IrcSession
         return Take();
     }
 
+    /// <summary>Asks ZNC again for what was said, in one conversation or, with *, in all.</summary>
+    public ImmutableArray<SessionEffect> PlayAgain(string conversation, DateTimeOffset? since) =>
+        TellPlayback("PLAY", conversation, since is { } time ? Seconds(time) : "0");
+
+    /// <summary>Has ZNC forget what was said, in one conversation or, with *, in all.</summary>
+    public ImmutableArray<SessionEffect> ForgetPlayback(string conversation) => TellPlayback("CLEAR", conversation);
+
+    private ImmutableArray<SessionEffect> TellPlayback(string command, string conversation, params string[] rest)
+    {
+        CheckTarget(conversation);
+        if (!Has("znc.in/playback"))
+        {
+            throw NotOffered();
+        }
+
+        Send(SendPriority.User, "ZNC", ["*playback", command, conversation, .. rest]);
+        return Take();
+    }
+
     /// <summary>
     /// We are back in a channel that ZNC had detached. It holds back what was said there until
     /// asked, as it does when we connect.

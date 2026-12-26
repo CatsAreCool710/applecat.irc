@@ -38,6 +38,15 @@ public sealed record PresenceEvent(string Nick, bool IsOnline) : IrcEvent;
 /// <summary>A bouncer has finished sending what we missed.</summary>
 public sealed record PlaybackEndedEvent : IrcEvent;
 
+/// <summary>Something the server keeps about a person or a channel, or null when it has nothing under that name.</summary>
+public sealed record MetadataEvent(string Target, string Key, string? Value) : IrcEvent;
+
+/// <summary>
+/// We are told of these names from now on. What the server had under them has come already, so a
+/// target it didn't mention has nothing.
+/// </summary>
+public sealed record MetadataFollowedEvent(ImmutableArray<string> Keys) : IrcEvent;
+
 /// <summary>An account was made, or needs a code that was sent to its owner first.</summary>
 public sealed record AccountCreatedEvent(string Account, bool NeedsVerification, string Text) : IrcEvent;
 

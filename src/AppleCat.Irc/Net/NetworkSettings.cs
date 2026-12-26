@@ -60,6 +60,19 @@ public sealed record SendPace(TimeSpan PerLine, int BytesPerSecond, TimeSpan Bur
     public static SendPace None { get; } = new(TimeSpan.Zero, int.MaxValue, TimeSpan.Zero);
 }
 
+/// <summary>How much of what a bouncer kept to get.</summary>
+public enum PlaybackRange
+{
+    /// <summary>What came since we were last connected.</summary>
+    Missed,
+
+    /// <summary>All it has, the first time we connect, and then what we miss.</summary>
+    Everything,
+
+    /// <summary>Nothing.</summary>
+    None,
+}
+
 /// <summary>How to log in to a bouncer of ours, which then connects us to a network.</summary>
 public sealed class BouncerLogin
 {
@@ -135,6 +148,21 @@ public sealed class NetworkSettings
     /// came after it. The network keeps count itself from then on.
     /// </summary>
     public DateTimeOffset? SeenUpTo { get; init; }
+
+    /// <summary>How much of what a bouncer kept to ask for on connecting. ZNC needs its playback module for this.</summary>
+    public PlaybackRange Playback { get; init; } = PlaybackRange.Missed;
+
+    /// <summary>Have ZNC forget what it has played. Other devices then can't get it any more.</summary>
+    public bool ClearsPlayback { get; init; }
+
+    /// <summary>Names of the facts kept by the server, as in draft/metadata-2, to be told of.</summary>
+    public ImmutableArray<string> MetadataKeys { get; init; } = [];
+
+    /// <summary>Encrypts and reads what is said in some conversations.</summary>
+    public IMessageCipher? Cipher { get; init; }
+
+    /// <summary>Other hosts that may have the account's password when a file is sent to them.</summary>
+    public ImmutableArray<string> TrustedUploadHosts { get; init; } = [];
 
     /// <summary>A certificate that says who we are.</summary>
     public X509Certificate2? ClientCertificate { get; init; }

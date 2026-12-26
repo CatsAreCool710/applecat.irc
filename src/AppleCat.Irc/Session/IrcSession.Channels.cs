@@ -217,6 +217,7 @@ internal sealed partial class IrcSession
         var topic = message.Last.Length > 0 && message.Parameters.Length > 1 ? message.Last : null;
         if (_channels.TryGet(message[0], out var channel))
         {
+            topic = Readable(channel.Name, topic);
             channel.Topic = topic;
             Raise(new TopicEvent(channel.Name, topic, source.Name, IsNew: true), time);
         }

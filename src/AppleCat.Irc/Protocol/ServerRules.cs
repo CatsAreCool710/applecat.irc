@@ -40,6 +40,10 @@ public sealed class ServerRules
     /// <summary>Everything the server said, by name.</summary>
     public IReadOnlyDictionary<string, string> Tokens => _tokens;
 
+    /// <summary>Where to send files that are to be shared, or null.</summary>
+    public Uri? FileHost => Uri.TryCreate(
+        _tokens.GetValueOrDefault("SOJU.IM/FILEHOST") ?? _tokens.GetValueOrDefault("DRAFT/FILEHOST"), UriKind.Absolute, out var place) ? place : null;
+
     /// <summary>How names are compared.</summary>
     public CaseMapping CaseMapping { get; }
 

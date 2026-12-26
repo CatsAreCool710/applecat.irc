@@ -35,6 +35,15 @@ internal sealed class Tester
         Do(Session.Start());
     }
 
+    private Tester(IrcSession session)
+    {
+        Session = session;
+        Do(Session.Start());
+    }
+
+    /// <summary>With a session made for the test.</summary>
+    public static Tester For(IrcSession session) => new(session);
+
     public static Tester Ready(string capabilities = "", string rules = "")
     {
         var tester = new Tester();
