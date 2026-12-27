@@ -44,7 +44,9 @@ internal sealed partial class IrcSession
             case "005":
                 var rules = _rulesAreStale ? ServerRules.Default : Rules;
                 _rulesAreStale = false;
-                UseRules(rules.With(message.Parameters.Skip(1).Take(Math.Max(message.Parameters.Length - 2, 0))), time);
+                ImmutableArray<string> tokens = [.. message.Parameters.Skip(1).Take(Math.Max(message.Parameters.Length - 2, 0))];
+                UseRules(rules.With(tokens), time);
+                Raise(new ServerSupportEvent(tokens, message.Last), time);
                 break;
             case "221": Raise(new OwnModeChangedEvent(ModeChange.ParseUser(message[1])), time); break;
 
@@ -91,7 +93,9 @@ internal sealed partial class IrcSession
             case "322":
                 // Some servers put the channel's modes before its topic.
                 _ = int.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var count);
-                Raise(new ListedChannelEvent(message[1], count, message.Parameters.Length > 3 ? ListedModes().Replace(message.Last, "") : ""), time);
+                var topic = message.Parameters.Length > 3 ? message.Last : "";
+                var listed = ListedModes().Match(topic).Value;
+                Raise(new ListedChannelEvent(message[1], count, topic[listed.Length..]) { Modes = listed.Trim(' ', '[', ']') }, time);
                 break;
             case "323": Raise(new ListEndedEvent(), time); break;
 

@@ -638,6 +638,16 @@ public sealed class IrcNetwork : IAsyncDisposable
         return true;
     });
 
+    /// <summary>
+    /// Sends a tag of the user's own program, such as "example.org/seen", to a person or channel without
+    /// saying anything. Others get it as a <see cref="ClientTagEvent"/>.
+    /// </summary>
+    public Task SendTagAsync(string target, string name, string value) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.Tag(target, name, value));
+        return true;
+    });
+
     /// <summary>Reacts to a message, or takes the reaction back.</summary>
     public Task ReactAsync(string conversation, string messageId, string reaction, bool isAdded = true) => WithConnection(connection =>
     {

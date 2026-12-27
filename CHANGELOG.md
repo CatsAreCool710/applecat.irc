@@ -6,6 +6,10 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `ChallengeAuth`: proving a password to QuakeNet's Q without sending it.
+- Typing on BitlBee, which has a way of its own for it.
+- `IrcNetwork.SendTagAsync` and `ClientTagEvent`: tags that programs send each other.
+- `ServerSupportEvent`: the lines in which a server says what it supports. `ListedChannelEvent.Modes`: a channel's modes in the channel list.
 - `NetworkSettings.ReconnectDelay`: how long to wait before the first try to connect again.
 - Conversations straight between two people (`DccChat`), and encryption for them and for files (`DccConnection.SecureAsync`, for SCHAT and SSEND).
 - A network that a bouncer is connected to has no error, whatever the bouncer said of an earlier attempt.

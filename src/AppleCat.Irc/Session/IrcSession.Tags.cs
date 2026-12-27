@@ -42,7 +42,10 @@ internal sealed partial class IrcSession
         var isSame = _typingTo is not null && Same(_typingTo, target);
         var isNews = !isSame || state != _typingState;
         var isTooSoon = isSame && _options.Clock.GetElapsedTime(_typingSaidAt) < TypingEvery;
-        if (!CanTag("typing") || (!isSame && state != TypingState.Active)
+
+        // Its contacts are people. Channels and its own root aren't told.
+        var asRequest = IsBitlBee && !Rules.IsChannel(target) && !Same(target, "root") && !target.StartsWith('*');
+        if (!(asRequest || CanTag("typing")) || (!isSame && state != TypingState.Active)
             || (state == TypingState.Active ? isTooSoon : !isNews || _typingState == TypingState.Done))
         {
             return Take();
@@ -50,7 +53,24 @@ internal sealed partial class IrcSession
 
         (_typingTo, _typingState, _typingSaidAt) = (target, state, _options.Clock.GetTimestamp());
         _effects.Add(new SendEffect(
-            new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
+            asRequest ? new IrcMessage("PRIVMSG", target, $"{Ctcp}TYPING {state switch { TypingState.Active => 1, TypingState.Paused => 2, _ => 0 }}{Ctcp}")
+                : new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
+        return Take();
+    }
+
+    /// <summary>BitlBee, which takes people on other chat networks into IRC, knows no tags, and tells of typing in its own way.</summary>
+    private bool IsBitlBee => "BitlBee".Equals(Rules.NetworkName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Sends a tag of the user's program to others, on a message without text.</summary>
+    public ImmutableArray<SessionEffect> Tag(string target, string name, string value)
+    {
+        CheckTarget(target);
+        if (!CanTag(name))
+        {
+            throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass that on.");
+        }
+
+        _effects.Add(new SendEffect(new IrcMessage("TAGMSG", target).WithTag("+" + name, value), SendPriority.Background));
         return Take();
     }
 
@@ -214,6 +234,14 @@ internal sealed partial class IrcSession
             }
         }
 
+        foreach (var (name, value) in tags)
+        {
+            if (!isOwn && !_inHistory && name.StartsWith('+') && !OwnEventTags.Contains(name.Split('/')[^1].TrimStart('+')))
+            {
+                Raise(new ClientTagEvent(source, conversation, name[1..], value), time);
+            }
+        }
+
         if (RepliesTo(message) is { } parent)
         {
             foreach (var (name, isAdded) in (ReadOnlySpan<(string, bool)>)[("react", true), ("unreact", false), ("react-removed", false)])
@@ -230,6 +258,9 @@ internal sealed partial class IrcSession
             }
         }
     }
+
+    /// <summary>Tags that are told in events of their own.</summary>
+    private static readonly ImmutableArray<string> OwnEventTags = ["typing", "reply", "react", "unreact", "react-removed", "channel-context"];
 
     private static string? RepliesTo(IrcMessage message) =>
         NullIfEmpty(message.Tags.GetValueOrDefault("+reply") ?? message.Tags.GetValueOrDefault("+draft/reply"));

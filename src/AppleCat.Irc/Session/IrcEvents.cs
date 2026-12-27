@@ -287,7 +287,11 @@ public sealed record WhoisEvent : IrcEvent
 }
 
 /// <summary>One channel from the network's list.</summary>
-public sealed record ListedChannelEvent(string Channel, int Users, string Topic) : IrcEvent;
+public sealed record ListedChannelEvent(string Channel, int Users, string Topic) : IrcEvent
+{
+    /// <summary>The channel's modes, such as "+nt", from servers that tell them.</summary>
+    public string Modes { get; init; } = "";
+}
 
 /// <summary>The end of the network's channel list.</summary>
 public sealed record ListEndedEvent : IrcEvent;
@@ -300,6 +304,9 @@ public sealed record ChannelListEntry(string Mask, string? SetBy, DateTimeOffset
 /// bans, e for exceptions from them, I for those who need no invitation, and q for quiets.
 /// </summary>
 public sealed record ChannelListEvent(string Channel, char Mode, ImmutableArray<ChannelListEntry> Entries) : IrcEvent;
+
+/// <summary>One line of what the server supports, as it sent it. The rules that follow from it come apart.</summary>
+public sealed record ServerSupportEvent(ImmutableArray<string> Tokens, string Text) : IrcEvent;
 
 /// <summary>The server's message of the day, up to some thousands of lines.</summary>
 public sealed record MessageOfTheDayEvent(ImmutableArray<string> Lines) : IrcEvent;

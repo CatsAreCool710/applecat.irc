@@ -515,6 +515,16 @@ internal sealed partial class IrcSession
             return;
         }
 
+        if (command == "TYPING" && IsBitlBee && IsMe(target))
+        {
+            if (argument.Trim() is "0" or "1" or "2" && !_inHistory)
+            {
+                Raise(new TypingEvent(source, source.Name, argument.Trim() switch { "1" => TypingState.Active, "2" => TypingState.Paused, _ => TypingState.Done }), time);
+            }
+
+            return;
+        }
+
         // Only to us alone: answering a whole channel's question lets one line set off many.
         var answer = !IsMe(target) || source.Name.Length == 0 || IsServer(source) || _options.MayAnswer?.Invoke(source) == false || !CtcpReplies.IsName(command)
             ? null : _options.CtcpReply?.Invoke(new CtcpQuestion(source, command, argument));

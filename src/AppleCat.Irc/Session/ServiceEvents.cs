@@ -33,6 +33,12 @@ public enum TypingState
     Done,
 }
 
+/// <summary>
+/// Another program put a tag on a message without text, for others of its kind. <paramref name="Name"/>
+/// has no plus sign. Typing, reactions and what else has an event of its own don't come as this.
+/// </summary>
+public sealed record ClientTagEvent(IrcSource Sender, string Conversation, string Name, string Value) : IrcEvent;
+
 /// <summary>Someone started or stopped typing. A message from them, or their leaving, ends it too.</summary>
 public sealed record TypingEvent(IrcSource Sender, string Conversation, TypingState State) : IrcEvent;
 
