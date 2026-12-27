@@ -48,8 +48,17 @@ internal sealed partial class IrcSession
         "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
         "draft/channel-rename", "draft/relaymsg", Metadata, "draft/account-registration", "draft/persistence",
         "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found, PinnedCertificates,
-        "znc.in/self-message", "znc.in/playback",
+        "znc.in/self-message", "znc.in/playback", EarlyRules,
     ];
+
+    /// <summary>The server tells its rules before it lets us in, when asked.</summary>
+    private const string EarlyRules = "draft/extended-isupport";
+
+    /// <summary>
+    /// The server doesn't list who is in a channel as we join it, so that joining many at once is
+    /// quick. We ask for each. One of these is enough.
+    /// </summary>
+    private static readonly ImmutableArray<string> NoListOnJoin = ["no-implicit-names", "draft/no-implicit-names", "soju.im/no-implicit-names"];
 
     private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
@@ -188,6 +197,11 @@ internal sealed partial class IrcSession
 
                 _requests.RemoveAll(r => r.Count == 0);
                 RaiseCapabilities(time);
+                if (names.Contains(EarlyRules) && !IsRegistered)
+                {
+                    SendNow("ISUPPORT");
+                }
+
                 if (names.Contains("sasl"))
                 {
                     StartLogin(time);
@@ -279,6 +293,11 @@ internal sealed partial class IrcSession
         if (_offered.ContainsKey(OldReadMarker) && !_offered.ContainsKey(ReadMarker) && !_enabled.Contains(OldReadMarker))
         {
             wanted.Add(OldReadMarker);
+        }
+
+        if (NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
+        {
+            wanted.Add(noList);
         }
 
         if (_offered.ContainsKey("draft/chathistory"))

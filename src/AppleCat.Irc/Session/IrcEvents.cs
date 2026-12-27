@@ -157,6 +157,9 @@ public sealed record MessageEvent : IrcEvent
     /// <summary>The sender says it is a bot.</summary>
     public bool IsFromBot { get; init; }
 
+    /// <summary>The server says that the sender runs it. Few servers do, so false doesn't mean much.</summary>
+    public bool IsFromServerOperator { get; init; }
+
     /// <summary>
     /// Who passed it on, when it is from someone in another chat. The sender isn't on this network
     /// then, though the name can look like a person's here.

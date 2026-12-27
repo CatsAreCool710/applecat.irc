@@ -456,7 +456,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        var isEnd = answer.Items.Count == 0 || answer.Opening.Tags.ContainsKey("draft/chathistory-end");
+        var isEnd = !answer.Items.Any(i => i is not IrcMessage m || !IsExtra(m)) || answer.Opening.Tags.ContainsKey("draft/chathistory-end");
         var gathered = _gathering = ImmutableArray.CreateBuilder<IrcEvent>();
         try
         {
@@ -469,6 +469,9 @@ internal sealed partial class IrcSession
 
         Answer(gathered.ToImmutable(), isEnd);
     }
+
+    /// <summary>Something a server sent along with the history that was asked for, such as reactions from later. It doesn't count as part of it.</summary>
+    private static bool IsExtra(IrcMessage message) => message.Tags.ContainsKey("draft/chathistory-context");
 
     private void HandleItems(OpenBatch batch)
     {

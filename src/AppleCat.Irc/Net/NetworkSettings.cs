@@ -112,6 +112,12 @@ public sealed class BouncerLogin
     /// <summary>A short name for this device, so the bouncer knows what it has seen.</summary>
     public string? Device { get; init; }
 
+    /// <summary>
+    /// Log in with the connection's client certificate in place of the password. For a soju that
+    /// was told of it, as <see cref="IrcNetwork.PinCertificateAsync"/> does.
+    /// </summary>
+    public bool UseClientCertificate { get; init; }
+
     /// <summary>The user name only: never the password.</summary>
     public override string ToString() => User;
 
@@ -124,7 +130,8 @@ public sealed class BouncerLogin
     {
         Account = User + (string.IsNullOrEmpty(Network) || NetworkId is not null ? "" : "/" + Network)
             + (string.IsNullOrEmpty(Device) ? "" : "@" + Device),
-        Password = Password,
+        Password = UseClientCertificate ? null : Password,
+        UseClientCertificate = UseClientCertificate,
     };
 }
 

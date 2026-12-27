@@ -196,12 +196,19 @@ internal sealed partial class IrcSession
             return;
         }
 
-        if (TakeNetworkRow(source.Name, text))
+        var isOwn = source.Name.Length > 0 && IsMe(source.Name);
+        if (TakeNetworkRow(source.Name, text) || (isOwn && TakeOwnQuestion(target, text)))
         {
             return;
         }
 
-        var isOwn = source.Name.Length > 0 && IsMe(source.Name);
+        if (IsExtra(message))
+        {
+            // What someone replied to can be from long before. Taken as part of the page, all
+            // that is between it and the rest would never be asked for.
+            return;
+        }
+
         var conversation = ConversationOf(target, source, isOwn, context, out var onlyFor);
         var isPrivateInChannel = false;
         if (!isOwn && IsMe(target)
@@ -270,6 +277,7 @@ internal sealed partial class IrcSession
                 IsEncrypted = isEncrypted,
                 RelayedBy = NullIfEmpty(message.Tags.GetValueOrDefault("draft/relaymsg") ?? message.Tags.GetValueOrDefault("relaymsg")),
                 IsFromBot = message.Tags.ContainsKey("bot") || message.Tags.ContainsKey("draft/bot"),
+                IsFromServerOperator = message.Tags.ContainsKey("oper") || message.Tags.ContainsKey("draft/oper"),
             },
             time,
             IsOld(message, time));

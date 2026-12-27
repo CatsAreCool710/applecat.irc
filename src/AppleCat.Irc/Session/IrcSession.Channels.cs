@@ -116,6 +116,11 @@ internal sealed partial class IrcSession
             Raise(new JoinedEvent(channel.Name, user.Info, isSelf) { IsNetjoin = inNetjoin }, time);
             if (isSelf)
             {
+                if (NoListOnJoin.Any(Has))
+                {
+                    Send(SendPriority.Automatic, "NAMES", channel.Name);
+                }
+
                 AskPlaybackOf(channel.Name);
             }
         }

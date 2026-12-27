@@ -287,6 +287,13 @@ public sealed class IrcNetwork : IAsyncDisposable
     public async Task<ImmutableArray<BouncerNetwork>> ListZncNetworksAsync() =>
         [.. (await RequestAsync(s => s.ListZncNetworks()).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
 
+    /// <summary>
+    /// Asks soju how its networks are doing. Unlike what it tells by itself, this has the ones that
+    /// are turned off, with the state "disabled". Their identifiers here are their names.
+    /// </summary>
+    public async Task<ImmutableArray<BouncerNetwork>> ListSojuStatusAsync() =>
+        [.. (await RequestAsync(s => s.ListSojuStatus()).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
+
     /// <summary>Joins a channel, now and after every reconnect.</summary>
     public Task JoinAsync(string channel, string? key = null)
     {

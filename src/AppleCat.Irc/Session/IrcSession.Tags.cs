@@ -64,9 +64,17 @@ internal sealed partial class IrcSession
 
         var message = Replying(new IrcMessage("TAGMSG", target), messageId)
             .WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
+        if (!isAdded && CanTag(OldUnreact))
+        {
+            // Programs from before 2026 know only this one. Taking a reaction back twice does nothing.
+            message = message.WithTag("+" + OldUnreact, reaction);
+        }
+
         _effects.Add(new SendEffect(message, SendPriority.User));
         return Take();
     }
+
+    private const string OldUnreact = "draft/react-removed";
 
     /// <summary>True when the server passes on this tag between programs. Its name goes without the +.</summary>
     public bool CanTag(string name) => Has("message-tags") && Rules.AllowsTag(name);
@@ -208,11 +216,16 @@ internal sealed partial class IrcSession
 
         if (RepliesTo(message) is { } parent)
         {
-            foreach (var (name, isAdded) in (ReadOnlySpan<(string, bool)>)[("react", true), ("unreact", false)])
+            foreach (var (name, isAdded) in (ReadOnlySpan<(string, bool)>)[("react", true), ("unreact", false), ("react-removed", false)])
             {
                 if (NullIfEmpty(tags.GetValueOrDefault("+draft/" + name) ?? tags.GetValueOrDefault("+" + name)) is { } reaction)
                 {
                     Raise(new ReactionEvent(source, conversation, parent, reaction, isAdded, isOwn), time);
+                    if (!isAdded)
+                    {
+                        // Some say it both ways, for older programs.
+                        break;
+                    }
                 }
             }
         }
