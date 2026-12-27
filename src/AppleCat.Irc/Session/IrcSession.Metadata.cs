@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Immutable;
+using System.Globalization;
 using AppleCat.Irc.Protocol;
 
 namespace AppleCat.Irc.Session;
@@ -47,6 +48,31 @@ internal sealed partial class IrcSession
         if (Has(Metadata) && !_options.MetadataKeys.IsEmpty)
         {
             Send(SendPriority.Automatic, "METADATA", ["*", "SUB", .. _options.MetadataKeys]);
+        }
+    }
+
+    private const int MostSyncsWaiting = 1000;
+    private static readonly TimeSpan SyncAfter = TimeSpan.FromSeconds(10);
+
+    /// <summary>Targets that the server had too much to do to tell about, and when to ask again.</summary>
+    private readonly Dictionary<string, (long At, TimeSpan Wait)> _syncLater = new(StringComparer.Ordinal);
+
+    private void SyncLater(string target, string wait)
+    {
+        var canBeSent = target.Length > 0 && target[0] != ':' && target.All(c => c > ' ');
+        if (canBeSent && (_syncLater.Count < MostSyncsWaiting || _syncLater.ContainsKey(target)))
+        {
+            var isNumber = int.TryParse(wait, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds);
+            _syncLater[target] = (_options.Clock.GetTimestamp(), isNumber ? TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 3600)) : SyncAfter);
+        }
+    }
+
+    private void SyncMetadataIfDue()
+    {
+        foreach (var (target, _) in _syncLater.Where(s => _options.Clock.GetElapsedTime(s.Value.At) >= s.Value.Wait).ToList())
+        {
+            _syncLater.Remove(target);
+            Send(SendPriority.Background, "METADATA", target, "SYNC");
         }
     }
 

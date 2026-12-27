@@ -41,8 +41,21 @@ internal sealed partial class IrcSession
     /// A request answered by a batch. They go one at a time, since the batches don't say which
     /// request they are for.
     /// </summary>
-    private sealed record Question(long Id, IrcMessage Message, string BatchType, string? Place)
+    private sealed class Question(long id, IrcMessage message, string batchType, string? place)
     {
+        public long Id { get; } = id;
+
+        public IrcMessage Message { get; private set; } = message;
+
+        public string BatchType { get; } = batchType;
+
+        public string? Place { get; } = place;
+
+        /// <summary>What the answer will carry, where the server can do that.</summary>
+        public string? Label { get; private set; }
+
+        public void Mark(string label) => (Label, Message) = (label, Message.WithTag("label", label));
+
         public long? AskedAt { get; set; }
 
         /// <summary>When it went out, after waiting its turn.</summary>
@@ -194,6 +207,11 @@ internal sealed partial class IrcSession
         if (_questions.TryPeek(out var next) && next.AskedAt is null)
         {
             next.AskedAt = _options.Clock.GetTimestamp();
+            if (next.BatchType.Length > 0 && Has("labeled-response") && Has("batch"))
+            {
+                next.Mark("q" + next.Id.ToString(CultureInfo.InvariantCulture));
+            }
+
             _effects.Add(new SendEffect(next.Message, SendPriority.Automatic));
         }
     }
@@ -204,14 +222,28 @@ internal sealed partial class IrcSession
         AskNext();
     }
 
-    private bool IsAnswer(OpenBatch batch) => batch.Parent is null && _questions.TryPeek(out var question)
-        && question.AskedAt is not null && batch.Type == question.BatchType
-        && (question.Place is null || Same(question.Place, batch.Place));
+    /// <summary>The batch that answers the current request: this one, one inside it, or null when it is something else.</summary>
+    private OpenBatch? AnswerIn(OpenBatch batch)
+    {
+        // Another label is that of an earlier request, which we stopped waiting for.
+        if (batch.Parent is not null || !_questions.TryPeek(out var question) || question.AskedAt is null || question.BatchType.Length == 0
+            || (batch.Label is not null && question.Label is not null && batch.Label != question.Label))
+        {
+            return null;
+        }
+
+        bool Fits(OpenBatch b) => b.Type == question.BatchType && (question.Place is null || Same(question.Place, b.Place));
+        return Fits(batch) ? batch
+            : batch.Type != "labeled-response" || batch.Label is null || batch.Label != question.Label ? null
+            : batch.Items.Count == 0 ? batch
+            : batch.Items.OfType<OpenBatch>().FirstOrDefault(Fits);
+    }
 
     /// <summary>The server refused the request being answered. Returns false when it was about something else.</summary>
-    private bool RequestRefused(string command, string code, string detail)
+    private bool RequestRefused(string command, string? label, string code, string detail)
     {
-        if (!_questions.TryPeek(out var question) || !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+        if (!_questions.TryPeek(out var question) || !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase)
+            || (label is not null && question.Label is not null && label != question.Label))
         {
             return false;
         }

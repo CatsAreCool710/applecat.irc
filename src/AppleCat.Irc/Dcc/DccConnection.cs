@@ -58,14 +58,36 @@ public sealed class DccListener : IDisposable
         }
     }
 
-    /// <summary>The first connection. No other is let in afterwards.</summary>
-    public async Task<NetworkStream> AcceptAsync(CancellationToken cancellation)
+    /// <summary>The first connection, whoever makes it. No other is let in afterwards.</summary>
+    public Task<NetworkStream> AcceptAsync(CancellationToken cancellation) => AcceptAsync(null, cancellation);
+
+    /// <summary>
+    /// The first connection from an address. Others are turned away, and it goes on waiting. No
+    /// other is let in afterwards.
+    /// </summary>
+    /// <param name="from">
+    /// Where the person is. With null anyone who finds the port gets in first, so use that only
+    /// when the address isn't known, as when the network hides it.
+    /// </param>
+    /// <param name="cancellation">Stops waiting.</param>
+    public async Task<NetworkStream> AcceptAsync(IPAddress? from, CancellationToken cancellation)
     {
         var connection = await _socket.AcceptAsync(cancellation).ConfigureAwait(false);
+        while (from is not null && !Plain(((IPEndPoint)connection.RemoteEndPoint!).Address).Equals(Plain(from)))
+        {
+            connection.Dispose();
+            connection = await _socket.AcceptAsync(cancellation).ConfigureAwait(false);
+        }
+
         _socket.Dispose();
         connection.NoDelay = true;
         return new NetworkStream(connection, ownsSocket: true);
     }
+
+    // The same address can be written in the older way, in the newer, and with a network card's number.
+    private static IPAddress Plain(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4()
+        : address.AddressFamily == AddressFamily.InterNetworkV6 ? new IPAddress(address.GetAddressBytes()) : address;
 
     /// <summary>Stops listening.</summary>
     public void Dispose() => _socket.Dispose();
@@ -161,7 +183,7 @@ public static class DccConnection
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
-            throw new IOException("Nothing came for two minutes.");
+            throw new IOException("Timed out: no data for 2 minutes.");
         }
 
         if (total < size)
@@ -217,7 +239,7 @@ public static class DccConnection
         {
             if (!arrived.IsEverything)
             {
-                throw new IOException("They took nothing for two minutes.");
+                throw new IOException("Timed out: they stopped receiving.");
             }
         }
         catch (Exception e) when (e is IOException or SocketException && arrived.IsEverything)

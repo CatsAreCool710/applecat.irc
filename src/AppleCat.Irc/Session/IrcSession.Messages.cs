@@ -80,7 +80,7 @@ internal sealed partial class IrcSession
             - Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
         room = Math.Max(room, 64);
-        var place = WithoutStatus(target);
+        var place = WithoutStatus(target, out var onlyFor);
         var cipher = _options.Cipher;
         if (cipher?.RoomFor(place, room) is { } less)
         {
@@ -112,7 +112,7 @@ internal sealed partial class IrcSession
 
             _sending.Add(new Sending(id, target, piece, kind, label, lines.Length > 1, cipher is not null));
             _effects.Add(new SendEffect(lines.SetItem(0, first), SendPriority.User, id));
-            Raise(new MessageQueuedEvent(id, Rules.IsChannel(target) ? ChannelName(target) : target, piece, kind), Now);
+            Raise(new MessageQueuedEvent(id, ChannelName(place), piece, kind) { OnlyFor = onlyFor }, Now);
             ids.Add(id);
         }
 
@@ -168,6 +168,7 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ChangeNick(string nick)
     {
         CheckTarget(nick);
+        _nickWantedBefore = _nickAskedFor is null ? _wantedNick : _nickWantedBefore;
         _wantedNick = _nickAskedFor = nick;
         _isRegaining = false;
         Send(SendPriority.User, "NICK", nick);
@@ -280,13 +281,7 @@ internal sealed partial class IrcSession
     /// </summary>
     private string? ConversationOf(string target, IrcSource source, bool isOwn, Context context, out string onlyFor)
     {
-        onlyFor = "";
-        while (target.Length > 1 && Rules.StatusMessageSymbols.Contains(target[0], StringComparison.Ordinal)
-            && !IsJoined(target) && (Rules.IsChannel(target[1..]) || Rules.StatusMessageSymbols.Contains(target[1], StringComparison.Ordinal)))
-        {
-            onlyFor += target[0];
-            target = target[1..];
-        }
+        target = WithoutStatus(target, out onlyFor);
 
         // Someone's old messages can have a nick they no longer use, but the history is still theirs.
         return Rules.IsChannel(target) ? ChannelName(target)
@@ -299,11 +294,25 @@ internal sealed partial class IrcSession
     private bool IsServer(IrcSource source) =>
         source.IsServer || (source.User is null && source.Name.Length > 0 && source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The conversation of a name such as @#channel.</summary>
-    private string WithoutStatus(string target)
+    /// <summary>The channel in a name such as @#channel, and the status that limits it to.</summary>
+    private string WithoutStatus(string target, out string onlyFor)
     {
-        var name = target.TrimStart([.. Rules.StatusMessageSymbols]);
-        return !IsJoined(target) && Rules.IsChannel(name) ? name : target;
+        onlyFor = "";
+        var name = target;
+        while (name.Length > 1 && Rules.StatusMessageSymbols.Contains(name[0], StringComparison.Ordinal) && !IsJoined(name)
+            && (Rules.IsChannel(name[1..]) || Rules.StatusMessageSymbols.Contains(name[1], StringComparison.Ordinal)))
+        {
+            onlyFor += name[0];
+            name = name[1..];
+        }
+
+        if (Rules.IsChannel(name))
+        {
+            return name;
+        }
+
+        onlyFor = "";
+        return target;
     }
 
     private string? Readable(string conversation, string? text) =>
@@ -365,23 +374,34 @@ internal sealed partial class IrcSession
             _sending.Remove(sending);
             Raise(OwnMessage(sending), time);
         }
+        else if (label is not null && _questions.TryPeek(out var question) && question.Label == label)
+        {
+            // Accepted, and there was nothing to give.
+            Answer([], isEnd: true);
+        }
     }
 
-    private MessageEvent OwnMessage(Sending sending) => new()
+    private MessageEvent OwnMessage(Sending sending)
     {
-        Sender = new IrcSource(Nick, _user, _host),
-        Conversation = Rules.IsChannel(sending.Target) ? ChannelName(sending.Target) : sending.Target,
-        Text = sending.Text,
-        Kind = sending.Kind,
-        IsOwn = true,
-        SendId = sending.Id,
-        IsEncrypted = sending.IsEncrypted,
-    };
+        var place = WithoutStatus(sending.Target, out var onlyFor);
+        return new()
+        {
+            Sender = new IrcSource(Nick, _user, _host),
+            Conversation = ChannelName(place),
+            Text = sending.Text,
+            Kind = sending.Kind,
+            IsOwn = true,
+            SendId = sending.Id,
+            OnlyFor = onlyFor,
+            IsEncrypted = sending.IsEncrypted,
+        };
+    }
 
     /// <summary>The server refused something to this target. Returns true when it was a message of ours.</summary>
     private bool Undelivered(string? label, string target, string detail, DateTimeOffset time)
     {
-        bool CouldBe(Sending s) => s.WrittenAt is not null && !s.AwaitsSecondCopy && Same(s.Target, target);
+        bool CouldBe(Sending s) => s.WrittenAt is not null && !s.AwaitsSecondCopy
+            && Same(WithoutStatus(s.Target, out _), WithoutStatus(target, out _));
 
         // Refusals come soon and in order. One that was shown and not refused by now has arrived.
         var sending = label is null

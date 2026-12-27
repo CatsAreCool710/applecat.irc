@@ -37,6 +37,9 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
 
     public bool IsClosed { get; private set; }
 
+    /// <summary>What the line last expected was labeled with. It is given without it.</summary>
+    public string? LastLabel { get; private set; }
+
     public async ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation) =>
         await _toClient.Reader.WaitToReadAsync(cancellation) && _toClient.Reader.TryRead(out var line) ? line : null;
 
@@ -53,12 +56,20 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
 
     public void Hang() => _toClient.Writer.TryComplete();
 
+    /// <summary>Breaks the connection in some other way.</summary>
+    public void Break(Exception how) => _toClient.Writer.TryComplete(how);
+
+    /// <summary>How many lines were sent that nobody has read.</summary>
+    public int Unread => _toClient.Reader.Count;
+
     public async Task<string> Expect(string start)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (true)
         {
             var line = await _fromClient.Reader.ReadAsync(limit.Token);
+            LastLabel = line.StartsWith("@label=", StringComparison.Ordinal) ? line["@label=".Length..line.IndexOf(' ', StringComparison.Ordinal)] : null;
+            line = LastLabel is null ? line : line[(line.IndexOf(' ', StringComparison.Ordinal) + 1)..];
             if (line.StartsWith(start, StringComparison.Ordinal))
             {
                 return line;

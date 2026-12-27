@@ -30,6 +30,9 @@ internal sealed partial class IrcSession
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
     private readonly Queue<string[]> _polled = new();
+
+    /// <summary>Those the server had no room to watch for, so we ask about them.</summary>
+    private readonly NameMap<bool> _notWatched = new(CaseMapping.Rfc1459);
     private readonly NameMap<bool> _askedWho = new(CaseMapping.Rfc1459);
     private ImmutableArray<string> _watchedFor = [];
 
@@ -67,7 +70,11 @@ internal sealed partial class IrcSession
         var wanted = all.Distinct(Rules.CaseMapping).Take(Rules.WatchLimit).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
         var added = wanted.Where(n => !_online.Contains(n)).ToList();
-        gone.ForEach(n => _online.Remove(n));
+        gone.ForEach(n =>
+        {
+            _online.Remove(n);
+            _notWatched.Remove(n);
+        });
         added.ForEach(n => _online[n] = null);
         if (Rules.HasMonitor)
         {
@@ -108,7 +115,8 @@ internal sealed partial class IrcSession
     private void Poll()
     {
         _polledAt = _options.Clock.GetTimestamp();
-        SendInGroups(_online.Select(o => o.Key), " ", g =>
+        var isWatching = Rules.HasMonitor || Rules.HasWatch;
+        SendInGroups(_online.Select(o => o.Key).Where(n => !isWatching || _notWatched.Contains(n)), " ", g =>
         {
             _polled.Enqueue(g.Split(' '));
             Send(SendPriority.Background, "ISON", g);
@@ -117,13 +125,26 @@ internal sealed partial class IrcSession
 
     private void PollIfDue()
     {
-        if (IsReady && !Rules.HasMonitor && !Rules.HasWatch && _online.Count > 0
+        if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
             && _options.Clock.GetElapsedTime(_polledAt) >= PollEvery)
         {
             // Answers that never came mustn't shift the ones that do.
             _polled.Clear();
             Poll();
         }
+    }
+
+    /// <summary>The server's list is full. Returns false when it was the user who asked.</summary>
+    private bool WatchRefused(string nicks)
+    {
+        var ours = nicks.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries).Where(_online.Contains).ToList();
+        ours.ForEach(n => _notWatched[n] = true);
+        if (ours.Count > 0)
+        {
+            Poll();
+        }
+
+        return ours.Count > 0;
     }
 
     /// <summary>Who is there of those we asked for. Returns false when the user asked.</summary>

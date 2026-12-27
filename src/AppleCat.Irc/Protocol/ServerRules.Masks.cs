@@ -1,0 +1,119 @@
+// AppleCat.Irc, an IRC library for .NET
+// Copyright (C) 2026 Jeremiah Ticket
+//
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+// PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Buffers;
+using System.Net;
+using System.Net.Sockets;
+using AppleCat.Irc.Session;
+
+namespace AppleCat.Irc.Protocol;
+
+/// <summary>What a ban goes by.</summary>
+public enum BanKind
+{
+    /// <summary>Everyone from the same address: <c>*!*@host</c>.</summary>
+    Host,
+
+    /// <summary>One nick, wherever from: <c>nick!*@*</c>.</summary>
+    Nick,
+
+    /// <summary>One user name at one address: <c>*!*user@host</c>.</summary>
+    User,
+
+    /// <summary>Everyone from the same provider or network: <c>*!*@*.example.com</c>.</summary>
+    Domain,
+
+    /// <summary>One account, whatever the nick and address. Only some servers have it.</summary>
+    Account,
+}
+
+/// <content>Bans, quiets and names, the way this server wants them.</content>
+public sealed partial class ServerRules
+{
+    private static readonly SearchValues<char> NotInChannels = SearchValues.Create(" ,\a\r\n\0");
+
+    /// <summary>
+    /// The mask for banning someone, or null when it can't be made: the address or account isn't
+    /// known, or the server has no bans by account.
+    /// </summary>
+    public string? BanMask(UserInfo user, BanKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        return kind switch
+        {
+            BanKind.Nick => user.Nick + "!*@*",
+            BanKind.Account => user.Account is { Length: > 0 } account && AccountBanName is { } name ? $"{ExtendedBanPrefix}{name}:{account}" : null,
+            _ when user.Host is not { Length: > 0 } => null,
+            BanKind.User when user.User?.TrimStart('~') is { Length: > 0 } login => $"*!*{login}@{user.Host}",
+            BanKind.User => null,
+            BanKind.Domain => "*!*@" + Domain(user.Host!),
+            _ => "*!*@" + user.Host,
+        };
+    }
+
+    /// <summary>
+    /// The mode and value that keep a mask from talking without keeping it out, or null when the
+    /// server can't do that. Add it to quiet someone, and remove it to let them talk again.
+    /// </summary>
+    public (char Mode, string Value)? QuietFor(string mask)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+
+        // Some servers have a list of the quieted, and others a kind of ban that only quiets.
+        // Where q makes someone an owner, it isn't among the lists.
+        return ListModes.Contains('q', StringComparison.Ordinal) ? ('q', mask)
+            : ExtendedBanKinds.Contains('q', StringComparison.Ordinal) ? ('b', $"{ExtendedBanPrefix}q:{mask}")
+            : ExtendedBanKinds.Contains('m', StringComparison.Ordinal) ? ('b', $"{ExtendedBanPrefix}m:{mask}")
+            : null;
+    }
+
+    /// <summary>
+    /// The channel that someone means, with the sign in front that they left out. Null for what no
+    /// channel can be called.
+    /// </summary>
+    public string? ReadChannelName(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        text = text.Trim();
+        if (ChannelTypes.Length == 0 || text.TrimStart([.. ChannelTypes]).Length == 0 || text.AsSpan().ContainsAny(NotInChannels))
+        {
+            return null;
+        }
+
+        return IsChannel(text) ? text : (ChannelTypes.Contains('#', StringComparison.Ordinal) ? '#' : ChannelTypes[0]) + text;
+    }
+
+    private static string Domain(string host)
+    {
+        if (IPAddress.TryParse(host, out var address))
+        {
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                return host[..(host.LastIndexOf('.') + 1)] + "*";
+            }
+
+            // Half of it is the network, but servers compare text, so go by how it is written.
+            var isShort = host.IndexOf("::", StringComparison.Ordinal);
+            var groups = (isShort < 0 ? host : host[..isShort]).Split(':', StringSplitOptions.RemoveEmptyEntries);
+            return groups.Length == 0 ? host : string.Join(':', groups.Take(4)) + (groups.Length < 4 ? "::*" : ":*");
+        }
+
+        // A name of only two parts is a domain already, and one without a dot is a server's cloak.
+        var dot = host.IndexOf('.', StringComparison.Ordinal);
+        return dot > 0 && host.IndexOf('.', dot + 1) > 0 ? "*" + host[dot..] : host;
+    }
+}

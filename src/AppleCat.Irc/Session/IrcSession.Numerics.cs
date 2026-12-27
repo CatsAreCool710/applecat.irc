@@ -25,6 +25,14 @@ namespace AppleCat.Irc.Session;
 /// <summary>The server's numbered replies.</summary>
 internal sealed partial class IrcSession
 {
+    // More than any honest server sends. Without a limit, another kind could use up all memory.
+    private const int MostGreetingLines = 5000;
+    private const int MostListEntries = 20_000;
+    private const int MostModeLists = 200;
+    private const int MostWhoisAtOnce = 100;
+    private const int MostWhoisLines = 200;
+    private const int MostWhoisChannels = 5000;
+
     private bool _rulesAreStale;
 
     private void HandleNumeric(IrcMessage message, string code, Context context, DateTimeOffset time)
@@ -41,7 +49,8 @@ internal sealed partial class IrcSession
             case "221": Raise(new OwnModeChangedEvent(ModeChange.ParseUser(message[1])), time); break;
 
             case "375": _motd.Clear(); break;
-            case "372": _motd.Add(message.Last); break;
+            case "372" when _motd.Count < MostGreetingLines: _motd.Add(message.Last); break;
+            case "372": break;
             case "376":
                 Raise(new MessageOfTheDayEvent([.. _motd]), time);
                 _motd.Clear();
@@ -49,18 +58,26 @@ internal sealed partial class IrcSession
                 break;
             case "422": BecomeReady(time); break;
 
-            case "301" when _whois.ContainsKey(Rules.CaseMapping.Fold(message[1])): AddToWhois(message, code); break;
+            case "301" when IsWhois(message): AddToWhois(message, code); break;
             case "301": Raise(new AwayReplyEvent(message[1], message.Last), time); break;
             case "305": Raise(new OwnAwayChangedEvent(IsAway: false), time); break;
             case "306": Raise(new OwnAwayChangedEvent(IsAway: true), time); break;
 
-            case "311" or "312" or "313" or "317" or "319" or "330" or "671" or "276" or "307" or "310" or "320"
-                or "335" or "338" or "350" or "378" or "379" or "326" or "569" or "616":
+            // Only this one begins a whois. The rest are also in the answer to WHOWAS, which has no
+            // such end, or mean something else on other servers.
+            case "311":
+                if (_whois.Count >= MostWhoisAtOnce)
+                {
+                    _whois.Clear();
+                }
+
+                _whois[Rules.CaseMapping.Fold(message[1])] = new WhoisBuilder(message[1]);
                 AddToWhois(message, code);
                 break;
-
-            // Numbers that mean something else on other servers, so only when a whois is under way.
-            case "275" or "344" when _whois.ContainsKey(Rules.CaseMapping.Fold(message[1])): AddToWhois(message, code); break;
+            case "312" or "313" or "317" or "319" or "330" or "671" or "276" or "307" or "310" or "320" or "335" or "338"
+                or "350" or "378" or "379" or "326" or "569" or "616" or "275" or "344" when IsWhois(message):
+                AddToWhois(message, code);
+                break;
             case "318": WhoisEnded(message[1], time); break;
 
             case "321": break;
@@ -72,7 +89,13 @@ internal sealed partial class IrcSession
             case "323": Raise(new ListEndedEvent(), time); break;
 
             case "324":
-                Raise(new ChannelModesEvent(ChannelName(message[1]), ModeChange.ParseChannel(message[2], message.Parameters.Skip(3), Rules)), time);
+                var modes = ModeChange.ParseChannel(message[2], message.Parameters.Skip(3), Rules);
+                Raise(new ChannelModesEvent(ChannelName(message[1]), modes), time);
+                if (_channels.TryGet(message[1], out var shownChannel))
+                {
+                    LearnKey(shownChannel, modes, time);
+                }
+
                 break;
             case "331": ToldTopic(message[1], null, time); break;
             case "332": ToldTopic(message[1], message.Last, time); break;
@@ -93,6 +116,8 @@ internal sealed partial class IrcSession
             case "600" or "604": SetOnline(message[1], isOnline: true, time); break;
             case "601" or "605": SetOnline(message[1], isOnline: false, time); break;
             case "602" or "603" or "606" or "607": break;
+            case "734" when WatchRefused(message[2]): break;
+            case "512" when Rules.HasWatch && WatchRefused(message[1]): break;
             case "352" or "354" when ToldWho(message, code): break;
 
             // Asked too often. The details aren't worth asking again for.
@@ -117,6 +142,7 @@ internal sealed partial class IrcSession
             case "766": ToldMetadata(message[1], message[2], null, time); break;
             case "770": Raise(new MetadataFollowedEvent([.. message.Parameters.Skip(1).SelectMany(p => p.Split(' ', StringSplitOptions.RemoveEmptyEntries))]), time); break;
             case "771" or "772": break;
+            case "774": SyncLater(message[1], message[2]); break;
             case "396":
                 var shown = message[1];
                 _host = shown[(shown.IndexOf('@', StringComparison.Ordinal) + 1)..];
@@ -130,6 +156,14 @@ internal sealed partial class IrcSession
             // Servers have four numbers for not letting us change nick, and use 437 for channels too.
             case "437" when !Rules.IsChannel(message[1]) || IsJoined(message[1]): NickRefused(message, isTaken: true, time); break;
             case "435" or "438" or "447" when _nickAskedFor is not null || _isRegaining: NickRefused(message, isTaken: true, time); break;
+
+            // Ergo's refusal of a nick that isn't the account's name.
+            case "400" when message[1].Equals("NICK", StringComparison.OrdinalIgnoreCase) && (_nickAskedFor is not null || _isRegaining):
+                NickRefused(message, isTaken: true, time);
+                break;
+
+            // It doesn't know capabilities, so it has no secure port to tell of either.
+            case "421" when _heldSince is not null && message[1].Equals("CAP", StringComparison.OrdinalIgnoreCase): Introduce(); break;
 
             case "464" when !IsRegistered: EndFor(SessionEnd.ServerPasswordRefused, message, code, time); break;
             case "465": EndFor(SessionEnd.Banned, message, code, time); break;
@@ -158,7 +192,7 @@ internal sealed partial class IrcSession
                 Raise(new ServerReplyEvent(ReplySeverity.Info, code, [], message.Last), time);
                 AnswerLogin();
                 break;
-            case "902" or "904" or "905" or "906" or "907": LoginRefused(message.Last, time); break;
+            case "902" or "904" or "905" or "906" or "907": LoginRefused(code, message.Last, time); break;
             case "908":
                 _methodsNamed = [.. message[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
                 break;
@@ -169,8 +203,12 @@ internal sealed partial class IrcSession
                 when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message[1]):
                 break;
 
-            case "403" or "405" or "437" or "439" or "471" or "473" or "474" or "475" or "476" or "477" or "479" or "480"
-                or "485" or "488" or "489" or "520"
+            case "470" when Rules.IsChannel(message[1]) && Rules.IsChannel(message[2]):
+                Raise(new ChannelForwardedEvent(message[1], message[2], message.Last), time);
+                break;
+
+            case "403" or "405" or "437" or "439" or "448" or "470" or "471" or "473" or "474" or "475" or "476" or "477" or "479" or "480"
+                or "485" or "488" or "489" or "500" or "520" or "524"
                 when Rules.IsChannel(message[1]) && !IsJoined(message[1]) && LabelOf(message, context) is null:
                 Raise(new JoinFailedEvent(message[1], code, message.Last), time);
                 break;
@@ -226,7 +264,7 @@ internal sealed partial class IrcSession
             // soju says what is wrong, and only beside that with what.
             var problem = command == "BOUNCER" && message[1].EndsWith("_ATTRIBUTE", StringComparison.Ordinal) && !details.IsEmpty
                 ? $"{message.Last} ({details[^1]})" : message.Last;
-            if (RequestRefused(command, message[1], problem)
+            if (RequestRefused(command, label, message[1], problem)
                 || (command == "BATCH" && LongMessageRefused(label, message.Last, time))
                 || ((label is not null || command is "PRIVMSG" or "NOTICE")
                     && Undelivered(label, details.IsEmpty ? "" : details[0], message.Last, time)))
@@ -259,7 +297,17 @@ internal sealed partial class IrcSession
         var key = (Rules.CaseMapping.Fold(message[1]), mode);
         if (!_modeLists.TryGetValue(key, out var list))
         {
+            if (_modeLists.Count >= MostModeLists)
+            {
+                _modeLists.Clear();
+            }
+
             _modeLists[key] = list = ImmutableArray.CreateBuilder<ChannelListEntry>();
+        }
+
+        if (list.Count >= MostListEntries)
+        {
+            return;
         }
 
         // Old servers give only the mask.
@@ -295,14 +343,11 @@ internal sealed partial class IrcSession
         public List<string> Other { get; } = [];
     }
 
+    private bool IsWhois(IrcMessage message) => _whois.ContainsKey(Rules.CaseMapping.Fold(message[1]));
+
     private void AddToWhois(IrcMessage message, string code)
     {
-        var key = Rules.CaseMapping.Fold(message[1]);
-        if (!_whois.TryGetValue(key, out var whois))
-        {
-            _whois[key] = whois = new WhoisBuilder(message[1]);
-        }
-
+        var whois = _whois[Rules.CaseMapping.Fold(message[1])];
         switch (code)
         {
             case "311":
@@ -318,14 +363,22 @@ internal sealed partial class IrcSession
 
                 whois.SignedOn = UnixTime(message[3]);
                 break;
-            case "319": whois.Channels.AddRange(message.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries)); break;
+            case "319":
+                whois.Channels.AddRange(
+                message.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(MostWhoisChannels - whois.Channels.Count)); break;
             case "330": whois.User = whois.User with { Account = message[2] }; break;
             case "671" or "275": whois.IsSecure = true; break;
             case "301":
                 whois.AwayReason = message.Last;
                 whois.User = whois.User with { IsAway = true };
                 break;
-            default: whois.Other.Add(string.Join(' ', message.Parameters.Skip(2))); break;
+            default:
+                if (whois.Other.Count < MostWhoisLines)
+                {
+                    whois.Other.Add(string.Join(' ', message.Parameters.Skip(2)));
+                }
+
+                break;
         }
     }
 

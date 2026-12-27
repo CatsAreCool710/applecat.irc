@@ -80,6 +80,9 @@ public enum LoginFailure
 
     /// <summary>The server didn't prove that it knows the password. It may not be the real one.</summary>
     ServerNotProven,
+
+    /// <summary>The server's login service is away or didn't answer. It says nothing about the password.</summary>
+    Unavailable,
 }
 
 /// <summary>Logging in failed. <paramref name="Detail"/> is the server's own text, if any.</summary>
@@ -102,7 +105,11 @@ public enum MessageKind
 }
 
 /// <summary>A message of ours is waiting to go. What becomes of it follows, with the same number.</summary>
-public sealed record MessageQueuedEvent(long SendId, string Conversation, string Text, MessageKind Kind) : IrcEvent;
+public sealed record MessageQueuedEvent(long SendId, string Conversation, string Text, MessageKind Kind) : IrcEvent
+{
+    /// <summary>The status needed to see it, such as "@" when it is only for operators.</summary>
+    public string OnlyFor { get; init; } = "";
+}
 
 /// <summary>A message, from someone else or from us.</summary>
 public sealed record MessageEvent : IrcEvent
@@ -170,7 +177,11 @@ public sealed record CtcpRequestEvent(IrcSource Sender, string Target, string Co
 public sealed record CtcpReplyEvent(IrcSource Sender, string Command, string Argument) : IrcEvent;
 
 /// <summary>Someone joined a channel.</summary>
-public sealed record JoinedEvent(string Channel, UserInfo User, bool IsSelf) : IrcEvent;
+public sealed record JoinedEvent(string Channel, UserInfo User, bool IsSelf) : IrcEvent
+{
+    /// <summary>They never really left: servers that had lost each other are together again.</summary>
+    public bool IsNetjoin { get; init; }
+}
 
 /// <summary>Someone left a channel.</summary>
 public sealed record PartedEvent(string Channel, UserInfo User, string Reason, bool IsSelf) : IrcEvent;
@@ -261,11 +272,17 @@ public sealed record ChannelListEntry(string Mask, string? SetBy, DateTimeOffset
 /// </summary>
 public sealed record ChannelListEvent(string Channel, char Mode, ImmutableArray<ChannelListEntry> Entries) : IrcEvent;
 
-/// <summary>The server's message of the day.</summary>
+/// <summary>The server's message of the day, up to some thousands of lines.</summary>
 public sealed record MessageOfTheDayEvent(ImmutableArray<string> Lines) : IrcEvent;
 
 /// <summary>A channel couldn't be joined. <paramref name="Code"/> is the server's reply number.</summary>
 public sealed record JoinFailedEvent(string Channel, string Code, string Detail) : IrcEvent;
+
+/// <summary>A channel sent us to another one instead. Joining that one follows, or a refusal of it.</summary>
+public sealed record ChannelForwardedEvent(string Channel, string To, string Detail) : IrcEvent;
+
+/// <summary>A channel's key, as someone set it or the server told it: null when it has none any more. It is a secret.</summary>
+public sealed record ChannelKeyChangedEvent(string Channel, string? Key) : IrcEvent;
 
 /// <summary>How serious one of the server's remarks is.</summary>
 public enum ReplySeverity
@@ -285,7 +302,11 @@ public enum ReplySeverity
 /// uses in newer replies; <paramref name="Context"/> is what it is about.
 /// </summary>
 public sealed record ServerReplyEvent(
-    ReplySeverity Severity, string Code, ImmutableArray<string> Context, string Text) : IrcEvent;
+    ReplySeverity Severity, string Code, ImmutableArray<string> Context, string Text) : IrcEvent
+{
+    /// <summary>Who sent it, for a command without a number, such as an operator's WALLOPS.</summary>
+    public IrcSource? Source { get; init; }
+}
 
 /// <summary>A line that made our own code fail. It was skipped.</summary>
 public sealed record LineSkippedEvent(string Command, string Detail) : IrcEvent;

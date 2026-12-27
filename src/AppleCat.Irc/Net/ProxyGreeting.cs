@@ -79,7 +79,7 @@ internal static class ProxyGreeting
             1 => 4,
             4 => 16,
             3 => (await ReadAsync(stream, 1, cancellation).ConfigureAwait(false))[0],
-            _ => throw new ProxyException("The proxy's answer makes no sense."),
+            _ => throw new ProxyException("Invalid reply from the proxy."),
         };
         await ReadAsync(stream, rest + 2, cancellation).ConfigureAwait(false);
     }
@@ -103,7 +103,7 @@ internal static class ProxyGreeting
         {
             if (answer.Length > 8192)
             {
-                throw new ProxyException("The proxy's answer makes no sense.");
+                throw new ProxyException("Invalid reply from the proxy.");
             }
 
             answer.Append((char)(await ReadAsync(stream, 1, cancellation).ConfigureAwait(false))[0]);

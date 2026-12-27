@@ -30,8 +30,51 @@ public static partial class LineRedactor
         line = ServerSecret().Replace(line, "$1" + Hidden);
         line = ServiceSecret().Replace(line, "$1" + Hidden);
         line = BouncerSecret().Replace(line, "$1" + Hidden);
+        line = ChannelKey().Replace(line, "$1" + Hidden);
         return JoinKey().Replace(line, "$1" + Hidden);
     }
+
+    /// <summary>
+    /// The text of a message to a service or bouncer, without the password that it holds. Anything
+    /// else comes back as it is. This keeps more than <see cref="Redact"/>, for showing people what they sent.
+    /// </summary>
+    public static string RedactMessage(string target, string text)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(text);
+        return IsService(target) && Told().Match(text) is { Success: true } match ? match.Groups[1].Value + " " + Hidden : text;
+    }
+
+    /// <summary>Whether a line holds a password or a channel's key, so that it shouldn't be kept or shown.</summary>
+    public static bool HasSecret(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return IrcMessage.TryParse(line, out var message) && message switch
+        {
+            { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 } => RedactMessage(message[0], message.Last) != message.Last,
+            { Command: "NS" or "NICKSERV" } => Told().IsMatch(string.Join(' ', message.Parameters)),
+            _ => Redact(line) != line,
+        };
+    }
+
+    /// <summary>Whether a name is that of a service or of a bouncer's module, such as NickServ, Q or *status.</summary>
+    public static bool IsService(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        // Some networks want it with the server's name: NickServ@services.dal.net.
+        var nick = name.Split('@')[0];
+        return nick.EndsWith("serv", StringComparison.OrdinalIgnoreCase) || nick.StartsWith('*') || nick is "Q" or "X";
+    }
+
+    // The commands that have a password after them. What comes before it can be shown.
+    [GeneratedRegex(@"^\s*(\w*(?:identify|id|login|auth|register|ghost|regain|recover|release|password|passwd|set\s+\S*pass\w*|setpass|addnetwork|adduser|addserver|network\s+(?:create|update)|sasl\s+set-plain|set)|.*?\s-pass(?:word)?)\s+\S", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Told();
+
+    // MODE #channel +k key, and the server's answer with a channel's modes. The key's place among
+    // several values depends on the server, so all of them go. K is something else on some servers.
+    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:SA)?MODE +[^\s\w]\S*|324 +\S+ +\S+) +(?:.*? )??:?[+-][\w+-]*(?-i:k)[\w+-]* +).+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ChannelKey();
 
     // Commands whose whole content is secret. A mechanism's name or a lone + says nothing, but is
     // hidden too: guessing which is which isn't worth getting wrong.

@@ -27,9 +27,13 @@ namespace AppleCat.Irc.Net;
 /// <summary>Sends files to the place a server offers for them (soju.im/FILEHOST), which gives links to share.</summary>
 internal static class FileUpload
 {
+    /// <summary>How long the server may take to answer once it has the whole file.</summary>
+    private static readonly TimeSpan AnswerWithin = TimeSpan.FromMinutes(2);
+
     /// <summary>Throws <see cref="RequestFailedException"/> with the reason when the server won't have it.</summary>
     public static async Task<Uri> SendAsync(
-        Uri place, NetworkSettings settings, bool isSecure, Stream content, string name, string type, CancellationToken cancellation)
+        Uri place, NetworkSettings settings, bool isSecure, Stream content, string name, string type, CancellationToken cancellation,
+        TimeSpan? answerWithin = null)
     {
         if (place.Scheme != Uri.UriSchemeHttps && (isSecure || place.Scheme != Uri.UriSchemeHttp))
         {
@@ -40,29 +44,35 @@ internal static class FileUpload
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var login = Login(settings);
         var isTrusted = IsTrusted(place.IdnHost, settings);
-        if (login is not null && isTrusted)
+        var isPrivate = place.Scheme == Uri.UriSchemeHttps || (settings.Proxy is null && IrcNetwork.IsThisComputer(place.IdnHost));
+        if (login is not null && isTrusted && isPrivate)
         {
             client.DefaultRequestHeaders.Authorization = login;
         }
 
         await CheckTypeAsync(client, place, type, cancellation).ConfigureAwait(false);
-        using var body = new StreamContent(content);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        using var body = new WatchedContent(content, () => patience.CancelAfter(answerWithin ?? AnswerWithin));
         body.Headers.ContentType = MediaTypeHeaderValue.TryParse(type, out var parsed) ? parsed : new("application/octet-stream");
         body.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = PlainName(name) };
         try
         {
-            using var answer = await client.PostAsync(place, body, cancellation).ConfigureAwait(false);
+            // Everything that matters is in the headers. The rest could be of any size.
+            using var question = new HttpRequestMessage(HttpMethod.Post, place) { Content = body };
+            using var answer = await client.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, patience.Token).ConfigureAwait(false);
             if (answer.StatusCode == HttpStatusCode.Created && answer.Headers.Location is { } location)
             {
                 var link = new Uri(place, location);
                 return link.Scheme == Uri.UriSchemeHttps || link.Scheme == Uri.UriSchemeHttp
-                    ? link : throw new RequestFailedException("BAD_LINK", "The server gave a link that isn't one.");
+                    ? link : throw new RequestFailedException("BAD_LINK", "The server sent an invalid link.");
             }
 
             throw answer.StatusCode switch
             {
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden when login is not null && !isTrusted => new RequestFailedException(
                     "UNTRUSTED_HOST", $"{place.IdnHost} wants your password, and it isn't part of {settings.Host}."),
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden when login is not null && !isPrivate => new RequestFailedException(
+                    "INSECURE", $"{place.IdnHost} wants your password without encryption."),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new RequestFailedException("NOT_ALLOWED", "The server doesn't let you send files."),
                 HttpStatusCode.RequestEntityTooLarge => new RequestFailedException("TOO_BIG", "The file is too big for the server."),
                 HttpStatusCode.UnsupportedMediaType => new RequestFailedException("WRONG_TYPE", $"The server doesn't take {type} files."),
@@ -72,6 +82,20 @@ internal static class FileUpload
         catch (HttpRequestException e)
         {
             throw new RequestFailedException("UNREACHABLE", e.InnerException?.Message ?? e.Message);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new RequestFailedException("TIMEOUT", "The server didn't answer.");
+        }
+    }
+
+    /// <summary>A file that says when all of it has gone out.</summary>
+    private sealed class WatchedContent(Stream content, Action sent) : StreamContent(content)
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await base.SerializeToStreamAsync(stream, context, cancellationToken).ConfigureAwait(false);
+            sent();
         }
     }
 
@@ -95,7 +119,7 @@ internal static class FileUpload
     private static SocketsHttpHandler Handler(Uri place, NetworkSettings settings)
     {
         // Never by a way that the user's connection doesn't take, which would show their address.
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = settings.Proxy is not null };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = settings.Proxy is not null, MaxResponseDrainSize = 0 };
         if (settings.Proxy is { } proxy)
         {
             var scheme = proxy.Kind == ProxyKind.Http ? "http" : "socks5";
@@ -122,7 +146,7 @@ internal static class FileUpload
         try
         {
             using var question = new HttpRequestMessage(HttpMethod.Options, place);
-            using var answer = await client.SendAsync(question, patience.Token).ConfigureAwait(false);
+            using var answer = await client.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, patience.Token).ConfigureAwait(false);
             accepted = answer.IsSuccessStatusCode && answer.Headers.TryGetValues("Accept-Post", out var values) ? string.Join(',', values) : "";
         }
         catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !cancellation.IsCancellationRequested))

@@ -54,6 +54,9 @@ internal sealed partial class IrcSession
 
         public string? Topic { get; set; }
 
+        /// <summary>What is needed to join, as far as we were told.</summary>
+        public string? Key { get; set; }
+
         /// <summary>We have just joined, so the coming list of names is the first.</summary>
         public bool IsNew { get; set; } = true;
 
@@ -64,7 +67,7 @@ internal sealed partial class IrcSession
     // Names being listed, by channel. Kept apart until the list ends, so nobody sees half of one.
     private readonly NameMap<NameMap<string>> _listing = new(CaseMapping.Rfc1459);
 
-    private void Joined(IrcMessage message, IrcSource source, DateTimeOffset time)
+    private void Joined(IrcMessage message, IrcSource source, bool inNetjoin, DateTimeOffset time)
     {
         // Old servers put several channels on one line.
         foreach (var name in message[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
@@ -94,6 +97,10 @@ internal sealed partial class IrcSession
             {
                 user.Account = NullIfStar(message[1]);
                 user.RealName = message[2];
+                if (isSelf)
+                {
+                    SetOwnAccount(user.Account, time);
+                }
             }
 
             channel.Members[user.Nick] = "";
@@ -102,7 +109,7 @@ internal sealed partial class IrcSession
                 continue;
             }
 
-            Raise(new JoinedEvent(channel.Name, user.Info, isSelf), time);
+            Raise(new JoinedEvent(channel.Name, user.Info, isSelf) { IsNetjoin = inNetjoin }, time);
             if (isSelf)
             {
                 AskPlaybackOf(channel.Name);
@@ -290,6 +297,28 @@ internal sealed partial class IrcSession
         Raise(
             new ChannelModeChangedEvent(channel.Name, message.Source, changes, [.. affected.Select(n => Member(channel, n))]),
             time);
+        LearnKey(channel, changes, time);
+    }
+
+    /// <summary>Remembers a key that was set, changed or taken away.</summary>
+    private void LearnKey(Channel channel, ImmutableArray<ModeChange> changes, DateTimeOffset time)
+    {
+        // A server that leaves out a value leaves us guessing which one it was.
+        if (changes.Any(c => c is { IsAdded: true, Kind: ModeKind.Setting, Value: null })
+            || changes.LastOrDefault(c => c is { Mode: 'k', Kind: ModeKind.Setting }) is not { } change)
+        {
+            return;
+        }
+
+        // Some show only that there is one, to those who may not know it.
+        var key = change.IsAdded ? change.Value : null;
+        if (key is "*" or "" || (change.IsAdded && key == channel.Key))
+        {
+            return;
+        }
+
+        channel.Key = key;
+        Raise(new ChannelKeyChangedEvent(channel.Name, key), time);
     }
 
     private void ChangedTopic(IrcMessage message, IrcSource source, DateTimeOffset time)
@@ -330,10 +359,18 @@ internal sealed partial class IrcSession
 
     // ---- The list of names.
 
+    private const int MostListings = 500;
+    private const int MostNames = 200_000;
+
     private void ListNames(string channelName, string names)
     {
         if (!_listing.TryGet(channelName, out var list))
         {
+            if (_listing.Count >= MostListings)
+            {
+                return;
+            }
+
             _listing[channelName] = list = new NameMap<string>(Rules.CaseMapping);
         }
 
@@ -346,7 +383,7 @@ internal sealed partial class IrcSession
             }
 
             var source = IrcSource.Parse(entry[end..]);
-            if (source.Name.Length == 0)
+            if (source.Name.Length == 0 || list.Count >= MostNames)
             {
                 continue;
             }
@@ -375,7 +412,7 @@ internal sealed partial class IrcSession
 
         if (list.Count > 0)
         {
-            var gone = channel.Members.Select(m => m.Key).Where(n => !list.Contains(n)).ToList();
+            var gone = channel.Members.Select(m => m.Key).Where(n => !list.Contains(n) && !IsMe(n)).ToList();
             foreach (var nick in gone)
             {
                 Leave(channel, nick);
@@ -465,6 +502,7 @@ internal sealed partial class IrcSession
         _users.Use(rules.CaseMapping);
         _listing.Use(rules.CaseMapping);
         _online.Use(rules.CaseMapping);
+        _notWatched.Use(rules.CaseMapping);
         _askedWho.Use(rules.CaseMapping);
         _friends.Use(rules.CaseMapping);
         _registering.Use(rules.CaseMapping);

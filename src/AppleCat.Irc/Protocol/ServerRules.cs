@@ -22,8 +22,11 @@ using System.Text;
 namespace AppleCat.Irc.Protocol;
 
 /// <summary>What a server says about itself in its ISUPPORT (005) replies, with the usual defaults until it does.</summary>
-public sealed class ServerRules
+public sealed partial class ServerRules
 {
+    // More than this makes a line that is too long anyway.
+    private const int MostModesPerLine = 20;
+
     private readonly ImmutableDictionary<string, string> _tokens;
 
     private ServerRules(ImmutableDictionary<string, string> tokens)
@@ -48,6 +51,21 @@ public sealed class ServerRules
         HistoryLimit = Number("CHATHISTORY");
         HistoryPoints = [.. Text("MSGREFTYPES", "msgid,timestamp").Split(',')];
         IsUtf8Only = tokens.ContainsKey("UTF8ONLY");
+        ModesPerLine = tokens.ContainsKey("MODES") ? Math.Min(Number("MODES") ?? MostModesPerLine, MostModesPerLine) : 3;
+        KickLength = Number("KICKLEN");
+        AwayLength = Number("AWAYLEN");
+        BotMode = Text("BOT", "") is [var bot] ? bot : null;
+        ListFilters = Text("ELIST", "").ToUpperInvariant();
+
+        // Nefarious has the other name for it.
+        var extended = (tokens.GetValueOrDefault("EXTBAN") ?? Text("EXTBANS", "")).Split(',', 2);
+        (ExtendedBanPrefix, ExtendedBanKinds) = extended.Length == 2 ? (extended[0], extended[1]) : ("", "");
+        AccountBanName = Text("ACCOUNTEXTBAN", "").Split(',')[0] is { Length: > 0 } name ? name
+
+            // Before there was a way to say it, these were the ones: Solanum and UnrealIRCd, and InspIRCd.
+            : ExtendedBanPrefix is "$" or "~" && ExtendedBanKinds.Contains('a', StringComparison.Ordinal) ? "a"
+            : ExtendedBanPrefix.Length == 0 && ExtendedBanKinds.Contains('R', StringComparison.Ordinal) ? "R"
+            : null;
     }
 
     /// <summary>The rules before a server has said anything.</summary>
@@ -120,6 +138,39 @@ public sealed class ServerRules
 
     /// <summary>The server refuses text that isn't UTF-8.</summary>
     public bool IsUtf8Only { get; }
+
+    /// <summary>How many modes with a value fit in one MODE command.</summary>
+    public int ModesPerLine { get; }
+
+    /// <summary>The longest reason for a kick.</summary>
+    public int? KickLength { get; }
+
+    /// <summary>The longest reason for being away.</summary>
+    public int? AwayLength { get; }
+
+    /// <summary>The mode that a bot sets on itself to say that it is one.</summary>
+    public char? BotMode { get; }
+
+    /// <summary>
+    /// What a list of channels can be narrowed down by, as letters: U is the number of people
+    /// (<c>LIST &gt;10</c>), M a mask, N a mask to leave out, C and T the ages of channel and topic.
+    /// </summary>
+    public string ListFilters { get; }
+
+    /// <summary>What goes before the letter of a special kind of ban, such as "~". It can be empty.</summary>
+    public string ExtendedBanPrefix { get; }
+
+    /// <summary>The letters of the server's special kinds of ban.</summary>
+    public string ExtendedBanKinds { get; }
+
+    /// <summary>The name of the kind of ban that goes by account, or null where there is none.</summary>
+    public string? AccountBanName { get; }
+
+    /// <summary>How many channels of a type, such as '#', we can be in, or null when the server doesn't say.</summary>
+    public int? ChannelLimit(char type) => Limit("CHANLIMIT", names => names.Contains(type, StringComparison.Ordinal));
+
+    /// <summary>How many targets one command can have, or null when the server doesn't say.</summary>
+    public int? TargetLimit(string command) => Limit("TARGMAX", name => name.Equals(command, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>True for a channel's name, false for a person's.</summary>
     public bool IsChannel(string name) => !string.IsNullOrEmpty(name) && ChannelTypes.Contains(name[0], StringComparison.Ordinal);
@@ -195,6 +246,21 @@ public sealed class ServerRules
         }
 
         return Encoding.UTF8.GetString([.. bytes]);
+    }
+
+    // Such as #&:20,+: where nothing after the colon means no limit.
+    private int? Limit(string token, Func<string, bool> isIt)
+    {
+        foreach (var entry in Text(token, "").Split(','))
+        {
+            var colon = entry.IndexOf(':', StringComparison.Ordinal);
+            if (colon > 0 && isIt(entry[..colon]))
+            {
+                return int.TryParse(entry.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var most) && most > 0 ? most : null;
+            }
+        }
+
+        return null;
     }
 
     private string Text(string name, string whenMissing) => _tokens.GetValueOrDefault(name, whenMissing);
