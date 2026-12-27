@@ -10,6 +10,8 @@ scripts/setup-dev.sh
 
 It turns on the hooks and switches to `dev`. The hooks also use [gitleaks](https://github.com/gitleaks/gitleaks), [shellcheck](https://www.shellcheck.net) and [actionlint](https://github.com/rhysd/actionlint) when they are installed.
 
+To keep builds from taking the whole processor, `git config applecat.jobs 4` lets the scripts use four at a time.
+
 ## Branches
 
 - **`dev`** is where work happens. Larger changes get a branch from it, named for the change, such as `feat/metadata`.

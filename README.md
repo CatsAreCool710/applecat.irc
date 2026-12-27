@@ -71,6 +71,12 @@ Tests against a real [Ergo](https://github.com/ergochat/ergo) server run when `A
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for branches, commits and hooks, and [CHANGELOG.md](CHANGELOG.md) for what changed.
 
+## How AppleCat.Irc is made
+
+Much of AppleCat.Irc's code and text is written with AI coding tools, mainly Claude, directed by its maintainer, a programmer who uses a screen reader every day and decides what goes in and how it works. Changes are built and tested automatically before they are committed, and the maintainer tries them out in AppleCat.
+
+Even so, AI can get things wrong in ways that aren't obvious. If something is off, please [report it](https://github.com/CatsAreCool710/applecat.irc/issues). If software made with AI isn't for you, that's completely fine, and no hard feelings: there are plenty of other good IRC clients.
+
 ## License
 
 Copyright (C) 2026 Jeremiah Ticket.
