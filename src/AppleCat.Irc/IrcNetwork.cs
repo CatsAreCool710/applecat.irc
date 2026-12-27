@@ -1187,7 +1187,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             // Coming straight back to a server that says we come back too often makes it worse.
             var isTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
                 || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
-            _retryIn = _delay.Next(isTooOften);
+            _retryIn = _delay.Next(_settings.ReconnectDelay, isTooOften);
             if (connection.RegisteredAt is null && !_settings.OtherServers.IsEmpty)
             {
                 // It never let us in, so try the next one.

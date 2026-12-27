@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `NetworkSettings.ReconnectDelay`: how long to wait before the first try to connect again.
 - Conversations straight between two people (`DccChat`), and encryption for them and for files (`DccConnection.SecureAsync`, for SCHAT and SSEND).
 - A network that a bouncer is connected to has no error, whatever the bouncer said of an earlier attempt.
 - Accepted certificates can be told by their SHA-512 fingerprints too, and a refused one says exactly what is wrong with it, such as when it expired.

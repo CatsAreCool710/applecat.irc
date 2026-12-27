@@ -226,6 +226,9 @@ public sealed record NetworkSettings
     /// <summary>Connect again after losing the connection.</summary>
     public bool ReconnectsAutomatically { get; init; } = true;
 
+    /// <summary>How long to wait before that. Each time that it fails it waits twice as long, up to five minutes or this.</summary>
+    public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Other servers of the same network, tried in turn when one can't be reached. They get the same passwords.</summary>
     public ImmutableArray<ServerAddress> OtherServers { get; init; } = [];
 
