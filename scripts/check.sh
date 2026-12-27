@@ -32,6 +32,7 @@ has() {
 if has gitleaks; then gitleaks git . --no-banner --redact --log-level warn; fi
 if has shellcheck; then shellcheck scripts/*.sh .githooks/*; fi
 if has actionlint; then actionlint; fi
+if has actionlint; then actionlint; fi
 scripts/commit-lint.sh HEAD
 scripts/headers.sh
 

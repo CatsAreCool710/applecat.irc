@@ -62,6 +62,14 @@ public sealed class Ircv3GapTests
     }
 
     [Fact]
+    public void Tells_when_a_channel_was_made()
+    {
+        var t = Tester.Ready("");
+        t.Server(":s 329 me #cats 1796096956", ":s 329 me #cats soon");
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1796096956), Assert.Single(t.Events.OfType<ChannelCreatedEvent>()).CreatedAt);
+    }
+
+    [Fact]
     public void Takes_a_reaction_back_once_however_it_is_said()
     {
         var t = Tester.Ready("message-tags echo-message");

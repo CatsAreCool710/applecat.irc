@@ -230,6 +230,9 @@ public sealed record TopicEvent(string Channel, string? Topic, string? By, bool 
 /// <summary>Who set a channel's topic, and when.</summary>
 public sealed record TopicSetByEvent(string Channel, string By, DateTimeOffset? SetAt) : IrcEvent;
 
+/// <summary>When a channel was made, sent with its modes.</summary>
+public sealed record ChannelCreatedEvent(string Channel, DateTimeOffset CreatedAt) : IrcEvent;
+
 /// <summary>Everyone in a channel, sent after joining and whenever the list is asked for.</summary>
 public sealed record MembersEvent(string Channel, ImmutableArray<ChannelMember> Members) : IrcEvent;
 

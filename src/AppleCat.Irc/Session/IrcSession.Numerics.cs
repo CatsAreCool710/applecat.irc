@@ -97,6 +97,7 @@ internal sealed partial class IrcSession
                 }
 
                 break;
+            case "329" when UnixTime(message[2]) is { } created: Raise(new ChannelCreatedEvent(ChannelName(message[1]), created), time); break;
             case "331": ToldTopic(message[1], null, time); break;
             case "332": ToldTopic(message[1], message.Last, time); break;
             case "333": Raise(new TopicSetByEvent(ChannelName(message[1]), message[2], UnixTime(message[3])), time); break;
