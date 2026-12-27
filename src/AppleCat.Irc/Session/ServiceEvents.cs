@@ -92,6 +92,24 @@ public sealed record BouncerNetworkEvent(BouncerNetwork Network, bool IsRemoved)
 /// <summary>A bouncer did what was asked: ADDNETWORK, CHANGENETWORK or DELNETWORK.</summary>
 public sealed record BouncerDoneEvent(string Command, string NetworkId) : IrcEvent;
 
+/// <summary>
+/// A client certificate that soju takes as a login. <paramref name="Address"/> is where it was last
+/// used from.
+/// </summary>
+public sealed record PinnedCertificate(string Fingerprint, string? Name, DateTimeOffset? LastUsedAt, string? Address);
+
+/// <summary>
+/// soju takes this connection's client certificate as a login from now on, so
+/// <see cref="LoginDetails.UseClientCertificate"/> will do without the password.
+/// </summary>
+public sealed record CertificatePinnedEvent : IrcEvent;
+
+/// <summary>soju no longer takes a certificate as a login: this connection's when <paramref name="Fingerprint"/> is null.</summary>
+public sealed record CertificateUnpinnedEvent(string? Fingerprint) : IrcEvent;
+
+/// <summary>Stands for one line of the list of certificates while it is gathered.</summary>
+internal sealed record PinnedCertificateEvent(PinnedCertificate Certificate) : IrcEvent;
+
 /// <summary>A bouncer of ours: a program that stays connected in our place.</summary>
 public enum BouncerKind
 {

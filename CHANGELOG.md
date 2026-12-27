@@ -6,6 +6,15 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- Masks for bans by host, nick, user, domain or account (`ServerRules.BanMask`), how a server quiets people (`QuietFor`), and more of its limits: `ModesPerLine`, `KickLength`, `AwayLength`, `TargetLimit`, `ChannelLimit`, `ListFilters`, `BotMode` and its special kinds of ban.
+- Reading `irc:` links (`IrcLink`), channel names as people type them (`ServerRules.ReadChannelName`), and who a bridge speaks for (`RelayedText`).
+- Hiding only the password in what was said to a service (`LineRedactor.RedactMessage`), and telling whether a line holds one (`HasSecret`).
+- A channel's key as it changes (`ChannelKeyChangedEvent`). It is used for the next join.
+- Which channel sent us to which other one (`ChannelForwardedEvent`).
+- A channel that lets in only those with an account is tried once more after logging in.
+- Client certificates that soju takes as a login, and read positions on older versions of soju.
+- `JoinedEvent.IsNetjoin`, `MessageQueuedEvent.OnlyFor`, and `ServerReplyEvent.Source` for an operator's WALLOPS and the like. The text of those is now in `Text`.
+- `DccListener.AcceptAsync` can wait for one address and turn others away.
 - CTCP replies with texts of the user's own (`CtcpReply` and `CtcpReplies`), in place of one for VERSION.
 - Files that go straight between people (DCC): reading and writing the messages, listening, connecting through a proxy, sending, receiving and going on where it stopped.
 - Logging in on a connection that is there already.
@@ -31,5 +40,13 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Steadier in odd cases: a computer that was asleep or has a wrong clock, servers whose names have no dot, services that change our nick, lines cut inside a character, refusals of one message among several, and ircu's way of changing addresses.
 - Joining waits up to ten seconds for NickServ and the like to let us in, when a command on connecting logs in there.
 - PLAIN is tried once when a server refuses SCRAM and offers both, over TLS only.
+- Login services that are away, or never answer, count as `LoginFailure.Unavailable`, and connecting is tried again. An optional login that goes wrong no longer keeps us from getting in.
+- A refused nick isn't taken later, when it becomes free.
+- History before a time loses nothing from the same second and always comes to an end, and a late answer isn't taken for that to the next request.
+- An answer to WHOWAS isn't taken for a whois, and people whom the server has no room to watch for are asked about instead.
+- On a connection without encryption, the server's password waits until the server doesn't name a secure port.
+- A password goes with an uploaded file only over HTTPS or to this computer.
+- Limits on what a hostile server can make us keep: batches inside batches, long lists, and more lines than the program reads.
+- Channel keys in MODE and in a channel's modes are hidden from logs.
 - Read positions go out every few seconds, only the newest, and also after reading while disconnected.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.

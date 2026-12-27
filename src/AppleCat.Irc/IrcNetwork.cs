@@ -48,6 +48,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     private static readonly TimeSpan LoginWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
 
+    /// <summary>How many events may wait to be read before the server has to wait too.</summary>
+    private const int MostUnreadEvents = 50_000;
+
     private readonly ISecurePromiseStore _promises;
     private readonly ITransportFactory _transports;
     private readonly TimeProvider _clock;
@@ -340,27 +343,71 @@ public sealed class IrcNetwork : IAsyncDisposable
     public async Task<HistoryPage> GetHistoryAsync(
         string conversation, HistoryRange range = HistoryRange.Latest, HistoryPoint? point = null, int limit = 100)
     {
-        AnswerEffect? answer = null;
-        try
+        var hasId = point?.MessageId is not null && Rules.HistoryPoints.Contains("msgid");
+        if (hasId || point is null || (point.MessageId is null && range != HistoryRange.Before))
         {
-            answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
-        }
-        catch (RequestFailedException e) when (point?.MessageId is not null && e.Code is not ("DISCONNECTED" or "TIMEOUT" or "UNSUPPORTED"))
-        {
-            // Some servers say so when they have forgotten that message.
-        }
-
-        if (point?.MessageId is not { } id || answer is { Events.IsEmpty: false })
-        {
-            return new HistoryPage(answer!.Events, answer.IsEnd);
+            try
+            {
+                var answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
+                if (!hasId || !answer.Events.IsEmpty)
+                {
+                    return new HistoryPage(answer.Events, answer.IsEnd);
+                }
+            }
+            catch (RequestFailedException e) when (hasId && e.Code is not ("DISCONNECTED" or "TIMEOUT" or "UNSUPPORTED"))
+            {
+                // Some servers say so when they have forgotten that message.
+            }
         }
 
         // Either there is no more, or the server has forgotten that message and doesn't say so.
         // Asking by time tells which. That goes back a little too far, so leave out what is known.
-        answer = await RequestAsync(s => s.AskHistory(conversation, range, point with { MessageId = null }, limit)).ConfigureAwait(false);
+        if (range == HistoryRange.Before)
+        {
+            return await GetHistoryBeforeAsync(conversation, point!, limit).ConfigureAwait(false);
+        }
+
+        var later = await RequestAsync(s => s.AskHistory(conversation, range, point! with { MessageId = null }, limit)).ConfigureAwait(false);
         var isForward = range is HistoryRange.After or HistoryRange.Latest;
-        var news = answer.Events.RemoveAll(e => (isForward && e.Time < point.Time) || (e is MessageEvent message && message.MessageId == id));
-        return new HistoryPage(news, answer.IsEnd || news.IsEmpty);
+        var news = later.Events.RemoveAll(e => (isForward && e.Time < point!.Time) || IsAt(e, point!));
+        return new HistoryPage(news, later.IsEnd || news.IsEmpty);
+    }
+
+    private static bool IsAt(IrcEvent happened, HistoryPoint point) =>
+        point.MessageId is { } id && happened is MessageEvent message && message.MessageId == id;
+
+    private async Task<HistoryPage> GetHistoryBeforeAsync(string conversation, HistoryPoint point, int limit)
+    {
+        // Some servers keep only whole seconds. Then what came earlier within this one seems to have
+        // come at the same time, and asking for what is before it would lose that.
+        var isWholeSecond = point.Time.Ticks % TimeSpan.TicksPerSecond == 0;
+        ImmutableArray<IrcEvent> Earlier(AnswerEffect answer)
+        {
+            var events = answer.Events;
+            for (var i = events.Length - 1; i >= 0; i--)
+            {
+                if (IsAt(events[i], point))
+                {
+                    return events[..i];
+                }
+            }
+
+            return events.RemoveAll(e => e.Time > point.Time || (e.Time == point.Time && !isWholeSecond));
+        }
+
+        var nextSecond = new HistoryPoint(
+            new DateTimeOffset(point.Time.Ticks - (point.Time.Ticks % TimeSpan.TicksPerSecond), point.Time.Offset).AddSeconds(1));
+        var answer = await RequestAsync(s => s.AskHistory(conversation, HistoryRange.Before, nextSecond, limit)).ConfigureAwait(false);
+        var page = Earlier(answer);
+        if (!answer.IsEnd && !page.Any(e => e.Time < point.Time))
+        {
+            // That second alone filled the page.
+            answer = await RequestAsync(s => s.AskHistory(conversation, HistoryRange.Before, new HistoryPoint(point.Time), limit)).ConfigureAwait(false);
+            page = [.. Earlier(answer).Where(e => e.Time < point.Time), .. page];
+        }
+
+        // Where nothing is older, asking again from there would give the same for ever.
+        return new HistoryPage(page, answer.IsEnd || !page.Any(e => e.Time < point.Time));
     }
 
     /// <summary>Lists the conversations that have messages between two times: private ones we may not know of, and channels.</summary>
@@ -398,6 +445,20 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>Removes one of soju's networks, with everything soju keeps of it.</summary>
     public Task RemoveBouncerNetworkAsync(string networkId) => RequestAsync(s => s.AskBouncer("DELNETWORK", networkId, null));
+
+    /// <summary>
+    /// Has soju take this connection's client certificate as a login from now on, under a name for
+    /// this device. Needs a connection with one, logged in with a password. Throws
+    /// <see cref="RequestFailedException"/> with NOCERT when there is none.
+    /// </summary>
+    public Task PinCertificateAsync(string name) => RequestAsync(s => s.AskCertificates("CREATE", name));
+
+    /// <summary>Has soju no longer take a certificate as a login: one of its list, or this connection's.</summary>
+    public Task UnpinCertificateAsync(string? fingerprint = null) => RequestAsync(s => s.AskCertificates("DELETE", fingerprint));
+
+    /// <summary>Lists the certificates that soju takes as a login to this account.</summary>
+    public async Task<ImmutableArray<PinnedCertificate>> ListPinnedCertificatesAsync() =>
+        [.. (await RequestAsync(s => s.AskCertificates("LIST", null)).ConfigureAwait(false)).Events.OfType<PinnedCertificateEvent>().Select(e => e.Certificate)];
 
     /// <summary>
     /// Leaves a channel here while the bouncer stays in it and keeps what is said there. Joining
@@ -458,9 +519,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// </summary>
     public Task AskReadMarkerAsync(string conversation) => WithConnection(connection =>
     {
-        if (connection.Session.Has("draft/read-marker"))
+        if (connection.Session.ReadCommand is { } command)
         {
-            Enqueue(connection, new IrcMessage("MARKREAD", conversation), SendPriority.Background, null);
+            Enqueue(connection, new IrcMessage(command, conversation), SendPriority.Background, null);
         }
 
         return true;
@@ -486,10 +547,10 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         if (connection.Session.IsReady && _readUpTo.Count > 0)
         {
-            foreach (var (conversation, upTo) in connection.Session.Has("draft/read-marker") ? _readUpTo.ToArray() : [])
+            foreach (var (conversation, upTo) in connection.Session.ReadCommand is null ? [] : _readUpTo.ToArray())
             {
                 var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-                Enqueue(connection, new IrcMessage("MARKREAD", conversation, time), priority, null);
+                Enqueue(connection, new IrcMessage(connection.Session.ReadCommand!, conversation, time), priority, null);
             }
 
             _readUpTo.Clear();
@@ -706,6 +767,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 Close(connection, DisconnectReason.TimedOut, "");
             }
+            else if (IsPast(connection.LastTickAt, TickEvery))
+            {
+                connection.LastTickAt = _clock.GetTimestamp();
+                Apply(connection, connection.Session.TickWhileConnecting());
+            }
 
             return;
         }
@@ -736,7 +802,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 Ping(connection);
             }
         }
-        else if (IsPast(pingedAt, limit) && IsPast(connection.LastHeardAt, limit))
+        else if (IsPast(pingedAt, limit) && IsPast(connection.LastHeardAt, limit) && !connection.IsHeldBack)
         {
             Close(connection, DisconnectReason.TimedOut, "");
         }
@@ -768,6 +834,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             else if (connection.RegisteredAt is null)
             {
                 Due(connection.OpenedAt, RegisterWithin);
+                Due(connection.LastTickAt, TickEvery);
             }
             else
             {
@@ -893,7 +960,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     }
 
-    private static bool IsThisComputer(string host) =>
+    internal static bool IsThisComputer(string host) =>
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
         || (System.Net.IPAddress.TryParse(host, out var address) && System.Net.IPAddress.IsLoopback(address));
 
@@ -912,11 +979,25 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             while (await transport.ReadLineAsync(cancellation).ConfigureAwait(false) is { } line)
             {
-                Post(() => Received(connection, line));
+                // A server that sends faster than we can keep up with has to wait, or our memory fills.
+                await connection.Room.WaitAsync(cancellation).ConfigureAwait(false);
+                while (_events.Reader.Count > MostUnreadEvents)
+                {
+                    connection.IsHeldBack = true;
+                    await Task.Delay(50, cancellation).ConfigureAwait(false);
+                }
+
+                connection.IsHeldBack = false;
+                Post(() =>
+                {
+                    connection.Room.Release();
+                    Received(connection, line);
+                });
             }
         }
-        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
+        catch (Exception e)
         {
+            // Whatever it was, nothing more can be read. Encryption can fail in ways of its own.
             detail = e.Message;
         }
 
@@ -937,7 +1018,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             // Closed.
         }
-        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+        catch (Exception)
         {
             // The server may have said why it closed, so let the reader get that far first.
         }
@@ -952,7 +1033,7 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         connection.IsOpen = true;
         connection.IsVouchedFor = isVouchedFor;
-        connection.OpenedAt = connection.LastHeardAt = _clock.GetTimestamp();
+        connection.OpenedAt = connection.LastHeardAt = connection.LastTickAt = _clock.GetTimestamp();
         SetState(ConnectionState.LoggingIn);
         Apply(connection, connection.Session.Start());
     }
@@ -1213,6 +1294,18 @@ public sealed class IrcNetwork : IAsyncDisposable
             case JoinedEvent { IsSelf: true } joined:
                 Want(new ChannelToJoin(joined.Channel, _keys.GetValueOrDefault(joined.Channel)));
                 break;
+            case ChannelKeyChangedEvent changed:
+                Rekey(changed.Channel, changed.Key);
+                break;
+            case JoinFailedEvent { Code: "477" } failed:
+                // It may be only that we aren't logged in yet.
+                connection.NeedAccount.TryAdd(failed.Channel, false);
+                break;
+            case OwnAccountChangedEvent { Account: not null } when connection.NeedAccount.ContainsValue(false):
+                var again = connection.NeedAccount.Where(c => !c.Value).Select(c => c.Key).ToList();
+                again.ForEach(c => connection.NeedAccount[c] = true);
+                Join(connection, again.Select(c => new ChannelToJoin(c, _keys.GetValueOrDefault(c) ?? _wanted.Find(w => SameName(w.Name, c))?.Key)));
+                break;
             case PartedEvent { IsSelf: true } parted:
                 _wanted.RemoveAll(c => SameName(c.Name, parted.Channel));
                 break;
@@ -1226,6 +1319,25 @@ public sealed class IrcNetwork : IAsyncDisposable
     }
 
     private bool SameName(string a, string b) => Rules.CaseMapping.Equals(a, b);
+
+    /// <summary>A channel has another key, or none, so joining with the one we had won't work.</summary>
+    private void Rekey(string channel, string? key)
+    {
+        if (key is null)
+        {
+            _keys.Remove(channel);
+        }
+        else
+        {
+            _keys[channel] = key;
+        }
+
+        var index = _wanted.FindIndex(c => SameName(c.Name, channel));
+        if (index >= 0)
+        {
+            _wanted[index] = new ChannelToJoin(_wanted[index].Name, key);
+        }
+    }
 
     private void Want(ChannelToJoin channel)
     {
@@ -1309,8 +1421,13 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
+        Join(connection, _wanted);
+    }
+
+    private void Join(Connection connection, IEnumerable<ChannelToJoin> channels)
+    {
         // Keys go by position, so channels with one have to come first.
-        var ordered = _wanted.OrderBy(c => c.Key is null).ToList();
+        var ordered = channels.OrderBy(c => c.Key is null).ToList();
         while (ordered.Count > 0)
         {
             var count = 0;

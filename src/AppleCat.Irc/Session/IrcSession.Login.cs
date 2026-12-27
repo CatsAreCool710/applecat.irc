@@ -31,6 +31,13 @@ internal sealed partial class IrcSession
     private const string OldServerTime = "znc.in/server-time-iso";
     private const int MostNickTries = 12;
     private const int MostChallengeLength = 65536;
+    private const int MostOffered = 1000;
+
+    /// <summary>How long the server may think about each step of a login while we connect.</summary>
+    private static readonly TimeSpan LoginStepWithin = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long an old server gets to say that it doesn't know capabilities.</summary>
+    private static readonly TimeSpan CapabilitiesWithin = TimeSpan.FromSeconds(5);
 
     /// <summary>The capabilities this library understands. Others are never asked for.</summary>
     private static readonly ImmutableArray<string> Understood =
@@ -40,7 +47,7 @@ internal sealed partial class IrcSession
         "away-notify", "chghost", "setname", "invite-notify", "extended-monitor", PreAway,
         "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
         "draft/channel-rename", "draft/relaymsg", Metadata, "draft/account-registration", "draft/persistence",
-        "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found,
+        "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found, PinnedCertificates,
         "znc.in/self-message", "znc.in/playback",
     ];
 
@@ -57,6 +64,15 @@ internal sealed partial class IrcSession
     private LoginDetails? _details;
     private SaslExchange? _login;
 
+    /// <summary>When the login last got further.</summary>
+    private long _loginAt;
+
+    /// <summary>We broke a login off, and the server hasn't said yet that it knows.</summary>
+    private bool _isBrokenOff;
+
+    /// <summary>When we began to wait with the server's password, or null when nothing waits.</summary>
+    private long? _heldSince;
+
     /// <summary>The account that the server named while logging in.</summary>
     private string? _loggedInAs;
 
@@ -71,6 +87,47 @@ internal sealed partial class IrcSession
 
     public string? Account => _account;
 
+    /// <summary>
+    /// Says who we are. The server's password goes first, and there is no taking it back, so on a
+    /// connection that others can read this waits until the server doesn't want an encrypted one.
+    /// </summary>
+    private void Introduce()
+    {
+        _heldSince = null;
+        if (_options.ServerPassword is { Length: > 0 } password)
+        {
+            SendNow("PASS", password);
+        }
+
+        SendNow("NICK", Nick);
+        SendNow("USER", OneWord(_options.UserName, "applecat"), "0", "*", OneLine(_options.RealName, _options.Nick));
+    }
+
+    /// <summary>Goes on without what the server should have said by now. Call it every few seconds until it lets us in.</summary>
+    public ImmutableArray<SessionEffect> TickWhileConnecting()
+    {
+        if (_heldSince is { } held && _options.Clock.GetElapsedTime(held) >= CapabilitiesWithin)
+        {
+            Introduce();
+        }
+
+        if (!IsRegistered && _login is not null && _options.Clock.GetElapsedTime(_loginAt) >= LoginStepWithin)
+        {
+            // The services are gone, or are busy for longer than anyone would wait.
+            BreakOffLogin();
+            LoginFailed(LoginFailure.Unavailable, "The server didn't answer the login.", Now);
+            EndNegotiationIfDone(Now);
+        }
+
+        return Take();
+    }
+
+    private void BreakOffLogin()
+    {
+        (_login, _isBrokenOff) = (null, true);
+        SendNow("AUTHENTICATE", "*");
+    }
+
     private void Capabilities(IrcMessage message, DateTimeOffset time)
     {
         var names = message.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -81,6 +138,11 @@ internal sealed partial class IrcSession
                 if (message.Parameters.Length < 4 || message[2] != "*")
                 {
                     _listed = true;
+                    if (_heldSince is not null && !_isEnding)
+                    {
+                        Introduce();
+                    }
+
                     Request();
                     EndNegotiationIfDone(time);
                 }
@@ -153,6 +215,11 @@ internal sealed partial class IrcSession
             var equals = entry.IndexOf('=', StringComparison.Ordinal);
             var name = equals < 0 ? entry : entry[..equals];
             var value = equals < 0 ? "" : entry[(equals + 1)..];
+            if (_offered.Count >= MostOffered && !_offered.ContainsKey(name))
+            {
+                continue;
+            }
+
             _offered[name] = value;
             if (name == "sts")
             {
@@ -207,6 +274,11 @@ internal sealed partial class IrcSession
         if (_offered.ContainsKey(OldServerTime) && !_offered.ContainsKey("server-time") && !_enabled.Contains(OldServerTime))
         {
             wanted.Add(OldServerTime);
+        }
+
+        if (_offered.ContainsKey(OldReadMarker) && !_offered.ContainsKey(ReadMarker) && !_enabled.Contains(OldReadMarker))
+        {
+            wanted.Add(OldReadMarker);
         }
 
         if (_offered.ContainsKey("draft/chathistory"))
@@ -398,6 +470,7 @@ internal sealed partial class IrcSession
         }
 
         _challenge = "";
+        _loginAt = _options.Clock.GetTimestamp();
         _methodsTried.Add(_login.Mechanism);
         SendNow("AUTHENTICATE", _login.Mechanism);
     }
@@ -409,6 +482,8 @@ internal sealed partial class IrcSession
             return;
         }
 
+        // The server is done with any login before this one.
+        (_loginAt, _isBrokenOff) = (_options.Clock.GetTimestamp(), false);
         if (part != "+")
         {
             _challenge += part;
@@ -425,11 +500,18 @@ internal sealed partial class IrcSession
         {
             answer = _login.Respond(Convert.FromBase64String(_challenge));
         }
+        catch (SaslException e) when (e.IsRefusal)
+        {
+            var tried = _login.Mechanism;
+            BreakOffLogin();
+            TryNextLogin(tried, e.Message, time);
+            return;
+        }
         catch (Exception e) when (e is SaslException or FormatException)
         {
-            _login = null;
-            SendNow("AUTHENTICATE", "*");
+            BreakOffLogin();
             LoginFailed(LoginFailure.ServerNotProven, e.Message, time);
+            EndNegotiationIfDone(time);
             return;
         }
 
@@ -458,6 +540,7 @@ internal sealed partial class IrcSession
         if (!proven)
         {
             LoginFailed(LoginFailure.ServerNotProven, detail, time);
+            EndNegotiationIfDone(time);
             return;
         }
 
@@ -473,15 +556,30 @@ internal sealed partial class IrcSession
         EndNegotiationIfDone(time);
     }
 
-    private void LoginRefused(string detail, DateTimeOffset time)
+    private void LoginRefused(string code, string detail, DateTimeOffset time)
     {
-        if (_login is null)
+        if (_login is null || (_isBrokenOff && code is "904" or "906"))
         {
+            // The end of a login that we broke off. It mustn't end one begun since.
+            return;
+        }
+
+        if (code == "906" || (code == "904" && IsServicesTrouble(detail)))
+        {
+            // The services are away or didn't answer. That says nothing about the password.
+            _login = null;
+            LoginFailed(LoginFailure.Unavailable, detail, time);
+            EndNegotiationIfDone(time);
             return;
         }
 
         var tried = _login.Mechanism;
         _login = null;
+        TryNextLogin(tried, detail, time);
+    }
+
+    private void TryNextLogin(string tried, string detail, DateTimeOffset time)
+    {
         var hadList = _offered.GetValueOrDefault("sasl", "").Length > 0;
         if (!hadList && !_methodsNamed.Contains(tried, StringComparer.OrdinalIgnoreCase))
         {
@@ -503,6 +601,9 @@ internal sealed partial class IrcSession
         EndNegotiationIfDone(time);
     }
 
+    private static bool IsServicesTrouble(string detail) =>
+        detail.Contains("disconnected", StringComparison.OrdinalIgnoreCase) || detail.Contains("timed out", StringComparison.OrdinalIgnoreCase);
+
     private void LoginFailed(LoginFailure failure, string detail, DateTimeOffset time)
     {
         _loginSettled = true;
@@ -512,7 +613,7 @@ internal sealed partial class IrcSession
         {
             _isEnding = true;
             _effects.Add(new EndEffect(
-                failure == LoginFailure.NotOffered ? SessionEnd.LoginUnavailable : SessionEnd.LoginFailed, detail));
+                failure is LoginFailure.NotOffered or LoginFailure.Unavailable ? SessionEnd.LoginUnavailable : SessionEnd.LoginFailed, detail));
         }
     }
 
@@ -535,6 +636,7 @@ internal sealed partial class IrcSession
             // may be another one, but our channels follow on their own.
             _rulesAreStale = _watchingIsStale = true;
             _online.Clear();
+            _notWatched.Clear();
             if (message[0].Length > 0 && !IsMe(message[0]))
             {
                 ChangedNick(new IrcSource(Nick), message[0], time);
@@ -598,6 +700,8 @@ internal sealed partial class IrcSession
             // Quiet when only we wanted it, or when it is an old answer from before we got in.
             if (_nickAskedFor is not null)
             {
+                // The user knows that it didn't work. Getting it an hour later would be a surprise.
+                _wantedNick = _nickWantedBefore;
                 Raise(new NickRefusedEvent(_nickAskedFor, null, message.Last), time);
             }
 
@@ -635,6 +739,9 @@ internal sealed partial class IrcSession
 
     private bool _isRegaining;
     private string? _nickAskedFor;
+
+    /// <summary>The nick to get back again when the server refuses the one asked for.</summary>
+    private string _nickWantedBefore = "";
 
     private bool NeedsNick => IsReady && !IsBouncer && !Same(Nick, _wantedNick)
 

@@ -20,7 +20,11 @@ using System.Text;
 namespace AppleCat.Irc.Sasl;
 
 /// <summary>A login that can't go on, such as a server that failed to prove it knows the password.</summary>
-internal sealed class SaslException(string message) : Exception(message);
+internal sealed class SaslException(string message, bool isRefusal = false) : Exception(message)
+{
+    /// <summary>The server didn't like what we sent, rather than the other way round.</summary>
+    public bool IsRefusal => isRefusal;
+}
 
 /// <summary>One attempt at logging in: answers each challenge from the server.</summary>
 internal abstract class SaslExchange

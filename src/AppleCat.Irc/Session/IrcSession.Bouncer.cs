@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Immutable;
+using System.Globalization;
 using AppleCat.Irc.Protocol;
 
 namespace AppleCat.Irc.Session;
@@ -127,6 +128,61 @@ internal sealed partial class IrcSession
 
         _bouncerNetworks[id] = known = new BouncerNetwork(id, attributes.ToImmutable());
         Raise(new BouncerNetworkEvent(known, IsRemoved: false), time);
+    }
+
+    // ---- Client certificates that soju takes as a login.
+
+    private const string PinnedCertificates = "soju.im/client-cert";
+
+    /// <summary>Asks for this connection's certificate to be taken as a login (CREATE), for the ones that are (LIST), or to drop one (DELETE).</summary>
+    public (long Id, ImmutableArray<SessionEffect> Effects) AskCertificates(string command, string? about)
+    {
+        if (!Has(PinnedCertificates))
+        {
+            throw NotOffered();
+        }
+
+        return Ask(
+            about is null ? new IrcMessage("CLIENTCERT", command) : new IrcMessage("CLIENTCERT", command, about),
+            command == "LIST" ? PinnedCertificates : "", null);
+    }
+
+    private void HandlePinnedCertificate(IrcMessage message, DateTimeOffset time)
+    {
+        var command = message[0].ToUpperInvariant();
+        IrcEvent? told = command switch
+        {
+            "CREATE" => new CertificatePinnedEvent(),
+            "DELETE" => new CertificateUnpinnedEvent(NullIfEmpty(message[1])),
+            "LIST" when _gathering is not null && message[1].Length > 0 => ReadCertificate(message),
+            _ => null,
+        };
+        if (told is null)
+        {
+            return;
+        }
+
+        Raise(told, time);
+        if (command != "LIST" && _questions.TryPeek(out var question) && question.AskedAt is not null
+            && question.Message.Command == "CLIENTCERT" && question.Message[0] == command)
+        {
+            Answer([told], isEnd: true);
+        }
+    }
+
+    private static PinnedCertificateEvent ReadCertificate(IrcMessage message)
+    {
+        // Each is one parameter, with the escapes of tags.
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in message.Parameters.Skip(2).SelectMany(IrcMessage.ParseAttributes))
+        {
+            facts[name] = value;
+        }
+
+        var isTime = DateTimeOffset.TryParse(
+            facts.GetValueOrDefault("time"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var usedAt);
+        return new PinnedCertificateEvent(new PinnedCertificate(
+            message[1], NullIfEmpty(facts.GetValueOrDefault("name")), isTime ? usedAt : null, NullIfEmpty(facts.GetValueOrDefault("ip"))));
     }
 
     private void Registered(IrcMessage message, DateTimeOffset time)

@@ -248,7 +248,7 @@ public sealed class BouncerAndDraftTests
         t.Do(t.Session.AskHistory("#a", HistoryRange.After, point, 10).Effects);
 
         // From the start of the second, for a store that keeps no smaller part of it.
-        Assert.Equal("CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:04.999Z 10", t.Sent[^1]);
+        Assert.Equal("@label=q1 CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:04.999Z 10", t.Sent[^1]);
         t.Clock.Advance(TimeSpan.FromSeconds(61));
         t.Do(t.Session.Tick());
         Assert.Equal("TIMEOUT", Assert.IsType<AnswerEffect>(Assert.Single(t.Others)).Code);
@@ -593,7 +593,7 @@ public sealed class BouncerAndDraftTests
     {
         var t = Tester.Ready(Modern);
         t.Do(t.Session.AskHistory("#a", HistoryRange.Before, new HistoryPoint(new DateTimeOffset(2026, 12, 25, 10, 0, 5, 250, TimeSpan.Zero)), 10).Effects);
-        Assert.Equal("CHATHISTORY BEFORE #a timestamp=2026-12-25T10:00:05.250Z 10", t.Sent[^1]);
+        Assert.Equal("@label=q1 CHATHISTORY BEFORE #a timestamp=2026-12-25T10:00:05.250Z 10", t.Sent[^1]);
     }
 
     [Fact]
@@ -748,18 +748,19 @@ public sealed class BouncerAndDraftTests
         [
             "PRIVMSG", "NOTICE", "TAGMSG", "JOIN", "PART", "QUIT", "NICK", "KICK", "TOPIC", "MODE", "REDACT", "MARKREAD", "RENAME", "BOUNCER",
             "REGISTER", "VERIFY", "PERSISTENCE", "CHATHISTORY", "FAIL", "BATCH", "BATCH", "BATCH", "ACK", "PONG", "001", "005", "263", "303",
-            "315", "322", "352", "354", "366", "353", "376", "404", "433", "437", "601", "604", "730", "731",
+            "CLIENTCERT", "READ", "METADATA", "WALLOPS", "AUTHENTICATE", "400", "421", "470", "477", "734", "512", "774", "311", "312", "318",
+            "324", "906", "315", "322", "352", "354", "366", "353", "376", "404", "433", "437", "601", "604", "730", "731",
         ];
         string[] words =
         [
             "#a", "#b", "me", "ann", "*", "", "+1", "-1", "+2", "-2", "chathistory", "draft/multiline", "draft/chathistory-targets",
             "soju.im/search", "netsplit", "TARGETS", "NETWORK", "42", "a=b;c;=;state=x", "timestamp=2026-12-25T10:00:00.000Z", "timestamp=",
-            "+o-v", "717", "BATCH", "CHATHISTORY", "SUCCESS", "\u0001ACTION x\x01", "@#a", "MONITOR=0", "WATCH", "CASEMAPPING=ascii", "PREFIX=",
+            "+o-v", "+k", "NICK", "SUB", "SYNC", "CREATE", "LIST", "EXTBAN=~,q", "MODES=", "labeled-response", "netjoin", "717", "BATCH", "CHATHISTORY", "SUCCESS", "\u0001ACTION x\x01", "@#a", "MONITOR=0", "WATCH", "CASEMAPPING=ascii", "PREFIX=",
             "NICKLEN=0", "CHATHISTORY=-5", "MSGREFTYPES=", "CLIENTTAGDENY=*",
         ];
         string[] tags =
         [
-            "", "", "@batch=1 ", "@batch=2 ", "@batch=1;msgid=x;+reply=y;+draft/react=z ", "@+typing=active ", "@label=s1 ", "@label=s2;batch=1 ",
+            "", "", "@batch=1 ", "@batch=2 ", "@batch=1;msgid=x;+reply=y;+draft/react=z ", "@+typing=active ", "@label=s1 ", "@label=s2;batch=1 ", "@label=q1 ", "@label=q2;batch=2 ",
             "@time=2026-12-25T10:00:00.000Z;draft/chathistory-end ", "@time=nonsense;batch=2;draft/multiline-concat ", "@+channel-context=#a ",
         ];
         for (var i = 0; i < 20_000; i++)

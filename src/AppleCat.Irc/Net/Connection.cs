@@ -36,6 +36,15 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public Channel<OutgoingLine> Outbox { get; } =
         Channel.CreateUnbounded<OutgoingLine>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
 
+    /// <summary>Lines from the server that may still wait to be dealt with. Past that, it has to wait.</summary>
+    public SemaphoreSlim Room { get; } = new(2000);
+
+    /// <summary>We are the slow ones, so silence doesn't mean that the server is gone.</summary>
+    public bool IsHeldBack { get; set; }
+
+    /// <summary>Channels that let in only those with an account, and whether that was tried again after logging in.</summary>
+    public Dictionary<string, bool> NeedAccount { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Where it goes, which later settings don't change.</summary>
     public required string Host { get; init; }
 

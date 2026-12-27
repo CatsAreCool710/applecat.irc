@@ -177,6 +177,87 @@ public sealed class SharingTests
         Assert.Equal(("INSECURE", false), (insecure.Code, sawLogin));
     }
 
+    /// <summary>A web server that says what it is told to, and then holds the connection open.</summary>
+    private static async Task<(Uri Place, Task<string> Asked)> Raw(string answer, CancellationToken stop)
+    {
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var place = new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/upload");
+        await Task.Yield();
+        return (place, Task.Run(async () =>
+        {
+            using (listener)
+            {
+                var all = "";
+                while (true)
+                {
+                    using var client = await listener.AcceptTcpClientAsync(stop);
+                    var stream = client.GetStream();
+                    var buffer = new byte[8192];
+                    var text = "";
+                    while (!text.Contains("the file", StringComparison.Ordinal) && await stream.ReadAsync(buffer, stop) is > 0 and var count)
+                    {
+                        text += Encoding.UTF8.GetString(buffer, 0, count);
+                        if (text.StartsWith("OPTIONS", StringComparison.Ordinal))
+                        {
+                            await stream.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"u8.ToArray(), stop);
+                            break;
+                        }
+                    }
+
+                    all += text;
+                    if (text.StartsWith("POST", StringComparison.Ordinal))
+                    {
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(answer), stop);
+                        _ = await stream.ReadAtLeastAsync(buffer, 1, throwOnEndOfStream: false, stop);
+                        return all;
+                    }
+                }
+            }
+        }, stop));
+    }
+
+    [Fact]
+    public async Task Does_not_wait_for_an_answer_without_end()
+    {
+        var stop = TestContext.Current.CancellationToken;
+        using var content = new MemoryStream("the file"u8.ToArray());
+
+        // It promises far more than it sends. The link is known by then.
+        var (place, asked) = await Raw("HTTP/1.1 201 Created\r\nLocation: /1\r\nContent-Length: 99999999999\r\n\r\nx", stop);
+        var link = await FileUpload.SendAsync(place, Settings("localhost"), false, content, "a", "text/plain", stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+        Assert.Equal(new Uri(place, "/1"), link);
+        Assert.Contains("Authorization: Basic", await asked);
+
+        // This one never says anything.
+        using var again = new MemoryStream("the file"u8.ToArray());
+        (place, asked) = await Raw("", stop);
+        var silent = await Assert.ThrowsAsync<RequestFailedException>(() => FileUpload.SendAsync(
+            place, Settings("localhost"), false, again, "a", "text/plain", stop, TimeSpan.FromMilliseconds(300)).WaitAsync(TimeSpan.FromSeconds(10), stop));
+        Assert.Equal("TIMEOUT", silent.Code);
+        await asked;
+    }
+
+    [Fact]
+    public async Task Sends_no_password_to_another_computer_without_encryption()
+    {
+        // The proxy makes it another computer, whatever its name.
+        var stop = TestContext.Current.CancellationToken;
+        var (proxy, asked) = await Raw("HTTP/1.1 401 No\r\nContent-Length: 0\r\n\r\n", stop);
+        var settings = new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            Login = new LoginDetails { Account = "ann", Password = "pw" },
+            Proxy = new ProxySettings { Kind = ProxyKind.Http, Host = "127.0.0.1", Port = proxy.Port },
+        };
+        using var content = new MemoryStream("the file"u8.ToArray());
+        var refused = await Assert.ThrowsAsync<RequestFailedException>(() =>
+            FileUpload.SendAsync(new Uri("http://irc.test/upload"), settings, false, content, "a", "text/plain", stop));
+        Assert.Equal("INSECURE", refused.Code);
+        Assert.DoesNotContain("Authorization", await asked);
+    }
+
     [Theory]
     [InlineData("irc.example.org", true)]
     [InlineData("files.irc.example.org", true)]

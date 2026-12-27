@@ -71,7 +71,7 @@ internal sealed class ScramExchange : SaslExchange
         if (parts.Length < 3 || !parts[0].StartsWith("r=", StringComparison.Ordinal)
             || !parts[1].StartsWith("s=", StringComparison.Ordinal) || !parts[2].StartsWith("i=", StringComparison.Ordinal))
         {
-            throw new SaslException("The server's login challenge makes no sense.");
+            throw new SaslException("Invalid SASL reply from the server.");
         }
 
         var nonce = parts[0][2..];
@@ -108,7 +108,7 @@ internal sealed class ScramExchange : SaslExchange
         var first = serverFinal.Split(',')[0];
         if (first.StartsWith("e=", StringComparison.Ordinal))
         {
-            throw new SaslException("The server refused the login: " + first[2..]);
+            throw new SaslException("The server refused the login: " + first[2..], isRefusal: true);
         }
 
         if (!first.StartsWith("v=", StringComparison.Ordinal)
@@ -132,7 +132,7 @@ internal sealed class ScramExchange : SaslExchange
         }
         catch (FormatException)
         {
-            throw new SaslException("The server's login challenge makes no sense.");
+            throw new SaslException("Invalid SASL reply from the server.");
         }
     }
 

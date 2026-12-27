@@ -1,0 +1,769 @@
+// AppleCat.Irc, an IRC library for .NET
+// Copyright (C) 2026 Jeremiah Ticket
+//
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+// PARTICULAR PURPOSE. See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// this program. If not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Immutable;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Text;
+using AppleCat.Irc.Dcc;
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
+using AppleCat.Irc.Session;
+using AppleCat.Irc.Text;
+
+namespace AppleCat.Irc.Tests;
+
+/// <summary>What looking the whole library over again brought up.</summary>
+public sealed class AuditTests
+{
+    private const string Caps = "batch message-tags server-time labeled-response draft/chathistory";
+
+    private static CancellationToken Stop => TestContext.Current.CancellationToken;
+
+    private static LoginDetails Login(bool optional = false) => new() { Account = "acc", Password = "pw", IsOptional = optional };
+
+    private static SessionEnd End(Tester t) => Assert.IsType<EndEffect>(Assert.Single(t.Others)).Reason;
+
+    private static async Task<PretendConnection> Arrive(Pretend p, string capabilities = Caps, string rules = "CHANTYPES=#")
+    {
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send($":s CAP * LS :{capabilities}", $":s CAP * ACK :{capabilities}", ":s 001 me :Hi", $":s 005 me {rules} :ok", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        return server;
+    }
+
+    // ---- Logging in.
+
+    [Theory]
+    [InlineData(":s 906 * :SASL authentication aborted")]
+    [InlineData(":s 904 * :SASL authentication failed: login server is currently disconnected")]
+    [InlineData(":s 904 * :SASL authentication timed out")]
+    public void Services_that_are_away_say_nothing_about_the_password(string reply)
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", reply);
+        Assert.Equal(LoginFailure.Unavailable, t.One<LoginFailedEvent>().Failure);
+        Assert.Equal(SessionEnd.LoginUnavailable, End(t));
+
+        t = new Tester(Login(optional: true));
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", reply);
+        Assert.Contains("CAP END", t.Sent);
+    }
+
+    private static string Encode(string text) => "AUTHENTICATE " + Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+
+    private static string Nonce(Tester t)
+    {
+        var first = Encoding.UTF8.GetString(Convert.FromBase64String(t.Sent[^1]["AUTHENTICATE ".Length..]));
+        return first[(first.IndexOf("r=", StringComparison.Ordinal) + 2)..];
+    }
+
+    [Fact]
+    public void Goes_on_without_an_optional_login_that_went_wrong()
+    {
+        var t = new Tester(Login(optional: true));
+        t.Server(":s CAP * LS :sasl=SCRAM-SHA-256", ":s CAP * ACK :sasl", "AUTHENTICATE +", Encode("nonsense"));
+        Assert.Equal(LoginFailure.ServerNotProven, t.One<LoginFailedEvent>().Failure);
+        Assert.Equal(["AUTHENTICATE *", "CAP END"], t.Sent[^2..]);
+
+        t = new Tester(Login(optional: true));
+        t.Server(":s CAP * LS :sasl=SCRAM-SHA-256", ":s CAP * ACK :sasl", "AUTHENTICATE +", ":s 903 * :ok");
+        Assert.Equal("CAP END", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Tries_the_next_method_when_the_server_refuses_inside_the_exchange()
+    {
+        var t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl=SCRAM-SHA-256,PLAIN", ":s CAP * ACK :sasl", "AUTHENTICATE +");
+        t.Server(Encode($"r={Nonce(t)}more,s=c2FsdHNhbHQ=,i=4096"), Encode("e=unknown-user"));
+        Assert.Equal(["AUTHENTICATE *", "AUTHENTICATE PLAIN"], t.Sent[^2..]);
+
+        // The end of the first one must not end the second.
+        t.Server(":s 906 * :aborted", "AUTHENTICATE +", ":s 904 * :failed");
+        Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+
+        t = new Tester(Login());
+        t.Server(":s CAP * LS :sasl=SCRAM-SHA-256", ":s CAP * ACK :sasl", "AUTHENTICATE +");
+        t.Server(Encode($"r={Nonce(t)}more,s=c2FsdHNhbHQ=,i=4096"), Encode("e=invalid-proof"));
+        Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_login_that_is_never_answered_does_not_hang(bool optional)
+    {
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", Login = Login(optional) });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl");
+        await server.Expect("AUTHENTICATE PLAIN");
+        await p.Pass(25);
+        Assert.DoesNotContain("AUTHENTICATE *", server.Received());
+        await p.Pass(12);
+        if (optional)
+        {
+            await server.Expect("CAP END");
+        }
+        else
+        {
+            var lost = await p.Next<DisconnectedEvent>();
+            Assert.Equal(DisconnectReason.LoginUnavailable, lost.Reason);
+            Assert.NotNull(lost.RetryIn);
+        }
+    }
+
+    // ---- The server's password.
+
+    private static NetworkSettings Open(string host = "irc.test") =>
+        new() { Host = host, Nick = "me", UseTls = false, Port = 6667, ServerPassword = "secret" };
+
+    [Fact]
+    public async Task Holds_the_server_password_until_no_secure_port_is_named()
+    {
+        await using var p = new Pretend(Open());
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("CAP LS");
+        await p.Settle();
+        Assert.Empty(server.Received());
+        server.Send(":s CAP * LS :sts=port=6697");
+        var secure = await p.Accept();
+        Assert.Equal((6697, true), (secure.Options.Port, secure.Options.UseTls));
+        Assert.Equal("PASS secret", await secure.Expect("PASS"));
+        Assert.DoesNotContain("PASS secret", server.Received());
+    }
+
+    [Theory]
+    [InlineData(":s CAP * LS :batch", 0)]
+    [InlineData(":s 421 * CAP :Unknown command", 0)]
+    [InlineData("PING :1", 11)]
+    public async Task Sends_the_server_password_where_there_is_no_secure_port(string answer, int seconds)
+    {
+        await using var p = new Pretend(Open());
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("CAP LS");
+        server.Send(answer);
+        await p.Pass(seconds);
+        Assert.Equal("PASS secret", await server.Expect("PASS"));
+        await server.Expect("NICK me");
+        await server.Expect("USER");
+    }
+
+    [Fact]
+    public async Task Sends_the_server_password_at_once_on_this_computer()
+    {
+        await using var p = new Pretend(Open("127.0.0.1"));
+        p.Network.Connect();
+        await (await p.Accept()).Expect("PASS secret");
+    }
+
+    // ---- Nicks and accounts.
+
+    [Theory]
+    [InlineData(":s 433 me2 cat :in use")]
+    [InlineData(":s 400 me2 NICK :You must use your account name as your nickname")]
+    [InlineData(":s FAIL NICK NICKNAME_RESERVED cat :Reserved")]
+    public void A_nick_that_was_refused_is_not_wanted_later(string refusal)
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 376 me2 :End", ":me2!u@h JOIN #a", ":me!x@y JOIN #a", ":cat!x@y JOIN #a");
+        t.Do(t.Session.ChangeNick("dog"));
+        t.Do(t.Session.ChangeNick("cat"));
+        t.Server(refusal);
+        Assert.Equal("cat", t.Events.OfType<NickRefusedEvent>().Last().Nick);
+        t.Clear();
+        t.Server(":cat!x@y QUIT :bye");
+        Assert.Empty(t.Sent);
+
+        // The one from before is still wanted.
+        t.Server(":me!x@y QUIT :bye");
+        Assert.Equal(["NICK me"], t.Sent);
+    }
+
+    [Fact]
+    public void Hears_of_our_own_account_like_anyone_elses()
+    {
+        var t = Tester.Ready("account-notify extended-join");
+        t.Server(":me!u@h JOIN #a acc :Me");
+        Assert.Equal("acc", t.One<OwnAccountChangedEvent>().Account);
+        t.Server(":me!u@h ACCOUNT *", ":me!u@h ACCOUNT other");
+        Assert.Equal(["acc", null, "other"], t.Events.OfType<OwnAccountChangedEvent>().Select(a => a.Account));
+    }
+
+    // ---- What we say.
+
+    [Fact]
+    public void Our_own_message_to_operators_is_in_the_channel()
+    {
+        var t = Tester.Ready("", "STATUSMSG=@+");
+        t.Server(":me!u@h JOIN #A");
+        t.Say("@#a", "hello");
+        Assert.Equal(("#A", "@"), (t.One<MessageQueuedEvent>().Conversation, t.One<MessageQueuedEvent>().OnlyFor));
+        Assert.Equal(("#A", "@"), (t.One<MessageEvent>().Conversation, t.One<MessageEvent>().OnlyFor));
+        t.Server(":s 404 me #a :Cannot send");
+        t.One<SendFailedEvent>();
+    }
+
+    // ---- Answers.
+
+    [Fact]
+    public void An_answer_to_whowas_is_no_whois()
+    {
+        var t = Tester.Ready();
+        t.Server(
+            ":s 314 me ann u h * :Ann", ":s 312 me ann s.net :yesterday", ":s 330 me ann acc :was logged in as", ":s 369 me ann :End",
+            ":s 301 me ann :lunch");
+        Assert.Equal(["314", "312", "330", "369"], t.Events.OfType<ServerReplyEvent>().Select(r => r.Code));
+        Assert.Equal("lunch", t.One<AwayReplyEvent>().Reason);
+        t.Server(":s 311 me ann u h * :Ann", ":s 312 me ann s.net :here", ":s 301 me ann :lunch", ":s 318 me ann :End");
+        Assert.Equal(("s.net", "lunch"), (t.One<WhoisEvent>().Server, t.One<WhoisEvent>().AwayReason));
+    }
+
+    [Fact]
+    public void Says_who_sent_a_wallops()
+    {
+        var t = Tester.Ready();
+        t.Server(":oper!o@h WALLOPS :Restarting soon", ":s.net GLOBOPS");
+        var told = t.Events.OfType<ServerReplyEvent>().ToList();
+        Assert.Equal(("WALLOPS", "oper", "Restarting soon"), (told[0].Code, told[0].Source!.Name, told[0].Text));
+        Assert.Empty(told[0].Context);
+    }
+
+    [Fact]
+    public void A_list_of_names_without_us_does_not_take_us_out()
+    {
+        var t = Tester.Ready();
+        t.Server(":me!u@h JOIN #a", ":bob!u@h JOIN #a", ":s 353 me = #a :ann", ":s 366 me #a :End");
+        Assert.Equal(["ann", "me"], t.Session.Snapshot("#a")!.Members.Select(m => m.User.Nick).Order());
+    }
+
+    [Theory]
+    [InlineData("448")]
+    [InlineData("500")]
+    [InlineData("524")]
+    public void More_ways_to_be_kept_out(string code)
+    {
+        var t = Tester.Ready();
+        t.Server($":s {code} me #a :No");
+        Assert.Equal((code, "#a"), (t.One<JoinFailedEvent>().Code, t.One<JoinFailedEvent>().Channel));
+    }
+
+    [Fact]
+    public void Says_where_a_channel_sent_us()
+    {
+        var t = Tester.Ready();
+        t.Server(":s 470 me #a ##a :Forwarding to another channel");
+        Assert.Equal(("#a", "##a"), (t.One<ChannelForwardedEvent>().Channel, t.One<ChannelForwardedEvent>().To));
+        Assert.Empty(t.Events.OfType<JoinFailedEvent>());
+    }
+
+    [Fact]
+    public void Marks_those_who_come_back_after_a_split()
+    {
+        var t = Tester.Ready("batch");
+        t.Server(
+            ":me!u@h JOIN #a", ":s BATCH +1 netjoin a.net b.net", "@batch=1 :ann!u@h JOIN #a", ":s BATCH -1", ":bob!u@h JOIN #a");
+        Assert.Equal([false, true, false], t.Events.OfType<JoinedEvent>().Select(j => j.IsNetjoin));
+    }
+
+    [Fact]
+    public void Asks_about_those_the_server_has_no_room_to_watch()
+    {
+        var t = Tester.Ready("", "MONITOR=5");
+        t.Do(t.Session.WatchFor(["ann", "bob", "cat"]));
+        t.Clear();
+        t.Server(":s 734 me 5 bob,cat :Monitor list is full.");
+        Assert.Equal(["ISON :bob cat"], t.Sent);
+        t.Server(":s 303 me :bob");
+        Assert.Equal([("bob", true), ("cat", false)], t.Events.OfType<PresenceEvent>().Select(p => (p.Nick, p.IsOnline)));
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["ISON :bob cat"], t.Sent);
+        Assert.Empty(t.Events);
+
+        // One that the user asked for themself is theirs to hear of.
+        t.Server(":s 734 me 5 dog :Monitor list is full.");
+        t.One<ServerReplyEvent>();
+
+        t = Tester.Ready("", "WATCH=5");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 512 me ann :Maximum size for WATCH-list is 5 entries");
+        Assert.Equal("ISON ann", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Asks_again_for_facts_when_the_server_is_less_busy()
+    {
+        var t = Tester.Ready("batch draft/metadata-2");
+        t.Server(":s 774 me #big 4", ":s 774 me #other");
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(5));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["METADATA #big SYNC"], t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(6));
+        t.Do(t.Session.Tick());
+        t.Do(t.Session.Tick());
+        Assert.Equal(["METADATA #big SYNC", "METADATA #other SYNC"], t.Sent);
+    }
+
+    // ---- History.
+
+    [Fact]
+    public void A_late_answer_is_not_the_next_ones()
+    {
+        var t = Tester.Ready(Caps);
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        t.Clear();
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 20).Effects);
+        Assert.Equal("@label=q2 CHATHISTORY LATEST #a * 20", Assert.Single(t.Sent));
+        t.Server("@label=q1 :s BATCH +1 chathistory #a", ":s BATCH -1", "@label=q1 :s FAIL CHATHISTORY MESSAGE_ERROR #a :No");
+        Assert.Empty(t.Others);
+        t.Server(
+            "@label=q2 :s BATCH +2 labeled-response", "@batch=2 :s BATCH +3 chathistory #a",
+            "@batch=3;time=2026-12-25T10:00:00.000Z :ann!u@h PRIVMSG #a :old", "@batch=2 :s BATCH -3", ":s BATCH -2");
+        var answer = Assert.IsType<AnswerEffect>(Assert.Single(t.Others));
+        Assert.Equal((2, "old", false), (answer.Id, Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text, answer.IsEnd));
+    }
+
+    private static string Old(string time, string text) => $"@batch=1;time=2026-12-25T{time}Z :ann!u@h PRIVMSG #a :{text}";
+
+    private static async Task<HistoryPage> Before(string time, params string[][] pages)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await Arrive(p);
+        var point = new HistoryPoint(DateTimeOffset.Parse($"2026-12-25T{time}Z", System.Globalization.CultureInfo.InvariantCulture));
+        var asked = p.Network.GetHistoryAsync("#a", HistoryRange.Before, point, 10);
+        foreach (var page in pages)
+        {
+            Assert.EndsWith($"timestamp=2026-12-25T{page[0]}Z 10", await server.Expect("CHATHISTORY BEFORE #a"));
+            server.Send([$"@label={server.LastLabel} :s BATCH +1 chathistory #a", .. page[1..], ":s BATCH -1"]);
+        }
+
+        var found = await asked.WaitAsync(TimeSpan.FromSeconds(5), Stop);
+        Assert.Empty(server.Received());
+        return found;
+    }
+
+    private static string[] Texts(HistoryPage page) => [.. page.Events.OfType<MessageEvent>().Select(m => m.Text)];
+
+    [Fact]
+    public async Task History_before_a_time_loses_nothing_of_that_second()
+    {
+        // This server keeps whole seconds, so the line from the same second may be an earlier one.
+        var page = await Before("10:00:05.000", ["10:00:06.000", Old("10:00:04.000", "a"), Old("10:00:05.000", "b")]);
+        Assert.Equal(["a", "b"], Texts(page));
+        Assert.False(page.IsEnd);
+
+        page = await Before("10:00:05.250", ["10:00:06.000", Old("10:00:05.100", "a"), Old("10:00:05.250", "b"), Old("10:00:05.900", "c")]);
+        Assert.Equal(["a"], Texts(page));
+    }
+
+    [Fact]
+    public async Task History_before_a_time_comes_to_an_end()
+    {
+        // Nothing gets older, so asking again from the oldest would never stop.
+        var same = Old("10:00:05.000", "b");
+        var page = await Before("10:00:05.000", ["10:00:06.000", same], ["10:00:05.000"]);
+        Assert.Equal((1, true), (page.Events.Length, page.IsEnd));
+
+        // Unless that second was only too full for one page.
+        page = await Before("10:00:05.250", ["10:00:06.000", Old("10:00:05.900", "c")], ["10:00:05.250", Old("10:00:03.000", "a")]);
+        Assert.Equal(["a"], Texts(page));
+        Assert.False(page.IsEnd);
+    }
+
+    // ---- Channels and keys.
+
+    [Fact]
+    public void Tells_of_a_channels_key()
+    {
+        var t = Tester.Ready();
+        t.Server(
+            ":me!u@h JOIN #a", ":s 324 me #a +ntk *", ":s 324 me #a +kl 5", ":s 324 me #a +nk one", ":s 324 me #a +nk one",
+            ":ann!u@h MODE #a +ok bob two", ":ann!u@h MODE #a -k two", ":s 324 me #other +k three");
+        Assert.Equal(["one", "two", null], t.Events.OfType<ChannelKeyChangedEvent>().Select(k => k.Key));
+    }
+
+    [Fact]
+    public async Task Comes_back_with_the_new_key()
+    {
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", Channels = [new("#a", "one")] });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #a one");
+        server.Send(":me!u@h JOIN #a", ":ann!u@h MODE #a -k one", ":ann!u@h MODE #a +k two");
+        await p.Next<ChannelKeyChangedEvent>(k => k.Key == "two");
+        server.Hang();
+        await p.AcceptLater().ContinueWith(async c =>
+        {
+            var again = await c;
+            await again.Expect("USER");
+            again.Send(":s CAP * LS :", ":s 001 me :Hi", ":s 376 me :End");
+            Assert.Equal("JOIN #a two", await again.Expect("JOIN"));
+        }, Stop, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+    }
+
+    [Fact]
+    public async Task Tries_once_more_after_logging_in()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a", "#b"));
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #a,#b");
+        server.Send(":s 477 me #a :You need to be identified", ":me!u@h JOIN #b", ":s 900 me me!u@h acc :You are now logged in");
+        Assert.Equal("JOIN #a", await server.Expect("JOIN"));
+        server.Send(":s 477 me #a :You need to be identified", ":s 901 me me!u@h :Out", ":s 900 me me!u@h acc :In");
+        await p.Next<OwnAccountChangedEvent>(a => a.Account is null);
+        await p.Next<OwnAccountChangedEvent>();
+        await p.Settle();
+        Assert.Empty(server.Received());
+    }
+
+    // ---- soju.
+
+    [Fact]
+    public async Task Tells_older_sojus_what_was_read()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await Arrive(p, "soju.im/read");
+        p.Network.MarkRead("#a", new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero));
+        await p.Pass(6);
+        Assert.Equal("READ #a timestamp=2026-12-25T10:00:00.000Z", await server.Expect("READ"));
+        await p.Network.AskReadMarkerAsync("ann");
+        Assert.Equal("READ ann", await server.Expect("READ"));
+        server.Send(":s READ ann timestamp=2026-12-25T10:00:00.000Z");
+        Assert.Equal(10, (await p.Next<ReadMarkerEvent>()).ReadUpTo!.Value.Hour);
+
+        var both = new Tester();
+        both.Server(":s CAP * LS :draft/read-marker soju.im/read");
+        Assert.DoesNotContain(both.Sent, l => l.Contains("soju.im/read", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Has_soju_take_a_certificate_as_a_login()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await Arrive(p, "batch soju.im/client-cert");
+        var pinning = p.Network.PinCertificateAsync("My PC");
+        Assert.Equal("CLIENTCERT CREATE :My PC", await server.Expect("CLIENTCERT"));
+        server.Send(":s CLIENTCERT CREATE");
+        await pinning.WaitAsync(TimeSpan.FromSeconds(5), Stop);
+        await p.Next<CertificatePinnedEvent>();
+
+        var listing = p.Network.ListPinnedCertificatesAsync();
+        await server.Expect("CLIENTCERT LIST");
+        server.Send(
+            ":s BATCH +1 soju.im/client-cert", @"@batch=1 :s CLIENTCERT LIST ABCD name=My\sPC time=2026-12-25T10:00:00.000Z ip=127.0.0.1",
+            "@batch=1 :s CLIENTCERT LIST EF01", ":s BATCH -1");
+        Assert.Equal(
+            [new PinnedCertificate("ABCD", "My PC", new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero), "127.0.0.1"), new("EF01", null, null, null)],
+            await listing.WaitAsync(TimeSpan.FromSeconds(5), Stop));
+
+        var dropping = p.Network.UnpinCertificateAsync("ABCD");
+        await server.Expect("CLIENTCERT DELETE ABCD");
+        server.Send(":s CLIENTCERT DELETE ABCD");
+        await dropping.WaitAsync(TimeSpan.FromSeconds(5), Stop);
+        Assert.Equal("ABCD", (await p.Next<CertificateUnpinnedEvent>()).Fingerprint);
+
+        pinning = p.Network.PinCertificateAsync("My PC");
+        await server.Expect("CLIENTCERT CREATE");
+        server.Send(":s FAIL CLIENTCERT NOCERT CREATE :There is no certificate");
+        Assert.Equal("NOCERT", (await Assert.ThrowsAsync<RequestFailedException>(() => pinning)).Code);
+    }
+
+    // ---- Servers that mean harm.
+
+    [Fact]
+    public void Batches_inside_batches_have_a_limit()
+    {
+        var t = Tester.Ready("batch");
+        t.Server(":me!u@h JOIN #a", ":s BATCH +0 x");
+        for (var i = 1; i < 100_000; i++)
+        {
+            t.Server($"@batch={i - 1} :s BATCH +{i} x");
+        }
+
+        t.Server("@batch=99999 :ann!u@h PRIVMSG #a :deep", ":s BATCH -0");
+        Assert.Equal("deep", t.One<MessageEvent>().Text);
+    }
+
+    [Fact]
+    public void Batches_that_never_end_are_let_go_of()
+    {
+        var t = Tester.Ready("batch");
+        t.Server(":me!u@h JOIN #a");
+        for (var i = 0; i < 1000; i++)
+        {
+            t.Server($":s BATCH +{i} x", $"@batch={i} :ann!u@h PRIVMSG #a :{i}");
+        }
+
+        // The oldest had to make room, and nothing in them was lost.
+        Assert.Equal(Enumerable.Range(0, 800).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)), t.Events.OfType<MessageEvent>().Select(m => m.Text));
+        t.Clock.Advance(TimeSpan.FromSeconds(31));
+        t.Do(t.Session.Tick());
+        Assert.Equal(1000, t.Events.OfType<MessageEvent>().Count());
+
+        // The same name twice loses nothing either.
+        t.Clear();
+        t.Server(":s BATCH +same x", "@batch=same :ann!u@h PRIVMSG #a :one", ":s BATCH +same x", "@batch=same :ann!u@h PRIVMSG #a :two", ":s BATCH -same");
+        Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Select(m => m.Text));
+    }
+
+    [Fact]
+    public void Gathered_lists_have_a_limit()
+    {
+        var t = Tester.Ready();
+        for (var i = 0; i < 30_000; i++)
+        {
+            t.Server(":s 372 me :line", $":s 367 me #a mask{i}", $":s 367 me #{i} mask", $":s 311 me nick{i} u h * :x");
+        }
+
+        t.Server(":s 376 me :End", ":s 368 me #a :End");
+        Assert.Equal(5000, t.One<MessageOfTheDayEvent>().Lines.Length);
+        Assert.InRange(t.One<ChannelListEvent>().Entries.Length, 0, 20_000);
+    }
+
+    [Fact]
+    public async Task A_flood_has_to_wait_for_whoever_reads()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        const int Lines = 60_000;
+        server.Send([.. Enumerable.Range(0, Lines).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
+        for (var i = 0; i < 500 && p.Network.Events.Count < 50_000; i++)
+        {
+            await Task.Delay(10, Stop);
+        }
+
+        await Task.Delay(100, Stop);
+        Assert.InRange(p.Network.Events.Count, 50_000, 53_000);
+        Assert.InRange(server.Unread, 5000, 10_000);
+
+        // Waiting is no reason to think that the server is gone.
+        await p.Pass(200);
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+        await p.Next<MessageEvent>(m => m.Text == "59999");
+        Assert.Equal(Lines, p.Seen.OfType<MessageEvent>().Count());
+    }
+
+    [Fact]
+    public async Task Closing_during_a_flood_does_not_hang()
+    {
+        var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Send([.. Enumerable.Range(0, 60_000).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
+        await Task.Delay(300, Stop);
+        await p.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), Stop);
+    }
+
+    [Fact]
+    public async Task Any_end_of_the_connection_is_noticed()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Break(new AuthenticationException("The certificate was taken back."));
+        var lost = await p.Next<DisconnectedEvent>();
+        Assert.Equal((DisconnectReason.Lost, "The certificate was taken back."), (lost.Reason, lost.Detail));
+        Assert.NotNull(lost.RetryIn);
+    }
+
+    // ---- Direct connections.
+
+    [Fact]
+    public async Task Only_the_one_we_wait_for_gets_in()
+    {
+        using var listener = DccListener.Open(0, 0);
+        var expected = IPAddress.Parse("127.0.0.2");
+        var accepting = listener.AcceptAsync(expected.MapToIPv6(), Stop);
+        using var stranger = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await stranger.ConnectAsync(IPAddress.Loopback, listener.Port, Stop);
+        Assert.Equal(0, await Receive(stranger));
+        Assert.False(accepting.IsCompleted);
+        using var friend = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        friend.Bind(new IPEndPoint(expected, 0));
+        await friend.ConnectAsync(IPAddress.Loopback, listener.Port, Stop);
+        await using var connection = await accepting.WaitAsync(TimeSpan.FromSeconds(5), Stop);
+        await connection.WriteAsync((byte[])[1], Stop);
+        Assert.Equal(1, await Receive(friend));
+
+        static async Task<int> Receive(Socket socket)
+        {
+            try
+            {
+                return await socket.ReceiveAsync(new byte[1], Stop);
+            }
+            catch (SocketException)
+            {
+                return 0;
+            }
+        }
+    }
+
+    // ---- What programs can use.
+
+    [Theory]
+    [InlineData("MODE #a +k hunter2")]
+    [InlineData("@label=1 MODE #a +ok ann hunter2")]
+    [InlineData("MODE #a +o ann +k hunter2")]
+    [InlineData("MODE #a -k :hunter2")]
+    [InlineData(":s 324 me #a +ntk hunter2")]
+    [InlineData(":ann!u@h MODE #a +k hunter2")]
+    public void Keys_stay_out_of_logs(string line)
+    {
+        Assert.DoesNotContain("hunter2", LineRedactor.Redact(line));
+        Assert.True(LineRedactor.HasSecret(line));
+    }
+
+    [Theory]
+    [InlineData("MODE #a +o kate")]
+    [InlineData("MODE #a +b k!*@*")]
+    [InlineData("MODE #a +K x")]
+    [InlineData("MODE me +ik")]
+    [InlineData(":s 324 me #a +nt")]
+    [InlineData("PRIVMSG #a :mode +k is for keys")]
+    public void Other_modes_can_be_read_in_logs(string line)
+    {
+        Assert.Equal(line, LineRedactor.Redact(line));
+        Assert.False(LineRedactor.HasSecret(line));
+    }
+
+    [Theory]
+    [InlineData("NickServ", "IDENTIFY hunter2", "IDENTIFY [hidden]")]
+    [InlineData("NickServ@services.dal.net", "SET PASSWORD hunter2", "SET PASSWORD [hidden]")]
+    [InlineData("*status", "AddServer irc.x hunter2", "AddServer [hidden]")]
+    [InlineData("BouncerServ", "network create -addr x -pass hunter2", "network create [hidden]")]
+    [InlineData("NickServ", "HELP", "HELP")]
+    [InlineData("ann", "identify hunter2", "identify hunter2")]
+    public void Shows_what_was_said_to_a_service_without_its_password(string target, string text, string shown)
+    {
+        Assert.Equal(shown, LineRedactor.RedactMessage(target, text));
+        Assert.Equal(shown != text, LineRedactor.HasSecret($"PRIVMSG {target} :{text}"));
+    }
+
+    private static ServerRules Rules(params string[] tokens) => ServerRules.Default.With(tokens);
+
+    [Theory]
+    [InlineData(BanKind.Host, "a.b.example.com", "*!*@a.b.example.com")]
+    [InlineData(BanKind.Nick, null, "ann!*@*")]
+    [InlineData(BanKind.User, "example.com", "*!*login@example.com")]
+    [InlineData(BanKind.Domain, "a.b.example.com", "*!*@*.b.example.com")]
+    [InlineData(BanKind.Domain, "example.com", "*!*@example.com")]
+    [InlineData(BanKind.Domain, "user/ann", "*!*@user/ann")]
+    [InlineData(BanKind.Domain, "192.0.2.7", "*!*@192.0.2.*")]
+    [InlineData(BanKind.Domain, "2001:db8:1:2:3:4:5:6", "*!*@2001:db8:1:2:*")]
+    [InlineData(BanKind.Domain, "2001:db8::7", "*!*@2001:db8::*")]
+    [InlineData(BanKind.Host, null, null)]
+    [InlineData(BanKind.Account, "example.com", null)]
+    public void Makes_ban_masks(BanKind kind, string? host, string? mask) =>
+        Assert.Equal(mask, ServerRules.Default.BanMask(new UserInfo("ann", "~login", host, "acc"), kind));
+
+    [Theory]
+    [InlineData("EXTBAN=$,ajrxz", "$a:acc")]
+    [InlineData("EXTBAN=~,acnq", "~a:acc")]
+    [InlineData("EXTBAN=,ACNOQRSTUacjmnrswz", "R:acc")]
+    [InlineData("EXTBANS=~,ajq", "~a:acc")]
+    [InlineData("EXTBAN=~,x ACCOUNTEXTBAN=account,a", "~account:acc")]
+    [InlineData("EXTBAN=,m", null)]
+    public void Makes_ban_masks_by_account(string tokens, string? mask)
+    {
+        var rules = Rules(tokens.Split(' '));
+        Assert.Equal(mask, rules.BanMask(new UserInfo("ann", Account: "acc"), BanKind.Account));
+        Assert.Null(rules.BanMask(new UserInfo("ann"), BanKind.Account));
+    }
+
+    [Theory]
+    [InlineData("CHANMODES=eIbq,k,flj,CFL EXTBAN=$,ajrxz", 'q', "*!*@h")]
+    [InlineData("PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,m EXTBAN=~,acmnq", 'b', "~q:*!*@h")]
+    [InlineData("EXTBAN=,ACm", 'b', "m:*!*@h")]
+    [InlineData("CHANMODES=b,k,l,m", null, null)]
+    public void Knows_how_to_quiet(string tokens, char? mode, string? value)
+    {
+        var quiet = Rules(tokens.Split(' ')).QuietFor("*!*@h");
+        Assert.Equal((mode, value), (quiet?.Mode, quiet?.Value));
+    }
+
+    [Fact]
+    public void Knows_more_of_the_servers_limits()
+    {
+        var rules = Rules("MODES=4", "KICKLEN=200", "AWAYLEN=300", "BOT=B", "ELIST=cmnTU", "TARGMAX=PRIVMSG:4,NOTICE:3,JOIN:", "CHANLIMIT=#&:20,+:");
+        Assert.Equal((4, 200, 300, 'B', "CMNTU"), (rules.ModesPerLine, rules.KickLength, rules.AwayLength, rules.BotMode, rules.ListFilters));
+        Assert.Equal((4, null, null), (rules.TargetLimit("privmsg"), rules.TargetLimit("JOIN"), rules.TargetLimit("KICK")));
+        Assert.Equal((20, 20, null, null), (rules.ChannelLimit('#'), rules.ChannelLimit('&'), rules.ChannelLimit('+'), rules.ChannelLimit('!')));
+        Assert.Equal((3, 20, 20), (ServerRules.Default.ModesPerLine, Rules("MODES").ModesPerLine, Rules("MODES=100").ModesPerLine));
+        Assert.Equal((null, "", null), (ServerRules.Default.BotMode, ServerRules.Default.ListFilters, ServerRules.Default.KickLength));
+    }
+
+    [Theory]
+    [InlineData("cats", "#cats")]
+    [InlineData(" #cats ", "#cats")]
+    [InlineData("&local", "&local")]
+    [InlineData("+cats", "#+cats")]
+    [InlineData("#", null)]
+    [InlineData("", null)]
+    [InlineData("two words", null)]
+    [InlineData("#a,#b", null)]
+    public void Reads_channel_names(string text, string? name) => Assert.Equal(name, ServerRules.Default.ReadChannelName(text));
+
+    [Fact]
+    public void Reads_channel_names_by_the_servers_types()
+    {
+        Assert.Equal(("+cats", "#&local"), (Rules("CHANTYPES=#+").ReadChannelName("+cats"), Rules("CHANTYPES=#").ReadChannelName("&local")));
+        Assert.Equal((null, "!x"), (Rules("CHANTYPES=").ReadChannelName("#cats"), Rules("CHANTYPES=!").ReadChannelName("x")));
+    }
+
+    [Theory]
+    [InlineData("<ann> hello", "ann", "hello")]
+    [InlineData("[discord] <ann> hello > you", "ann", "hello > you")]
+    [InlineData("\u0002<\u000304a\u200Bnn\u0003>\u0002 hello", "ann", "\u0002 hello")]
+    [InlineData("hello <ann>", null, null)]
+    [InlineData("<> hello", null, null)]
+    [InlineData("hello", null, null)]
+    public void Reads_who_a_bridge_speaks_for(string text, string? sender, string? said)
+    {
+        var read = RelayedText.Read(text);
+        Assert.Equal((sender, said), (read?.Sender, read?.Text));
+    }
+
+    [Fact]
+    public void Reads_links()
+    {
+        Assert.Equal(new IrcLink("irc.example.org", 6697, true, "#cats", "key"), IrcLink.Parse("ircs://irc.example.org/#cats?key"));
+        Assert.Equal(new IrcLink("irc.example.org", 6667, false, "#cats", null), IrcLink.Parse("irc://irc.example.org:6667/cats"));
+        Assert.Equal(new IrcLink("irc.example.org", 6697, true, "##cats", null), IrcLink.Parse("irc://irc.example.org/##cats,isnick"));
+        Assert.Equal(new IrcLink("irc.example.org", 6697, true, null, null), IrcLink.Parse("irc://irc.example.org"));
+        Assert.Null(IrcLink.Parse("irc://irc.example.org/a%0D%0AQUIT"));
+        Assert.Null(IrcLink.Parse("https://example.org"));
+        Assert.Null(IrcLink.Parse("cats"));
+        Assert.DoesNotContain("key", IrcLink.Parse("ircs://irc.example.org/#cats?key")!.ToString());
+    }
+}

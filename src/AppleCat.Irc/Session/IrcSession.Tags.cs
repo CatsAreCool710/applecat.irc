@@ -229,6 +229,14 @@ internal sealed partial class IrcSession
         Raise(new RedactedEvent(conversation, message[1], message.Source, message[2]), time);
     }
 
+    private const string ReadMarker = "draft/read-marker";
+
+    /// <summary>What older versions of soju have in its place.</summary>
+    private const string OldReadMarker = "soju.im/read";
+
+    /// <summary>The command for how far something was read, or null when the server keeps no such thing.</summary>
+    public string? ReadCommand => Has(ReadMarker) ? "MARKREAD" : Has(OldReadMarker) ? "READ" : null;
+
     private void ReadUpTo(IrcMessage message, DateTimeOffset time)
     {
         var value = message[1];
@@ -249,7 +257,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        var renamed = new Channel(newName, Rules.CaseMapping) { Topic = channel.Topic };
+        var renamed = new Channel(newName, Rules.CaseMapping) { Topic = channel.Topic, Key = channel.Key };
         foreach (var (nick, status) in channel.Members)
         {
             renamed.Members[nick] = status;
