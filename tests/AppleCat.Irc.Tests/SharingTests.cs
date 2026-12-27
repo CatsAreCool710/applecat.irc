@@ -227,7 +227,7 @@ public sealed class SharingTests
         var (place, asked) = await Raw("HTTP/1.1 201 Created\r\nLocation: /1\r\nContent-Length: 99999999999\r\n\r\nx", stop);
         var link = await FileUpload.SendAsync(place, Settings("localhost"), false, content, "a", "text/plain", stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
         Assert.Equal(new Uri(place, "/1"), link);
-        Assert.Contains("Authorization: Basic", await asked);
+        Assert.Contains("Authorization: Basic", await asked.WaitAsync(TimeSpan.FromSeconds(10), stop));
 
         // A big one that goes out slowly but steadily is fine, though all of it takes longer than an answer
         // may. Connecting alone can take two seconds on a busy computer.
@@ -236,13 +236,13 @@ public sealed class SharingTests
         link = await FileUpload.SendAsync(place, Settings("localhost"), false, slow, "a", "text/plain", stop, TimeSpan.FromSeconds(4)).WaitAsync(TimeSpan.FromSeconds(30), stop);
         Assert.Equal(new Uri(place, "/2"), link);
 
-        // This one never says anything.
+        // This one never says anything. The time has to be enough to connect, or it is never asked at all.
         using var again = new MemoryStream("the file"u8.ToArray());
         (place, asked) = await Raw("", stop);
         var silent = await Assert.ThrowsAsync<RequestFailedException>(() => FileUpload.SendAsync(
-            place, Settings("localhost"), false, again, "a", "text/plain", stop, TimeSpan.FromMilliseconds(300)).WaitAsync(TimeSpan.FromSeconds(10), stop));
+            place, Settings("localhost"), false, again, "a", "text/plain", stop, TimeSpan.FromSeconds(4)).WaitAsync(TimeSpan.FromSeconds(30), stop));
         Assert.Equal("TIMEOUT", silent.Code);
-        await asked;
+        Assert.Contains("the file", await asked.WaitAsync(TimeSpan.FromSeconds(10), stop));
     }
 
     [Fact]
