@@ -47,11 +47,11 @@ public sealed class SocketTests : IDisposable
 
     private async Task<Stream> Accept() => (await _listener.AcceptTcpClientAsync(_limit.Token)).GetStream();
 
-    private static X509Certificate2 Certificate()
+    private static X509Certificate2 Certificate(int daysLeft = 1)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-9), DateTimeOffset.UtcNow.AddDays(daysLeft));
 
         // Windows can't serve one whose key was never stored, so it goes round by a file's bytes.
         return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
@@ -100,6 +100,30 @@ public sealed class SocketTests : IDisposable
         else
         {
             Assert.Equal(print, (await Assert.ThrowsAsync<CertificateRefusedException>(() => opening)).Fingerprint);
+        }
+
+        await serving.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Refuses_an_expired_certificate_unless_it_is_that_one(bool isAccepted)
+    {
+        using var certificate = Certificate(daysLeft: -2);
+        var opening = new TcpTransportFactory().ConnectAsync(
+            Options(tls: true, accepted: isAccepted ? [string.Join(':', Convert.ToHexStringLower(SHA512.HashData(certificate.RawData)).Chunk(2).Select(p => new string(p)))] : []), _limit.Token);
+        await using var tls = new SslStream(await Accept());
+        var serving = tls.AuthenticateAsServerAsync(certificate);
+        if (isAccepted)
+        {
+            await using var transport = await opening;
+            Assert.False(transport.IsVouchedFor);
+        }
+        else
+        {
+            var refused = await Assert.ThrowsAsync<CertificateRefusedException>(() => opening);
+            Assert.Equal($"it expired on {certificate.NotAfter:D}, and the server made it itself", refused.Problems);
         }
 
         await serving.ContinueWith(_ => { }, TaskScheduler.Default);

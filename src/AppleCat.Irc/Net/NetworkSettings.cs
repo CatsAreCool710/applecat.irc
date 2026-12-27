@@ -209,7 +209,7 @@ public sealed record NetworkSettings
     public X509Certificate2? ClientCertificate { get; init; }
 
     /// <summary>
-    /// SHA-256 fingerprints of the only certificates to accept from the server. With any here,
+    /// SHA-256 or SHA-512 fingerprints of the only certificates to accept from the server. With any here,
     /// a certificate that no authority vouches for is fine, and any other one isn't.
     /// </summary>
     public ImmutableArray<string> AcceptedCertificates { get; init; } = [];

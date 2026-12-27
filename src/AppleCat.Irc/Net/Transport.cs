@@ -308,10 +308,10 @@ internal sealed class TcpTransportFactory : ITransportFactory
                 TargetHost = host,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 ClientCertificates = options.ClientCertificate is null ? null : [options.ClientCertificate],
-                RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
                 {
                     isVouchedFor = errors == SslPolicyErrors.None;
-                    refused = Check(certificate, errors, options);
+                    refused = Check(certificate, chain, errors, options);
                     return refused is null;
                 },
             };
@@ -331,7 +331,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
     }
 
     internal static CertificateRefusedException? Check(
-        X509Certificate? certificate, SslPolicyErrors errors, TransportOptions options)
+        X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors, TransportOptions options)
     {
         if (certificate is null)
         {
@@ -339,8 +339,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
         }
 
         var fingerprint = Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
-        var isAccepted = options.AcceptedCertificates.Any(a =>
-            a.Replace(":", "", StringComparison.Ordinal).Equals(fingerprint, StringComparison.OrdinalIgnoreCase));
+        var isAccepted = IsAccepted(certificate, options.AcceptedCertificates);
         if (!options.AcceptedCertificates.IsEmpty && !isAccepted)
         {
             return new CertificateRefusedException(fingerprint, certificate.Subject, "it isn't the one accepted before");
@@ -349,12 +348,33 @@ internal sealed class TcpTransportFactory : ITransportFactory
         // A server that promised to stay secure must be vouched for, whatever was accepted before.
         return errors == SslPolicyErrors.None || (isAccepted && !options.MustBeVouchedFor)
             ? null
-            : new CertificateRefusedException(fingerprint, certificate.Subject, Explain(errors));
+            : new CertificateRefusedException(fingerprint, certificate.Subject, Explain(certificate, chain, errors));
     }
 
-    private static string Explain(SslPolicyErrors errors)
+    /// <summary>Whether a certificate has one of these SHA-256 or SHA-512 fingerprints.</summary>
+    internal static bool IsAccepted(X509Certificate certificate, ImmutableArray<string> fingerprints)
+    {
+        var data = certificate.GetRawCertData();
+        return fingerprints.Any(f =>
+        {
+            var wanted = f.Replace(":", "", StringComparison.Ordinal).Trim();
+            return wanted.Equals(Convert.ToHexString(wanted.Length == 128 ? SHA512.HashData(data) : SHA256.HashData(data)), StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    private static string Explain(X509Certificate certificate, X509Chain? chain, SslPolicyErrors errors)
     {
         List<string> all = [];
+        using var its = new X509Certificate2(certificate);
+        if (its.NotAfter < DateTime.Now)
+        {
+            all.Add($"it expired on {its.NotAfter:D}");
+        }
+        else if (its.NotBefore > DateTime.Now)
+        {
+            all.Add($"it only counts from {its.NotBefore:D}");
+        }
+
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
         {
             all.Add("it is for a server with another name");
@@ -362,7 +382,19 @@ internal sealed class TcpTransportFactory : ITransportFactory
 
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors))
         {
-            all.Add("it has expired, or nobody that this computer trusts vouches for it");
+            var isRevoked = chain?.ChainStatus.Any(s => s.Status.HasFlag(X509ChainStatusFlags.Revoked)) == true;
+            if (isRevoked)
+            {
+                all.Add("it was taken back by those who made it");
+            }
+            else if (certificate.Subject == certificate.Issuer)
+            {
+                all.Add("the server made it itself");
+            }
+            else if (all.Count == 0 || chain?.ChainStatus.Any(s => s.Status.HasFlag(X509ChainStatusFlags.UntrustedRoot) || s.Status.HasFlag(X509ChainStatusFlags.PartialChain)) == true)
+            {
+                all.Add("nobody that this computer trusts vouches for it");
+            }
         }
 
         return all.Count > 0 ? string.Join(", and ", all) : "none was sent";

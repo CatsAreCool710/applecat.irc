@@ -146,8 +146,7 @@ internal static class FileUpload
         // The certificate accepted for the server is as good here, when it is the same server.
         handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) => errors == SslPolicyErrors.None
             || (certificate is not null && place.IdnHost.Equals(settings.Host, StringComparison.OrdinalIgnoreCase)
-                && settings.AcceptedCertificates.Any(a => a.Replace(":", "", StringComparison.Ordinal).Equals(
-                    Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData())), StringComparison.OrdinalIgnoreCase)));
+                && TcpTransportFactory.IsAccepted(certificate, settings.AcceptedCertificates));
         return handler;
     }
 
