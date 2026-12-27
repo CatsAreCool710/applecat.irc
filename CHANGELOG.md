@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- Networks that share a server can connect to it one after the other (`ConnectionTurns`).
 - `UserInfo.IsBot` and `IsOperator`: who is a bot or a server operator, from WHO, WHOIS and message tags.
 - Masks for bans by host, nick, user, domain or account (`ServerRules.BanMask`), how a server quiets people (`QuietFor`), and more of its limits: `ModesPerLine`, `KickLength`, `AwayLength`, `TargetLimit`, `ChannelLimit`, `ListFilters`, `BotMode` and its special kinds of ban.
 - Reading `irc:` links (`IrcLink`), channel names as people type them (`ServerRules.ReadChannelName`), and who a bridge speaks for (`RelayedText`).

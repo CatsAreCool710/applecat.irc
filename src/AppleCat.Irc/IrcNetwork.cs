@@ -56,6 +56,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private readonly TimeProvider _clock;
     private readonly Random _random;
     private readonly ReconnectDelay _delay;
+    private readonly ConnectionTurns? _turns;
     private readonly Channel<Action> _inbox = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<IrcEvent> _events = Channel.CreateUnbounded<IrcEvent>();
     private readonly ITimer _timer;
@@ -80,13 +81,14 @@ public sealed class IrcNetwork : IAsyncDisposable
     private string? _away;
 
     /// <summary>Makes a network. Nothing happens until <see cref="Connect"/>.</summary>
-    public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null)
-        : this(settings, promises, new TcpTransportFactory(), TimeProvider.System, Random.Shared)
+    public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null)
+        : this(settings, promises, new TcpTransportFactory(), TimeProvider.System, Random.Shared, turns)
     {
     }
 
     internal IrcNetwork(
-        NetworkSettings settings, ISecurePromiseStore? promises, ITransportFactory transports, TimeProvider clock, Random random)
+        NetworkSettings settings, ISecurePromiseStore? promises, ITransportFactory transports, TimeProvider clock, Random random,
+        ConnectionTurns? turns = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         _settings = settings;
@@ -95,6 +97,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         _clock = clock;
         _random = random;
         _delay = new ReconnectDelay(random);
+        _turns = turns;
         Nick = settings.Nick;
         _seenUpTo = settings.SeenUpTo;
         _seenTicks = settings.SeenUpTo?.UtcTicks ?? 0;
@@ -911,18 +914,24 @@ public sealed class IrcNetwork : IAsyncDisposable
             settings.ClientCertificate,
             settings.AcceptedCertificates,
             MustBeVouchedFor: promise is not null || _upgradePort is not null);
-        _ = OpenAsync(connection, options, connection.Cancellation.Token);
+        var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, this, _clock.GetUtcNow());
+        _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
     }
 
-    private async Task OpenAsync(Connection connection, TransportOptions options, CancellationToken cancellation)
+    private async Task OpenAsync(Connection connection, TransportOptions options, TimeSpan wait, CancellationToken cancellation)
     {
         ITransport? transport = null;
         try
         {
-            using var limit = new CancellationTokenSource(OpenWithin, _clock);
+            using var limit = new CancellationTokenSource(wait + OpenWithin, _clock);
             using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, cancellation);
             try
             {
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, _clock, either.Token).ConfigureAwait(false);
+                }
+
                 // Looking up an address can block, and must not hold up the loop.
                 transport = await Task.Run(() => _transports.ConnectAsync(options, either.Token), either.Token).ConfigureAwait(false);
             }

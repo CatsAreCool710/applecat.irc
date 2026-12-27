@@ -94,8 +94,8 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
 {
     private readonly Channel<PretendConnection> _connections = Channel.CreateUnbounded<PretendConnection>();
 
-    public Pretend(NetworkSettings? settings = null, ISecurePromiseStore? promises = null) =>
-        Network = new IrcNetwork(settings ?? Settings(), promises, this, Clock, new Random(1));
+    public Pretend(NetworkSettings? settings = null, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null) =>
+        Network = new IrcNetwork(settings ?? Settings(), promises, this, Clock, new Random(1), turns);
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
 
