@@ -30,6 +30,7 @@ internal sealed partial class IrcSession
     private static readonly TimeSpan AnswerWindow = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ConfirmWithin = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan RefusedWithin = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ArrivesWithin = TimeSpan.FromSeconds(3);
 
     private readonly List<Sending> _sending = [];
     private readonly Queue<long> _answeredAt = new();
@@ -60,6 +61,9 @@ internal sealed partial class IrcSession
         /// <summary>It has been shown, because this server doesn't echo.</summary>
         public bool IsShown { get; set; }
 
+        /// <summary>The server was still there a while after, so it has arrived.</summary>
+        public bool HasArrived { get; set; }
+
         /// <summary>It was to ourselves, so one more copy will come.</summary>
         public bool AwaitsSecondCopy { get; set; }
     }
@@ -89,7 +93,9 @@ internal sealed partial class IrcSession
         }
         else
         {
+            // What the encoding doesn't have is lost on the way, so it isn't kept or shown either.
             cipher = null;
+            text = Encoding.GetString(Encoding.GetBytes(text));
         }
 
         IrcMessage One(string piece)
@@ -131,6 +137,18 @@ internal sealed partial class IrcSession
         if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
         {
             question.LeftAt = _options.Clock.GetTimestamp();
+        }
+    }
+
+    /// <summary>
+    /// The server sent something, so the connection works, and what went out a while ago has
+    /// arrived. A dead connection takes messages too, for up to a few minutes.
+    /// </summary>
+    public void Heard()
+    {
+        foreach (var sending in _sending)
+        {
+            sending.HasArrived |= sending.WrittenAt is { } at && _options.Clock.GetElapsedTime(at) >= ArrivesWithin;
         }
     }
 
@@ -419,7 +437,7 @@ internal sealed partial class IrcSession
 
         // Refusals come soon and in order. One that was shown and not refused by now has arrived.
         var sending = label is null
-            ? _sending.Find(s => CouldBe(s) && !(s.IsShown && _options.Clock.GetElapsedTime(s.WrittenAt!.Value) > RefusedWithin)) ?? _sending.FindLast(CouldBe)
+            ? _sending.Find(s => CouldBe(s) && !(s.IsShown && _options.Clock.GetElapsedTime(s.WrittenAt!.Value) > RefusedWithin))
             : _sending.Find(s => s.Label == label);
         if (sending is null)
         {
@@ -459,7 +477,11 @@ internal sealed partial class IrcSession
         {
             if (sending.IsShown)
             {
-                _sending.Remove(sending);
+                // Until the server is heard of again or the connection is lost, nobody knows.
+                if (sending.HasArrived)
+                {
+                    _sending.Remove(sending);
+                }
             }
             else
             {
@@ -468,11 +490,11 @@ internal sealed partial class IrcSession
         }
     }
 
-    private void FailAllSends(string detail)
+    private void FailAllSends(string detail, bool isWanted)
     {
         foreach (var sending in _sending.ToList())
         {
-            if (sending.IsShown)
+            if (sending.IsShown && (sending.HasArrived || isWanted))
             {
                 _sending.Remove(sending);
             }

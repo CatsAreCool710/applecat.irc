@@ -140,7 +140,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Connects, and stays connected until <see cref="DisconnectAsync"/>.</summary>
     public void Connect() => Post(() =>
     {
-        if (_connection is { QuitAt: null })
+        if (_connection is { QuitAt: null } || Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
@@ -1156,7 +1156,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             detail = connection.Farewell;
         }
 
-        Apply(connection, connection.Session.ConnectionLost());
+        Apply(connection, connection.Session.ConnectionLost(reason == DisconnectReason.Requested));
         _connection = null;
         _sendWait = null;
         connection.Dispose();
@@ -1212,6 +1212,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
 
         connection.LastHeardAt = _clock.GetTimestamp();
+        connection.Session.Heard();
         var line = TextEncodings.Decode(bytes, _settings.FallbackEncoding);
         if (ReportsRawLines)
         {
@@ -1262,8 +1263,16 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
     {
-        var bytes = EncodingOf(connection).GetBytes(string.Join("\r\n", lines.Select(l => l.ToLine())));
-        connection.Queue.Add(new OutgoingLine(lines, bytes, sendId), priority);
+        // Some encodings make the end of a line out of a symbol, and the rest would be a command of its own.
+        var encoding = EncodingOf(connection);
+        List<byte> bytes = [];
+        foreach (var line in lines)
+        {
+            bytes.AddRange(bytes.Count > 0 ? "\r\n"u8 : []);
+            bytes.AddRange(encoding.GetBytes(line.ToLine()).Select(b => b is 0 or (byte)'\r' or (byte)'\n' ? (byte)'?' : b));
+        }
+
+        connection.Queue.Add(new OutgoingLine(lines, [.. bytes], sendId), priority);
     }
 
     private Encoding EncodingOf(Connection connection) =>
@@ -1536,6 +1545,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         var (service, text) = message.Command.ToUpperInvariant() switch
         {
             "PRIVMSG" or "SQUERY" => (message[0].Split('@')[0], message.Last),
+            "AUTHSERV" => ("AUTHSERV", string.Join(' ', message.Parameters)),
             "NS" or "NICKSERV" => (Services, string.Join(' ', message.Parameters)),
             "IDENTIFY" => (Services, "IDENTIFY"),
             _ => ("", ""),
@@ -1580,13 +1590,14 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         // Keys go by position, so channels with one have to come first.
         var ordered = channels.OrderBy(c => c.Key is null).ToList();
+        var encoding = EncodingOf(connection);
         while (ordered.Count > 0)
         {
             var count = 0;
             var length = 0;
             while (count < ordered.Count && count < 10)
             {
-                length += ordered[count].Name.Length + (ordered[count].Key?.Length ?? 0) + 2;
+                length += encoding.GetByteCount(ordered[count].Name) + encoding.GetByteCount(ordered[count].Key ?? "") + 2;
                 if (count > 0 && length > 350)
                 {
                     break;

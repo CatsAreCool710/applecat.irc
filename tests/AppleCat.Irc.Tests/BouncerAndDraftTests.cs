@@ -801,7 +801,7 @@ public sealed class BouncerAndDraftTests
         }
 
         // Every request was answered one way or another.
-        Run("lost", t.Session.ConnectionLost);
+        Run("lost", () => t.Session.ConnectionLost());
         Assert.Equal(1000, t.Others.OfType<AnswerEffect>().Select(a => a.Id).Distinct().Count());
 
         void Run(string what, Func<System.Collections.Immutable.ImmutableArray<SessionEffect>> action)

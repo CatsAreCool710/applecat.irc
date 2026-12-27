@@ -29,8 +29,12 @@ public static partial class LineRedactor
     {
         line = ServerSecret().Replace(line, "$1" + Hidden);
         line = ServiceSecret().Replace(line, "$1" + Hidden);
-        line = BouncerSecret().Replace(line, "$1" + Hidden);
-        line = ChannelKey().Replace(line, "$1" + Hidden);
+        if (Bouncer().Match(line) is { Success: true } bouncer)
+        {
+            line = line[..bouncer.Index] + BouncerSecret().Replace(line[bouncer.Index..], "$1" + Hidden);
+        }
+
+        line = WithoutChannelKey(line);
         return JoinKey().Replace(line, "$1" + Hidden);
     }
 
@@ -52,7 +56,7 @@ public static partial class LineRedactor
         return IrcMessage.TryParse(line, out var message) && message switch
         {
             { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 } => RedactMessage(message[0], message.Last) != message.Last,
-            { Command: "NS" or "NICKSERV" } => Told().IsMatch(string.Join(' ', message.Parameters)),
+            { Command: "NS" or "NICKSERV" or "AUTHSERV" } => Told().IsMatch(string.Join(' ', message.Parameters)),
             _ => Redact(line) != line,
         };
     }
@@ -73,8 +77,41 @@ public static partial class LineRedactor
 
     // MODE #channel +k key, and the server's answer with a channel's modes. The key's place among
     // several values depends on the server, so all of them go. K is something else on some servers.
-    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:SA)?MODE +[^\s\w]\S*|324 +\S+ +\S+) +(?:.*? )??:?[+-][\w+-]*(?-i:k)[\w+-]* +).+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ChannelKey();
+    // Word by word rather than in one expression, which could take minutes on a line made for it.
+    private static string WithoutChannelKey(string line)
+    {
+        if (ChannelModes().Match(line) is not { Success: true } modes)
+        {
+            return line;
+        }
+
+        for (var start = modes.Length; start < line.Length;)
+        {
+            var end = line.IndexOf(' ', start);
+            if (end < 0)
+            {
+                break;
+            }
+
+            var word = line.AsSpan(start, end - start).TrimStart(':');
+            while (end < line.Length && line[end] == ' ')
+            {
+                end++;
+            }
+
+            if (word is ['+' or '-', ..] && word.Contains('k') && end < line.Length)
+            {
+                return line[..end] + Hidden;
+            }
+
+            start = end;
+        }
+
+        return line;
+    }
+
+    [GeneratedRegex(@"^(?:@\S+ +)?(?::\S+ +)?(?:(?:SA)?MODE +[^\s\w]\S*|324 +\S+ +\S+) +", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ChannelModes();
 
     // Commands whose whole content is secret. A mechanism's name or a lone + says nothing, but is
     // hidden too: guessing which is which isn't worth getting wrong.
@@ -82,11 +119,14 @@ public static partial class LineRedactor
     private static partial Regex ServerSecret();
 
     // What people tell the services: NickServ, NS, a bouncer's *status and so on.
-    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:PRIVMSG|NOTICE|SQUERY) +(?:\S*Serv(?:@\S+)?|[QX](?:@\S+)?|\*\S+|BouncerServ) +|ZNC +\*\S+ +|(?:NS|CS|NICKSERV|CHANSERV|IDENTIFY|LOGIN) +)).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:PRIVMSG|NOTICE|SQUERY) +(?:\S*Serv(?:@\S+)?|[QX](?:@\S+)?|\*\S+|BouncerServ) +|ZNC +\*\S+ +|(?:NS|CS|NICKSERV|CHANSERV|AUTHSERV|IDENTIFY|LOGIN) +)).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ServiceSecret();
 
     // The password a bouncer uses, among a network's other attributes.
-    [GeneratedRegex(@"(\bBOUNCER .*?[ ;:]pass=)[^; ]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\bBOUNCER ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Bouncer();
+
+    [GeneratedRegex(@"([ ;:]pass=)[^; ]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BouncerSecret();
 
     // JOIN #channel key, but not the account and real name of an extended join from the server.

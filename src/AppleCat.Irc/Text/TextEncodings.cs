@@ -30,9 +30,14 @@ public static class TextEncodings
     /// <summary>What a line that isn't UTF-8 is most likely in.</summary>
     public static Encoding Western => Get("windows-1252");
 
-    /// <summary>An encoding by name, such as <c>windows-1251</c> or <c>koi8-r</c>. Throws when there is none.</summary>
+    /// <summary>
+    /// An encoding by name, such as <c>windows-1251</c> or <c>koi8-r</c>. Throws when there is none.
+    /// What it doesn't have becomes a question mark. Left to itself it takes something similar, and
+    /// for some symbols that is the end of a line.
+    /// </summary>
     public static Encoding Get(string name) =>
-        CodePagesEncodingProvider.Instance.GetEncoding(name) ?? Encoding.GetEncoding(name);
+        CodePagesEncodingProvider.Instance.GetEncoding(name, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback)
+        ?? Encoding.GetEncoding(name, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback);
 
     /// <summary>Reads a line as UTF-8 if it is valid, and otherwise in the fallback.</summary>
     public static string Decode(ReadOnlySpan<byte> line, Encoding fallback)

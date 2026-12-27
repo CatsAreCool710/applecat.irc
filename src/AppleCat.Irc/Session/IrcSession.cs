@@ -85,6 +85,7 @@ internal sealed partial class IrcSession
     /// <summary>Handles a line from the server.</summary>
     public ImmutableArray<SessionEffect> Receive(IrcMessage message)
     {
+        Heard();
         if (!Batch(message))
         {
             HandleSafely(message, default);
@@ -115,9 +116,10 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>The connection is gone. Says what became of messages on their way.</summary>
-    public ImmutableArray<SessionEffect> ConnectionLost()
+    /// <param name="isWanted">We closed it ourselves.</param>
+    public ImmutableArray<SessionEffect> ConnectionLost(bool isWanted = false)
     {
-        FailAllSends("The connection was lost.");
+        FailAllSends("The connection was lost.", isWanted);
         AnswerLogin("DISCONNECTED", "The connection was lost.");
         AnswerNetworks("DISCONNECTED", "The connection was lost.");
         while (_questions.Count > 0)

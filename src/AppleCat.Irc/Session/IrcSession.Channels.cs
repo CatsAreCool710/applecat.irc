@@ -88,6 +88,16 @@ internal sealed partial class IrcSession
                 {
                     // A bouncer that got its own connection back joins us to where we are.
                     known.IsNew = true;
+                    if (NoListOnJoin.Any(Has))
+                    {
+                        Send(SendPriority.Automatic, "NAMES", known.Name);
+                    }
+
+                    continue;
+                }
+
+                if (_channels.Count >= MostChannels)
+                {
                     continue;
                 }
 
@@ -397,6 +407,7 @@ internal sealed partial class IrcSession
 
     // ---- The list of names.
 
+    private const int MostChannels = 5000;
     private const int MostListings = 500;
     private const int MostNames = 200_000;
 

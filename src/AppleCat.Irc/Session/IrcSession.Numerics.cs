@@ -78,7 +78,14 @@ internal sealed partial class IrcSession
                 or "350" or "378" or "379" or "326" or "569" or "616" or "275" or "344" when IsWhois(message):
                 AddToWhois(message, code);
                 break;
-            case "318": WhoisEnded(message[1], time); break;
+            case "318":
+                // Asked for several at once, some servers give one end for all.
+                foreach (var nick in message[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    WhoisEnded(nick, time);
+                }
+
+                break;
 
             case "321": break;
             case "322":

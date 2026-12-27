@@ -63,3 +63,12 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - ZNC and soju, including missed messages and a bouncer's list of networks.
 - Server history and search.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.
+
+### Fixed
+
+- A symbol that an old encoding doesn't have, such as ◙ in KOI8-R, can't end a line anymore and make a command of the rest.
+- Messages that a dead connection took, on servers without `echo-message`, end as a `SendFailedEvent` that says they may have arrived, not as sent.
+- Hiding secrets takes no longer for a line that was made to take long. AUTHSERV logins and every password of a bouncer's network are hidden too.
+- After a bouncer is back at its network, it is asked again who is in the channels. One WHOIS end for several nicks ends all of them.
+- A message that arrived isn't taken for the one that a later "No such nick" is about.
+- `Connect` after disposing opens nothing.
