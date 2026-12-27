@@ -471,6 +471,18 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Measures_the_lag_when_asked()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        p.Network.MeasureLag();
+        var ping = await server.Expect("PING");
+        server.Send(":s PONG s " + ping[5..]);
+        await p.Next<LagEvent>();
+    }
+
+    [Fact]
     public async Task Refuses_to_send_when_not_connected()
     {
         await using var p = new Pretend();

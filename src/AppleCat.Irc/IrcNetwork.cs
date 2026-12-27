@@ -219,6 +219,16 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     });
 
+    /// <summary>Asks how long the server takes to answer. A <see cref="LagEvent"/> tells, unless it doesn't answer at all.</summary>
+    public void MeasureLag() => Post(() =>
+    {
+        // When a question is on its way already, its answer is as good.
+        if (_connection is { RegisteredAt: not null, QuitAt: null, PingToken: null } connection)
+        {
+            Ping(connection);
+        }
+    });
+
     /// <summary>
     /// Uses other settings from the next connection on. Turning off reconnecting works at once,
     /// and so does a channel added to the list.
