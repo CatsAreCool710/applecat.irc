@@ -229,10 +229,11 @@ public sealed class SharingTests
         Assert.Equal(new Uri(place, "/1"), link);
         Assert.Contains("Authorization: Basic", await asked);
 
-        // A big one that goes out slowly but steadily is fine.
-        using var slow = new SlowStream(12, TimeSpan.FromMilliseconds(100));
+        // A big one that goes out slowly but steadily is fine, though all of it takes longer than an answer
+        // may. Connecting alone can take two seconds on a busy computer.
+        using var slow = new SlowStream(20, TimeSpan.FromMilliseconds(250));
         (place, asked) = await Raw("HTTP/1.1 201 Created\r\nLocation: /2\r\nContent-Length: 0\r\n\r\n", stop);
-        link = await FileUpload.SendAsync(place, Settings("localhost"), false, slow, "a", "text/plain", stop, TimeSpan.FromMilliseconds(800)).WaitAsync(TimeSpan.FromSeconds(10), stop);
+        link = await FileUpload.SendAsync(place, Settings("localhost"), false, slow, "a", "text/plain", stop, TimeSpan.FromSeconds(4)).WaitAsync(TimeSpan.FromSeconds(30), stop);
         Assert.Equal(new Uri(place, "/2"), link);
 
         // This one never says anything.
