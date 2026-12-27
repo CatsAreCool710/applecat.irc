@@ -187,7 +187,7 @@ internal sealed partial class IrcSession
 
         // Some servers keep only whole seconds, so what came later within this one would seem to
         // have come before it. Going a little too far back repeats a line; the other way loses one.
-        return Stamp(range is HistoryRange.After or HistoryRange.Latest
+        return Stamp(!point.IsExact && range is HistoryRange.After or HistoryRange.Latest
             ? new DateTimeOffset(point.Time.Ticks - (point.Time.Ticks % TimeSpan.TicksPerSecond), point.Time.Offset).AddMilliseconds(-1)
             : point.Time);
     }

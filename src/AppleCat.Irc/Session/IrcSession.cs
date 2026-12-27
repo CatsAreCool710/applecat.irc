@@ -269,13 +269,21 @@ internal sealed partial class IrcSession
 
     private DateTimeOffset TimeOf(IrcMessage message)
     {
+        var isPresent = message.Command is "PING" or "PONG";
         if (!message.Tags.TryGetValue("time", out var text)
             || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
         {
             return Now;
         }
 
-        if (message.Command is "PING" or "PONG")
+        // A line from far in the future would make all that follows look old.
+        var present = _serverTime is { IsSure: true } ? ServerTime : Now;
+        if (time.Year > 9000 || (!isPresent && time > present && time - present > TimeSpan.FromDays(1)))
+        {
+            return present;
+        }
+
+        if (isPresent)
         {
             // Never replayed, as even the greeting can be, so this is the server's present.
             _serverTime = (time, _options.Clock.GetTimestamp(), true);
@@ -399,7 +407,17 @@ internal sealed partial class IrcSession
             if (parent?.Depth >= DeepestBatch)
             {
                 // Nobody nests them this far. What comes in it counts as the one around it.
-                _batches[name[1..]] = parent;
+                if (_batches.Count >= MostOpenBatches && parent.Opening[0][1..] != reference)
+                {
+                    // Only another name for that one, which this takes the place of.
+                    _batches.Remove(reference!);
+                }
+
+                if (_batches.Count < 2 * MostOpenBatches)
+                {
+                    _batches[name[1..]] = parent;
+                }
+
                 return true;
             }
 
@@ -433,7 +451,8 @@ internal sealed partial class IrcSession
     private void Keep(OpenBatch batch, object item)
     {
         batch.Items.Add(item);
-        if (++_batchedLines > MostBatchedLines)
+        _batchedLines += Weight(item);
+        if (_batchedLines > MostBatchedLines)
         {
             foreach (var open in _batches.Values.ToList())
             {
@@ -441,6 +460,10 @@ internal sealed partial class IrcSession
             }
         }
     }
+
+    /// <summary>Counts a line, and a very long one as several, since what matters is how much is kept.</summary>
+    private static int Weight(object item) =>
+        item is IrcMessage message ? 1 + ((message.Parameters.Sum(p => p.Length) + message.Tags.Sum(t => t.Value.Length)) / 512) : 1;
 
     private void Release(OpenBatch batch)
     {
@@ -456,6 +479,7 @@ internal sealed partial class IrcSession
             return;
         }
 
+        var question = _questions.Peek();
         var isEnd = !answer.Items.Any(i => i is not IrcMessage m || !IsExtra(m)) || answer.Opening.Tags.ContainsKey("draft/chathistory-end");
         var gathered = _gathering = ImmutableArray.CreateBuilder<IrcEvent>();
         try
@@ -467,7 +491,11 @@ internal sealed partial class IrcSession
             _gathering = null;
         }
 
-        Answer(gathered.ToImmutable(), isEnd);
+        // A refusal inside it has answered already, and then the next one isn't this batch's to answer.
+        if (_questions.TryPeek(out var same) && ReferenceEquals(same, question))
+        {
+            Answer(gathered.ToImmutable(), isEnd);
+        }
     }
 
     /// <summary>Something a server sent along with the history that was asked for, such as reactions from later. It doesn't count as part of it.</summary>
@@ -477,7 +505,7 @@ internal sealed partial class IrcSession
     {
         if (batch.Type == Multiline)
         {
-            _batchedLines -= batch.Items.Count;
+            _batchedLines -= batch.Items.Sum(Weight);
             if (Whole(batch) is { } whole)
             {
                 HandleSafely(whole, batch.Context);
@@ -489,7 +517,7 @@ internal sealed partial class IrcSession
 
         foreach (var item in batch.Items)
         {
-            _batchedLines--;
+            _batchedLines -= Weight(item);
             if (item is OpenBatch inner)
             {
                 HandleItems(inner);
@@ -510,7 +538,7 @@ internal sealed partial class IrcSession
         {
             Handle(message, context);
         }
-        catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+        catch (Exception e)
         {
             Raise(new LineSkippedEvent(message.Command, e.Message), Now);
         }

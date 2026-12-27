@@ -6,7 +6,11 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `UserInfo.Away`: why someone is away and since when (`AwayInfo`), also in `AwayReplyEvent`.
 - `IrcNetwork.MeasureLag`.
+- A nick that the user took is the one to come back with after a lost connection.
+- Friends past the number that the server watches for are asked about instead.
+- Limits on what a server can make us keep, and a server that never answers is given up after five minutes.
 - Several servers for a network, tried in turn (`OtherServers`), which kind of address to use and which of this computer's own (`AddressKind`, `LocalAddress`), a wait before the commands and joining (`ArrivalDelay`), and extensions to leave alone (`UnwantedCapabilities`).
 - Logging in by one chosen method (`LoginDetails.Method`), with a key (`Sign`, for ECDSA-NIST256P-CHALLENGE), and to soju with a certificate (`BouncerLogin.UseClientCertificate`).
 - Which networks of soju are turned off (`ListSojuStatusAsync`).

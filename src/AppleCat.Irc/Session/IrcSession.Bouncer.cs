@@ -24,6 +24,7 @@ namespace AppleCat.Irc.Session;
 /// <summary>Bouncers, and servers that do a bouncer's work.</summary>
 internal sealed partial class IrcSession
 {
+    private const int MostBouncerNetworks = 1000;
     private readonly Dictionary<string, BouncerNetwork> _bouncerNetworks = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -109,6 +110,11 @@ internal sealed partial class IrcSession
         {
             _bouncerNetworks.Remove(id);
             Raise(new BouncerNetworkEvent(known, IsRemoved: true), time);
+            return;
+        }
+
+        if (_bouncerNetworks.Count >= MostBouncerNetworks && !_bouncerNetworks.ContainsKey(id))
+        {
             return;
         }
 

@@ -183,6 +183,9 @@ public sealed partial class ServerRules
         return !refused.Contains(name) && (!refused.Contains("*") || refused.Contains("-" + name));
     }
 
+    // Far more than any server has, so that none can fill our memory.
+    private const int MostTokens = 1000;
+
     /// <summary>The rules after one more 005 reply. Takes only its tokens, not the nick or the closing text.</summary>
     internal ServerRules With(IEnumerable<string> tokens)
     {
@@ -197,7 +200,7 @@ public sealed partial class ServerRules
 
             var equals = token.IndexOf('=', StringComparison.Ordinal);
             var name = (equals < 0 ? token : token[..equals]).ToUpperInvariant();
-            if (name.Length > 0)
+            if (name.Length > 0 && (all.Count < MostTokens || all.ContainsKey(name)))
             {
                 all[name] = equals < 0 ? "" : Unescape(token[(equals + 1)..]);
             }

@@ -34,6 +34,7 @@ internal sealed partial class IrcSession
     private readonly List<Sending> _sending = [];
     private readonly Queue<long> _answeredAt = new();
     private long _lastSendId;
+    private long _lastConfirmedAt;
 
     /// <summary>A message of ours that the server hasn't confirmed.</summary>
     private sealed class Sending(long id, string target, string text, MessageKind kind, string? label, bool isLong, bool isEncrypted)
@@ -175,9 +176,13 @@ internal sealed partial class IrcSession
         return Take();
     }
 
+    /// <summary>Whether it could be a nick or a channel, so that a line stays whole with it.</summary>
+    public static bool IsTarget(string target) =>
+        !string.IsNullOrEmpty(target) && target[0] != ':' && !target.Any(c => c is ' ' or ',' || char.IsControl(c));
+
     private static void CheckTarget(string target)
     {
-        if (string.IsNullOrEmpty(target) || target[0] == ':' || target.Any(c => c is ' ' or ',' || char.IsControl(c)))
+        if (!IsTarget(target))
         {
             throw new ArgumentException("That isn't a nick or a channel.", nameof(target));
         }
@@ -355,6 +360,7 @@ internal sealed partial class IrcSession
             return true;
         }
 
+        _lastConfirmedAt = _options.Clock.GetTimestamp();
         if (sending.AwaitsSecondCopy || sending.IsShown)
         {
             _sending.Remove(sending);
@@ -447,7 +453,9 @@ internal sealed partial class IrcSession
 
     private void GiveUpOnUnconfirmedSends()
     {
-        foreach (var sending in _sending.Where(s => s.WrittenAt is { } at && _options.Clock.GetElapsedTime(at) > ConfirmWithin).ToList())
+        // A bouncer takes all of a long paste at once and passes it on slowly, so while it does, wait.
+        var since = NeedsNoPace ? _lastConfirmedAt : long.MinValue;
+        foreach (var sending in _sending.Where(s => s.WrittenAt is { } at && _options.Clock.GetElapsedTime(Math.Max(at, since)) > ConfirmWithin).ToList())
         {
             if (sending.IsShown)
             {

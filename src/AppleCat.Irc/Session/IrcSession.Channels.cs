@@ -25,8 +25,11 @@ namespace AppleCat.Irc.Session;
 internal sealed partial class IrcSession
 {
     /// <summary>A person we can see, because we share a channel.</summary>
-    private sealed class User(string nick)
+    private sealed class User(string nick, DateTimeOffset seenAt)
     {
+        /// <summary>When we first saw them.</summary>
+        public DateTimeOffset SeenAt { get; } = seenAt;
+
         public string Nick { get; set; } = nick;
 
         public string? Name { get; set; }
@@ -37,13 +40,13 @@ internal sealed partial class IrcSession
 
         public string? RealName { get; set; }
 
-        public bool IsAway { get; set; }
+        public AwayInfo? Away { get; set; }
 
         public bool IsServerOperator { get; set; }
 
         public bool IsBot { get; set; }
 
-        public UserInfo Info => new(Nick, Name, Host, Account, RealName, IsAway) { IsServerOperator = IsServerOperator, IsBot = IsBot };
+        public UserInfo Info => new(Nick, Name, Host, Account, RealName, Away is not null) { Away = Away, IsServerOperator = IsServerOperator, IsBot = IsBot };
 
         public void Learn(IrcSource source)
         {
@@ -341,8 +344,34 @@ internal sealed partial class IrcSession
         }
     }
 
-    private void ChangedAway(IrcSource source, string reason, DateTimeOffset time) =>
-        Change(source, u => u.IsAway = reason.Length > 0, reason.Length > 0 ? reason : null, time);
+    // Servers also tell of those who were away already when they joined or when we began to watch them.
+    private static readonly TimeSpan AwayAlready = TimeSpan.FromSeconds(5);
+
+    private void ChangedAway(IrcSource source, string reason, DateTimeOffset time) => Change(
+        source,
+        u => u.Away = reason.Length == 0 ? null
+            : u.Away is { } away ? away with { Reason = reason } : new AwayInfo(reason, time, time - u.SeenAt > AwayAlready),
+        reason.Length > 0 ? reason : null,
+        time);
+
+    /// <summary>Someone we wrote to or asked about is away. Gives what is known of it.</summary>
+    private AwayInfo ToldAway(string nick, string reason, DateTimeOffset time)
+    {
+        if ((_users.TryGet(nick, out var user) || _friends.TryGet(nick, out user)) && (user.Away is not null || Has("away-notify")))
+        {
+            // Without away-notify nobody would tell us when they are back.
+            var before = user.Info;
+            user.Away = user.Away is { } away ? away with { Reason = reason } : new AwayInfo(reason, time, IsExact: false);
+            if (user.Info != before)
+            {
+                Raise(new UserChangedEvent(before, user.Info, reason), time);
+            }
+
+            return user.Away;
+        }
+
+        return new AwayInfo(reason, time, IsExact: false);
+    }
 
     private void Change(IrcSource source, Action<User> change, string? awayReason, DateTimeOffset time)
     {
@@ -354,7 +383,7 @@ internal sealed partial class IrcSession
                 return;
             }
 
-            _friends[source.Name] = user = new User(source.Name);
+            _friends[source.Name] = user = new User(source.Name, time);
             user.Learn(source);
         }
 
@@ -447,7 +476,7 @@ internal sealed partial class IrcSession
     {
         if (!_users.TryGet(source.Name, out var user))
         {
-            _users[source.Name] = user = new User(source.Name);
+            _users[source.Name] = user = new User(source.Name, ServerTime);
         }
 
         user.Learn(source);

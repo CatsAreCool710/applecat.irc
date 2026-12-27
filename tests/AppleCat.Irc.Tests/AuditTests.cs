@@ -597,11 +597,199 @@ public sealed class AuditTests
         Assert.NotNull(lost.RetryIn);
     }
 
+    [Fact]
+    public async Task A_command_on_connecting_that_cannot_be_sent_does_not_end_the_connection()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a") with { CommandsOnConnect = ["#cats", "PRIVMSG bob :hi"] });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("PRIVMSG bob hi");
+        await server.Expect("JOIN #a");
+        Assert.Contains(p.Seen, e => e is LineSkippedEvent { Command: "#cats" } or ReadyEvent);
+        Assert.DoesNotContain(p.Seen, e => e is DisconnectedEvent);
+    }
+
+    [Fact]
+    public async Task Odd_names_are_left_out_and_not_sent()
+    {
+        await using var p = new Pretend();
+        p.Network.MarkRead("two words", DateTimeOffset.UtcNow);
+        p.Network.MarkRead("", DateTimeOffset.UtcNow);
+        p.Network.WatchFor(["a,b", "", ":x", "ann"]);
+        p.Network.Connect();
+        var server = await p.Arrive("soju.im/read");
+        await server.Expect("ISON ann");
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        await server.Expect("TIME");
+        Assert.DoesNotContain(p.Seen, e => e is DisconnectedEvent);
+    }
+
+    [Fact]
+    public async Task Comes_back_with_the_nick_that_the_user_took()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.ChangeNickAsync("ann");
+        await server.Expect("NICK ann");
+        server.Send(":me!u@h NICK ann");
+        await p.Next<NickChangedEvent>();
+        server.Hang();
+        server = await p.AcceptLater();
+        await server.Expect("NICK ann");
+    }
+
+    [Fact]
+    public async Task What_was_meant_for_another_server_does_not_go_to_this_one()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a"));
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        p.Network.UpdateSettings(Pretend.Settings("#a", "#secret") with { Host = "other.test", CommandsOnConnect = ["PRIVMSG NickServ :IDENTIFY hunter2"] });
+        server.Send(":s CAP * LS :", ":s 001 me :Welcome me!u@h", ":s 005 me CHANTYPES=# :ok", ":s 376 me :End");
+        Assert.Equal("JOIN #a", await server.Expect("JOIN"));
+        await p.Settle();
+        Assert.DoesNotContain(server.Received(), l => l.Contains("hunter2", StringComparison.Ordinal) || l.Contains("#secret", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_server_that_talks_but_never_answers_is_given_up()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        for (var i = 0; i < 40; i++)
+        {
+            p.Clock.Advance(TimeSpan.FromSeconds(20));
+            server.Send(":s NOTICE me :still here");
+            await p.Settle();
+            if (p.Network.State != ConnectionState.Connected)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+    }
+
+    [Fact]
+    public async Task Goes_past_a_second_that_fills_a_page()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive("batch server-time message-tags draft/chathistory");
+        await server.Expect("CAP REQ");
+        server.Send(":s CAP me ACK :batch server-time message-tags draft/chathistory");
+        await p.Settle();
+        var asked = p.Network.GetHistoryAsync("#a", HistoryRange.After, new HistoryPoint(new DateTimeOffset(2026, 12, 26, 11, 0, 5, 500, TimeSpan.Zero)), 2);
+        foreach (var (from, time) in new[] { ("11:00:04.999", "11:00:05.100"), ("11:00:05.500", "11:00:05.000"), ("11:00:05.999", "11:00:06.000") })
+        {
+            Assert.Equal($"CHATHISTORY AFTER #a timestamp=2026-12-26T{from}Z 2", await server.Expect("CHATHISTORY"));
+            server.Send(":s BATCH +1 chathistory #a", $"@batch=1;time=2026-12-26T{time}Z;msgid=a{time} :ann!u@h PRIVMSG #a :one",
+                $"@batch=1;time=2026-12-26T{time}Z;msgid=b{time} :ann!u@h PRIVMSG #a :two", ":s BATCH -1");
+        }
+
+        var page = await asked;
+        Assert.False(page.IsEnd);
+        Assert.Equal(6, page.Events[^1].Time.Second);
+    }
+
+    [Fact]
+    public void A_bouncer_that_is_slow_with_a_long_paste_has_not_lost_it()
+    {
+        var t = Tester.Ready("echo-message soju.im/bouncer-networks", "SOJU.IM/SAFERATE");
+        t.Say("#a", "one");
+        t.Say("#a", "two");
+        t.Clock.Advance(TimeSpan.FromSeconds(50));
+        t.Server(":me!u@h PRIVMSG #a :one");
+        t.Clock.Advance(TimeSpan.FromSeconds(50));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+        t.Clock.Advance(TimeSpan.FromSeconds(50));
+        t.Do(t.Session.Tick());
+        Assert.Equal("two", t.One<SendFailedEvent>().Text);
+    }
+
+    [Fact]
+    public void Takes_only_what_it_asked_for_and_only_so_much()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :server-time odd/thing", ":s CAP * ACK :server-time odd/thing", ":s 001 me :Hi");
+        Assert.True(t.Session.Has("server-time"));
+        Assert.False(t.Session.Has("odd/thing"));
+        for (var i = 0; i < 200; i++)
+        {
+            t.Server($":s 005 me {string.Join(' ', Enumerable.Range(i * 12, 12).Select(n => $"T{n}=x"))} :ok");
+        }
+
+        Assert.True(t.Session.Rules.Tokens.Count <= 1000);
+    }
+
+    [Fact]
+    public void A_line_from_the_future_does_not_make_the_rest_old()
+    {
+        var t = Tester.Ready("server-time");
+        t.Server("@time=9999-12-31T23:59:59.999Z :ann!u@h PRIVMSG #a :late", "@time=2030-01-01T00:00:00Z :ann!u@h PRIVMSG #a :later",
+            "@time=2026-12-26T12:00:00Z :ann!u@h PRIVMSG #a :now", "@time=9999-12-31T23:59:59.999Z :s PONG s x");
+        t.Clock.Advance(TimeSpan.FromMinutes(5));
+        t.Do(t.Session.Tick());
+        t.Server("@time=2026-12-26T12:05:00Z :ann!u@h PRIVMSG #a :still");
+        Assert.All(t.Events.OfType<MessageEvent>(), m => Assert.False(m.IsHistory));
+        Assert.All(t.Events.OfType<MessageEvent>(), m => Assert.Equal(2026, m.Time.Year));
+    }
+
+    [Fact]
+    public void Friends_past_the_servers_limit_are_asked_about()
+    {
+        var t = Tester.Ready("", "MONITOR=2");
+        t.Do(t.Session.WatchFor(["ann", "bob", "cat", "dan"]));
+        Assert.Equal(["MONITOR + ann,bob", "ISON :cat dan"], t.Sent);
+        t.Server(":s 303 me :dan");
+        Assert.Contains(t.Events.OfType<PresenceEvent>(), e => e is { Nick: "dan", IsOnline: true });
+        t.Clear();
+        t.Do(t.Session.WatchFor(["bob", "cat", "eve"]));
+        Assert.Equal(["MONITOR - ann,dan", "MONITOR + eve"], t.Sent);
+    }
+
+    [Fact]
+    public void Knows_since_when_someone_is_away()
+    {
+        var t = Tester.Ready("away-notify", "WHOX");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann bob", ":s 366 me #a :End",
+            ":s 354 me 717 #a u h ann G 0 :Ann", ":s 354 me 717 #a u h bob H 0 :Bob", ":s 315 me #a :End");
+        UserInfo Info(string nick) => t.Session.Snapshot("#a")!.Members.Single(m => m.User.Nick == nick).User;
+        var start = t.Clock.GetUtcNow();
+        Assert.Equal(new AwayInfo(null, start, IsExact: false), Info("ann").Away);
+        Assert.Null(Info("bob").Away);
+
+        t.Clock.Advance(TimeSpan.FromMinutes(10));
+        t.Server(":bob!u@h AWAY :Lunch");
+        t.Clock.Advance(TimeSpan.FromMinutes(5));
+        t.Server(":bob!u@h AWAY :Long lunch", ":s 301 me ann :Bed");
+        Assert.Equal(new AwayInfo("Long lunch", start.AddMinutes(10), IsExact: true), Info("bob").Away);
+        Assert.Equal(new AwayInfo("Bed", start, IsExact: false), t.One<AwayReplyEvent>().Away);
+        Assert.Equal("Bed", Info("ann").Away!.Reason);
+        t.Server(":s 311 me bob u h * :Bob", ":s 301 me bob :Long lunch", ":s 318 me bob :End");
+        Assert.Equal(start.AddMinutes(10), t.One<WhoisEvent>().User.Away!.Since);
+
+        t.Clear();
+        t.Server(":bob!u@h AWAY");
+        var back = t.One<UserChangedEvent>();
+        Assert.Equal(start.AddMinutes(10), back.Before.Away!.Since);
+        Assert.Null(back.After.Away);
+
+        // Those who come in away have been so for longer.
+        t.Server(":cat!u@h JOIN #a", ":cat!u@h AWAY :Out");
+        Assert.False(Info("cat").Away!.IsExact);
+    }
+
     // ---- Direct connections.
 
     [Fact]
     public async Task Only_the_one_we_wait_for_gets_in()
     {
+        Assert.SkipWhen(OperatingSystem.IsMacOS(), "Macs have only one address of their own.");
         using var listener = DccListener.Open(0, 0);
         var expected = IPAddress.Parse("127.0.0.2");
         var accepting = listener.AcceptAsync(expected.MapToIPv6(), Stop);

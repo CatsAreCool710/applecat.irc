@@ -229,6 +229,12 @@ public sealed class SharingTests
         Assert.Equal(new Uri(place, "/1"), link);
         Assert.Contains("Authorization: Basic", await asked);
 
+        // A big one that goes out slowly but steadily is fine.
+        using var slow = new SlowStream(12, TimeSpan.FromMilliseconds(100));
+        (place, asked) = await Raw("HTTP/1.1 201 Created\r\nLocation: /2\r\nContent-Length: 0\r\n\r\n", stop);
+        link = await FileUpload.SendAsync(place, Settings("localhost"), false, slow, "a", "text/plain", stop, TimeSpan.FromMilliseconds(800)).WaitAsync(TimeSpan.FromSeconds(10), stop);
+        Assert.Equal(new Uri(place, "/2"), link);
+
         // This one never says anything.
         using var again = new MemoryStream("the file"u8.ToArray());
         (place, asked) = await Raw("", stop);
@@ -336,4 +342,43 @@ public sealed class SharingTests
 
         public void Dispose() => _listener.Close();
     }
+}
+
+/// <summary>A file that comes a piece at a time, and ends as the test's others do.</summary>
+internal sealed class SlowStream(int pieces, TimeSpan every) : Stream
+{
+    private int _left = pieces;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (_left == 0)
+        {
+            return 0;
+        }
+
+        await Task.Delay(every, cancellationToken);
+        return --_left == 0 ? "the file"u8.TryCopyTo(buffer.Span) ? 8 : 0 : "piece"u8.TryCopyTo(buffer.Span) ? 5 : 0;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

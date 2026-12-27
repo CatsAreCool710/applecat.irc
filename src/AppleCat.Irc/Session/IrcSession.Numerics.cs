@@ -59,7 +59,7 @@ internal sealed partial class IrcSession
             case "422": BecomeReady(time); break;
 
             case "301" when IsWhois(message): AddToWhois(message, code); break;
-            case "301": Raise(new AwayReplyEvent(message[1], message.Last), time); break;
+            case "301": Raise(new AwayReplyEvent(message[1], message.Last) { Away = ToldAway(message[1], message.Last, time) }, time); break;
             case "305": Raise(new OwnAwayChangedEvent(IsAway: false), time); break;
             case "306": Raise(new OwnAwayChangedEvent(IsAway: true), time); break;
 
@@ -389,7 +389,7 @@ internal sealed partial class IrcSession
             Raise(
                 new WhoisEvent
                 {
-                    User = whois.User,
+                    User = whois.AwayReason is { } reason ? whois.User with { Away = ToldAway(whois.User.Nick, reason, time) } : whois.User,
                     Server = whois.Server,
                     Channels = [.. whois.Channels],
                     Idle = whois.Idle,

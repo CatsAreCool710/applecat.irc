@@ -184,7 +184,7 @@ internal sealed partial class IrcSession
                     {
                         _enabled.Remove(name[1..]);
                     }
-                    else
+                    else if (_requests.Exists(r => r.Contains(name, StringComparer.OrdinalIgnoreCase)))
                     {
                         _enabled.Add(name);
                     }
@@ -536,7 +536,7 @@ internal sealed partial class IrcSession
             TryNextLogin(tried, e.Message, time);
             return;
         }
-        catch (Exception e) when (e is SaslException or FormatException)
+        catch (Exception e)
         {
             BreakOffLogin();
             LoginFailed(LoginFailure.ServerNotProven, e.Message, time);

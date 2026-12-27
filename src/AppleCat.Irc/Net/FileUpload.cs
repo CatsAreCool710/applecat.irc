@@ -52,7 +52,10 @@ internal static class FileUpload
 
         await CheckTypeAsync(client, place, type, cancellation).ConfigureAwait(false);
         using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+
+        // It counts from the last piece that went out, since a big file can take long.
         using var body = new WatchedContent(content, () => patience.CancelAfter(answerWithin ?? AnswerWithin));
+        patience.CancelAfter(answerWithin ?? AnswerWithin);
         body.Headers.ContentType = MediaTypeHeaderValue.TryParse(type, out var parsed) ? parsed : new("application/octet-stream");
         body.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = PlainName(name) };
         try
@@ -89,13 +92,24 @@ internal static class FileUpload
         }
     }
 
-    /// <summary>A file that says when all of it has gone out.</summary>
-    private sealed class WatchedContent(Stream content, Action sent) : StreamContent(content)
+    /// <summary>A file that says whenever a piece of it has gone out.</summary>
+    private sealed class WatchedContent : StreamContent
     {
+        private readonly Stream _content;
+        private readonly Action _moved;
+
+        public WatchedContent(Stream content, Action moved)
+            : base(content) => (_content, _moved) = (content, moved);
+
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
         {
-            await base.SerializeToStreamAsync(stream, context, cancellationToken).ConfigureAwait(false);
-            sent();
+            var piece = new byte[80 * 1024];
+            int length;
+            while ((length = await _content.ReadAsync(piece, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                await stream.WriteAsync(piece.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                _moved();
+            }
         }
     }
 
@@ -119,7 +133,7 @@ internal static class FileUpload
     private static SocketsHttpHandler Handler(Uri place, NetworkSettings settings)
     {
         // Never by a way that the user's connection doesn't take, which would show their address.
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = settings.Proxy is not null, MaxResponseDrainSize = 0 };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = settings.Proxy is not null, MaxResponseDrainSize = 0, ConnectTimeout = TimeSpan.FromSeconds(30) };
         if (settings.Proxy is { } proxy)
         {
             var scheme = proxy.Kind == ProxyKind.Http ? "http" : "socks5";

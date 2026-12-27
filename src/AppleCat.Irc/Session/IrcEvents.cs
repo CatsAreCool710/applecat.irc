@@ -42,12 +42,21 @@ public sealed record UserInfo(
     string? RealName = null,
     bool IsAway = false)
 {
+    /// <summary>What is known about their being away, or null when they aren't.</summary>
+    public AwayInfo? Away { get; init; }
+
     /// <summary>They run the network.</summary>
     public bool IsServerOperator { get; init; }
 
     /// <summary>They say that they are a bot, where the server has a mode for that.</summary>
     public bool IsBot { get; init; }
 }
+
+/// <summary>
+/// Why someone is away, when they said, and since when. When <paramref name="IsExact"/> is false they
+/// were away already as we first heard of it, so it has been at least that long.
+/// </summary>
+public sealed record AwayInfo(string? Reason, DateTimeOffset Since, bool IsExact);
 
 /// <summary>A person in a channel. <paramref name="Status"/> holds their symbols, highest first, such as "@+".</summary>
 public sealed record ChannelMember(UserInfo User, string Status);
@@ -231,7 +240,11 @@ public sealed record UserChangedEvent(UserInfo Before, UserInfo After, string? A
 public sealed record OwnAwayChangedEvent(bool IsAway) : IrcEvent;
 
 /// <summary>Someone is away, told when we message them.</summary>
-public sealed record AwayReplyEvent(string Nick, string Reason) : IrcEvent;
+public sealed record AwayReplyEvent(string Nick, string Reason) : IrcEvent
+{
+    /// <summary>Since when, as far as we know.</summary>
+    public AwayInfo? Away { get; init; }
+}
 
 /// <summary>Someone was invited to a channel: us, or another person when the server tells operators.</summary>
 public sealed record InvitedEvent(string Channel, string Nick, IrcSource? By, bool IsSelf) : IrcEvent;

@@ -36,6 +36,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public Channel<OutgoingLine> Outbox { get; } =
         Channel.CreateUnbounded<OutgoingLine>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
 
+    /// <summary>Bytes in there that the server hasn't taken.</summary>
+    public long Unsent { get; set; }
+
     /// <summary>Lines from the server that may still wait to be dealt with. Past that, it has to wait.</summary>
     public SemaphoreSlim Room { get; } = new(2000);
 

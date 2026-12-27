@@ -140,7 +140,11 @@ public enum HistoryRange
 }
 
 /// <summary>A point in a conversation: a message's time, and its identifier when it has one.</summary>
-public sealed record HistoryPoint(DateTimeOffset Time, string? MessageId = null);
+public sealed record HistoryPoint(DateTimeOffset Time, string? MessageId = null)
+{
+    /// <summary>Asks for what is after this very time, though some servers keep only whole seconds.</summary>
+    internal bool IsExact { get; init; }
+}
 
 /// <summary>
 /// A piece of history. It can hold joins and the like as well as messages. A short one isn't

@@ -26,6 +26,7 @@ internal sealed partial class IrcSession
 {
     private const string WhoToken = "717";
     private const int MostWhoMembers = 300;
+    private const int MostWatched = 1000;
     private static readonly TimeSpan PollEvery = TimeSpan.FromMinutes(1);
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
@@ -67,7 +68,8 @@ internal sealed partial class IrcSession
         }
 
         IEnumerable<string> all = NeedsNick ? [_wantedNick, .. _watchedFor] : _watchedFor;
-        var wanted = all.Distinct(Rules.CaseMapping).Take(Rules.WatchLimit).ToList();
+        var isWatching = Rules.HasMonitor || Rules.HasWatch;
+        var wanted = all.Distinct(Rules.CaseMapping).Take(isWatching ? MostWatched : Rules.WatchLimit).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
         var added = wanted.Where(n => !_online.Contains(n)).ToList();
         gone.ForEach(n =>
@@ -75,7 +77,13 @@ internal sealed partial class IrcSession
             _online.Remove(n);
             _notWatched.Remove(n);
         });
+
+        // Those the server has no room for are asked about instead.
+        var room = Rules.WatchLimit - (_online.Count - _notWatched.Count);
+        var late = isWatching ? added.Skip(Math.Max(room, 0)).ToList() : [];
         added.ForEach(n => _online[n] = null);
+        late.ForEach(n => _notWatched[n] = true);
+        added.RemoveRange(added.Count - late.Count, late.Count);
         if (Rules.HasMonitor)
         {
             SendInGroups(gone, ",", g => Send(SendPriority.Background, "MONITOR", "-", g));
@@ -86,7 +94,8 @@ internal sealed partial class IrcSession
             SendInGroups(gone.Select(n => "-" + n).Concat(added.Select(n => "+" + n)), " ",
                 g => Send(SendPriority.Background, "WATCH", g.Split(' ')));
         }
-        else if (added.Count > 0)
+
+        if (late.Count > 0 || (!isWatching && added.Count > 0))
         {
             Poll();
         }
@@ -176,6 +185,12 @@ internal sealed partial class IrcSession
             }
         }
 
+        if (isOnline && !_friends.Contains(nick) && _watchedFor.Contains(nick, Rules.CaseMapping))
+        {
+            // Known from here on, so that we can tell since when they are away.
+            _friends[nick] = new User(nick, time);
+        }
+
         if (!isOnline)
         {
             _friends.Remove(nick);
@@ -228,7 +243,7 @@ internal sealed partial class IrcSession
         {
             user.Name = code == "354" ? message[3] : message[2];
             user.Host = code == "354" ? message[4] : message[3];
-            user.IsAway = flags.StartsWith('G');
+            user.Away = flags.StartsWith('G') ? user.Away ?? new AwayInfo(null, ServerTime, IsExact: false) : null;
             user.IsServerOperator = flags.Contains('*', StringComparison.Ordinal);
             user.IsBot = Rules.BotMode is { } bot && flags.Contains(bot, StringComparison.Ordinal);
             user.Account = code == "354" ? (message[7] is "0" or "*" or "" ? null : message[7]) : user.Account;
