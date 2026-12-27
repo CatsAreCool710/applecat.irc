@@ -819,7 +819,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             BouncerNetworkId = settings.Bouncer?.NetworkId,
             IsSecure = useTls,
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
-            VersionReply = settings.VersionReply,
+            CtcpReply = question => _settings.CtcpReply?.Invoke(question),
             MayAnswer = source => _settings.MayAnswer?.Invoke(source) != false,
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,

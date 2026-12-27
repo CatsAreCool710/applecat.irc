@@ -212,8 +212,11 @@ public sealed class NetworkSettings
     /// <summary>What to write in. UTF-8 is right nearly everywhere.</summary>
     public Encoding SendEncoding { get; init; } = Text.TextEncodings.Utf8;
 
-    /// <summary>What to tell people who ask which program this is, or null to say nothing.</summary>
-    public string? VersionReply { get; init; }
+    /// <summary>
+    /// Replies to other programs' CTCP requests, or null to say nothing. <see cref="CtcpReplies"/>
+    /// does it from texts that a user has set. Called from the network's own loop, as below.
+    /// </summary>
+    public Func<CtcpQuestion, string?>? CtcpReply { get; init; }
 
     /// <summary>
     /// Says who gets answers to such questions, or null for everyone. Called from the network's own

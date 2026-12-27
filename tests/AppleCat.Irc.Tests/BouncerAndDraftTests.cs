@@ -623,7 +623,7 @@ public sealed class BouncerAndDraftTests
     [Fact]
     public async Task An_answer_that_cannot_be_written_does_not_end_the_connection()
     {
-        await using var p = new Pretend();
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", CtcpReply = q => q.Argument });
         p.Network.Connect();
         var server = await p.Arrive();
         server.Send("::odd!u@h PRIVMSG me :\x01PING 1\x01", ":ann!u@h PRIVMSG me :still here");

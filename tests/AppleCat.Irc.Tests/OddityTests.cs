@@ -111,7 +111,7 @@ public sealed class OddityTests
     [Fact]
     public void Ignored_people_get_no_answers_to_their_programs()
     {
-        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", VersionReply = "Test", MayAnswer = s => s.Name != "eve" }));
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", CtcpReply = q => CtcpReplies.Answer(q, ["PING", "VERSION"], n => n switch { "PING" => CtcpReplies.Asked, "VERSION" => "Test", _ => null }), MayAnswer = s => s.Name != "eve" }));
         t.Server(":s 001 me :Hi", ":eve!u@h PRIVMSG me :\u0001VERSION\u0001", ":ann!u@h PRIVMSG me :\u0001VERSION\u0001");
         Assert.Equal("NOTICE ann :\u0001VERSION Test\u0001", Assert.Single(t.Sent, l => l.StartsWith("NOTICE", StringComparison.Ordinal)));
     }

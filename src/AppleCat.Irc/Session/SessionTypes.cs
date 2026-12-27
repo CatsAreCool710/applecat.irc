@@ -71,7 +71,7 @@ internal sealed class SessionOptions
     /// <summary>The network to use, on a soju that has several.</summary>
     public string? BouncerNetworkId { get; init; }
 
-    public string? VersionReply { get; init; }
+    public Func<CtcpQuestion, string?>? CtcpReply { get; init; }
 
     public Func<IrcSource, bool>? MayAnswer { get; init; }
 

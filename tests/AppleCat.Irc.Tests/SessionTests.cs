@@ -47,7 +47,7 @@ internal sealed class Tester
             OtherNicks = [.. otherNicks ?? []],
             Clock = Clock,
             Random = new Random(1),
-            VersionReply = "Test",
+            CtcpReply = q => CtcpReplies.Answer(q, ["PING", "VERSION"], n => n switch { "PING" => CtcpReplies.Asked, "VERSION" => "Test", _ => null }),
         });
         Do(Session.Start());
     }
@@ -431,6 +431,19 @@ public sealed class SessionTests
         t.Server([.. Enumerable.Repeat(":ann!u@h PRIVMSG me :\x01PING 1\x01", 9)]);
         Assert.Equal(3, t.Sent.Count);
         Assert.Empty(t.Events.OfType<MessageEvent>());
+    }
+
+    [Fact]
+    public void Replies_are_the_users_own_and_nothing_an_asker_wrote_is_filled_in()
+    {
+        static string? Ask(string command, string argument = "") => CtcpReplies.Answer(new(new IrcSource("ann", "u", "h"), command, argument),
+            ["VERSION", "TIME", "PING"], n => n switch { "VERSION" => "cat $N", "TIME" => "", "PING" => "$*", _ => null }, t => t.Replace("$N", "me", StringComparison.Ordinal));
+        Assert.Equal("cat me", Ask("VERSION"));
+        Assert.Null(Ask("TIME"));
+        Assert.Null(Ask("FINGER"));
+        Assert.Equal("$N 5", Ask("PING", "$N 5"));
+        Assert.Equal("ACTION CLIENTINFO PING VERSION", Ask("CLIENTINFO"));
+        Assert.True(CtcpReplies.IsName("X-CAT") && !CtcpReplies.IsName("DCC") && !CtcpReplies.IsName("A B"));
     }
 
     // ---- History.

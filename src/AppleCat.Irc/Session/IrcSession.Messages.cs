@@ -458,17 +458,13 @@ internal sealed partial class IrcSession
         }
 
         // Only to us alone: answering a whole channel's question lets one line set off many.
-        var answer = !IsMe(target) || source.Name.Length == 0 || IsServer(source) || _options.MayAnswer?.Invoke(source) == false ? null : command switch
-        {
-            "PING" => argument,
-            "VERSION" => _options.VersionReply,
-            "CLIENTINFO" => _options.VersionReply is null ? "ACTION CLIENTINFO PING" : "ACTION CLIENTINFO PING VERSION",
-            _ => null,
-        };
+        var answer = !IsMe(target) || source.Name.Length == 0 || IsServer(source) || _options.MayAnswer?.Invoke(source) == false || !CtcpReplies.IsName(command)
+            ? null : _options.CtcpReply?.Invoke(new CtcpQuestion(source, command, argument));
         var answers = answer is not null && MayAnswer();
         if (answers)
         {
-            Send(SendPriority.Automatic, "NOTICE", source.Name, $"\x01{command} {answer}\x01");
+            var text = new string([.. answer!.Where(c => c is not (Ctcp or '\r' or '\n' or '\0'))]);
+            Send(SendPriority.Automatic, "NOTICE", source.Name, $"{Ctcp}{command}{(text.Length > 0 ? " " + text : "")}{Ctcp}");
         }
 
         Raise(new CtcpRequestEvent(source, target, command, argument, answers) { Account = account }, time);
