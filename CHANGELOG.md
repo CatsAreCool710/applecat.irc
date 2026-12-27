@@ -4,6 +4,10 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ## [0.1.0] Unreleased
 
+### Fixed
+
+- A message whose time is long before IRC, such as the year 1, has the time it came instead. Programs could fail on it.
+
 ### Added
 
 - Colors and styles that terminals use (ANSI) in `FormattedText`. Their codes no longer come out as text.

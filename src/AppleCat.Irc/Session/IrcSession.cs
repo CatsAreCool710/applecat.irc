@@ -278,9 +278,9 @@ internal sealed partial class IrcSession
             return Now;
         }
 
-        // A line from far in the future would make all that follows look old.
+        // A line from far in the future would make all that follows look old. One from long before IRC is a mistake.
         var present = _serverTime is { IsSure: true } ? ServerTime : Now;
-        if (time.Year > 9000 || (!isPresent && time > present && time - present > TimeSpan.FromDays(1)))
+        if (time.Year is < 1980 or > 9000 || (!isPresent && time > present && time - present > TimeSpan.FromDays(1)))
         {
             return present;
         }

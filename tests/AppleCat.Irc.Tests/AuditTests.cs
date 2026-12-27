@@ -695,6 +695,17 @@ public sealed class AuditTests
         Assert.Equal(6, page.Events[^1].Time.Second);
     }
 
+    [Theory]
+    [InlineData("0001-01-01T00:00:00.000Z", false)]
+    [InlineData("9999-12-31T23:59:59.999Z", false)]
+    [InlineData("2020-01-01T00:00:00.000Z", true)]
+    public void A_time_that_cannot_be_is_not_believed(string time, bool isBelieved)
+    {
+        var t = Tester.Ready("server-time message-tags");
+        t.Server($"@time={time} :ann!u@h PRIVMSG me :hello");
+        Assert.Equal(isBelieved, t.One<MessageEvent>().Time.Year == 2020);
+    }
+
     [Fact]
     public void A_bouncer_that_is_slow_with_a_long_paste_has_not_lost_it()
     {
