@@ -70,6 +70,9 @@ public static class FormattedText
     internal const char Strikethrough = '\x1E';
     internal const char Underline = '\x1F';
 
+    /// <summary>What codes of terminals (ANSI) start with. Bots and text art have them.</summary>
+    internal const char Escape = '\x1B';
+
     /// <summary>The text in pieces, each with its look. Text without formatting is one piece; empty text is none.</summary>
     public static ImmutableArray<TextSpan> Parse(string text)
     {
@@ -141,6 +144,8 @@ public static class FormattedText
                 return ColorLength(text, index, char.IsAsciiDigit, 1, 2);
             case HexColor:
                 return ColorLength(text, index, char.IsAsciiHexDigit, 6, 6);
+            case Escape:
+                return EscapeLength(text, index);
             default:
                 return 0;
         }
@@ -157,6 +162,7 @@ public static class FormattedText
             case Monospace: return style with { Monospace = !style.Monospace };
             case Reverse: return style with { Reversed = !style.Reversed };
             case Reset: return default;
+            case Escape: return code[^1] == 'm' && code.Length > 2 ? ApplyEscape(style, code[2..^1]) : style;
         }
 
         var exact = code[0] == HexColor;
@@ -169,6 +175,96 @@ public static class FormattedText
         var comma = colors.IndexOf(',');
         style = style with { Foreground = ReadColor(comma < 0 ? colors : colors[..comma], exact) };
         return comma < 0 ? style : style with { Background = ReadColor(colors[(comma + 1)..], exact) };
+    }
+
+    /// <summary>An escape character, "[", its numbers and the letter that says what it does. Alone it is just taken out.</summary>
+    private static int EscapeLength(string text, int start)
+    {
+        var end = start + 1;
+        if (end >= text.Length || text[end] != '[')
+        {
+            return 1;
+        }
+
+        end++;
+        while (end < text.Length && text[end] is >= ' ' and <= '?')
+        {
+            end++;
+        }
+
+        return end < text.Length && text[end] is >= '@' and <= '~' ? end + 1 - start : 1;
+    }
+
+    /// <summary>The colors of terminals, in the numbers that IRC has for them: 0 to 7, and 8 to 15 for the bright ones.</summary>
+    private static readonly int[] TerminalColors =
+        [0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA, 0x555555, 0xFF5555, 0x55FF55, 0xFFFF55, 0x5555FF, 0xFF55FF, 0x55FFFF, 0xFFFFFF];
+
+    /// <summary>One of the 256 colors that terminals number.</summary>
+    private static TextColor? TerminalColor(int number)
+    {
+        static int Step(int part) => part == 0 ? 0 : 55 + (part * 40);
+        return number switch
+        {
+            < 0 or > 255 => null,
+            < 16 => TextColor.Exact(TerminalColors[number]),
+            < 232 => TextColor.Exact((Step((number - 16) / 36) << 16) | (Step((number - 16) / 6 % 6) << 8) | Step((number - 16) % 6)),
+            _ => TextColor.Exact((8 + ((number - 232) * 10)) * 0x010101),
+        };
+    }
+
+    private static TextStyle ApplyEscape(TextStyle style, ReadOnlySpan<char> codes)
+    {
+        var numbers = codes.ToString().Split(';', ':').Select(n => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : n.Length == 0 ? 0 : -1).ToArray();
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            var number = numbers[i];
+            if (number is 38 or 48)
+            {
+                TextColor? color = null;
+                if (i + 2 < numbers.Length && numbers[i + 1] == 5)
+                {
+                    color = TerminalColor(numbers[i + 2]);
+                    i += 2;
+                }
+                else if (i + 4 < numbers.Length && numbers[i + 1] == 2)
+                {
+                    static int Part(int value) => Math.Clamp(value, 0, 255);
+                    color = TextColor.Exact((Part(numbers[i + 2]) << 16) | (Part(numbers[i + 3]) << 8) | Part(numbers[i + 4]));
+                    i += 4;
+                }
+                else
+                {
+                    break;
+                }
+
+                style = number == 38 ? style with { Foreground = color } : style with { Background = color };
+                continue;
+            }
+
+            style = number switch
+            {
+                0 => default,
+                1 => style with { Bold = true },
+                3 => style with { Italic = true },
+                4 => style with { Underline = true },
+                7 => style with { Reversed = true },
+                9 => style with { Strikethrough = true },
+                22 => style with { Bold = false },
+                23 => style with { Italic = false },
+                24 => style with { Underline = false },
+                27 => style with { Reversed = false },
+                29 => style with { Strikethrough = false },
+                >= 30 and <= 37 => style with { Foreground = TerminalColor(number - 30) },
+                39 => style with { Foreground = null },
+                >= 40 and <= 47 => style with { Background = TerminalColor(number - 40) },
+                49 => style with { Background = null },
+                >= 90 and <= 97 => style with { Foreground = TerminalColor(number - 82) },
+                >= 100 and <= 107 => style with { Background = TerminalColor(number - 92) },
+                _ => style,
+            };
+        }
+
+        return style;
     }
 
     private static int ColorLength(string text, int start, Func<char, bool> isDigit, int fewest, int most)

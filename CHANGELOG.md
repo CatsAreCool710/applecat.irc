@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- Colors and styles that terminals use (ANSI) in `FormattedText`. Their codes no longer come out as text.
 - `ChallengeAuth`: proving a password to QuakeNet's Q without sending it.
 - Typing on BitlBee, which has a way of its own for it.
 - `IrcNetwork.SendTagAsync` and `ClientTagEvent`: tags that programs send each other.

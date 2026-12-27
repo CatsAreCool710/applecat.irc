@@ -17,6 +17,7 @@
 
 using AppleCat.Irc.Sasl;
 using AppleCat.Irc.Session;
+using AppleCat.Irc.Text;
 
 namespace AppleCat.Irc.Tests;
 
@@ -71,6 +72,23 @@ public sealed class SmallerNetworkTests
         Assert.Equal("PRIVMSG ann :\u0001TYPING 1\u0001", await server.Expect("PRIVMSG"));
         await p.Network.SetTypingAsync("ann", TypingState.Done);
         Assert.Equal("PRIVMSG ann :\u0001TYPING 0\u0001", await server.Expect("PRIVMSG"));
+    }
+
+    [Fact]
+    public void Codes_of_terminals_are_colors_and_no_text()
+    {
+        const string Art = "\u001b[1;31mred\u001b[0m plain \u001b[38;5;196mexact\u001b[48;2;1;2;3mdeep\u001b[2Jgone\u001b[m";
+        Assert.Equal("red plain exactdeepgone", FormattedText.Strip(Art));
+        var spans = FormattedText.Parse(Art);
+        Assert.Equal(["red", " plain ", "exact", "deepgone"], spans.Select(s => s.Text));
+        Assert.Equal(new TextStyle(Bold: true, Foreground: TextColor.Exact(0xAA0000)), spans[0].Style);
+        Assert.Equal(default, spans[1].Style);
+        Assert.Equal(TextColor.Exact(0xFF0000), spans[2].Style.Foreground);
+        Assert.Equal(TextColor.Exact(0x010203), spans[3].Style.Background);
+
+        // Cut off, or something else.
+        Assert.Equal("[31", FormattedText.Strip("\u001b[31"));
+        Assert.Equal("x", FormattedText.Strip("x\u001b"));
     }
 
     [Fact]
