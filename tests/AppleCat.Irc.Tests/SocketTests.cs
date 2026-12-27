@@ -123,6 +123,7 @@ public sealed class SocketTests : IDisposable
         else
         {
             var refused = await Assert.ThrowsAsync<CertificateRefusedException>(() => opening);
+            Assert.True(refused.CanBeAccepted);
             Assert.Equal($"it expired on {certificate.NotAfter:D}, and the server made it itself", refused.Problems);
         }
 

@@ -43,13 +43,30 @@ internal sealed partial class IrcSession
         return Take();
     }
 
+    /// <summary>
+    /// Whether people can say something about themselves here. soju only keeps its users' own
+    /// settings, and tells so by leaving room for no fact at all.
+    /// </summary>
+    public bool KeepsProfiles => Has(Metadata) && !_offered.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
+        && !_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase));
+
+    private const string SojuPrefix = "soju.im/";
+
+    /// <summary>What we asked to be told about by ourselves. That the server doesn't know one is nothing to tell anyone.</summary>
+    private readonly HashSet<string> _followed = new(StringComparer.OrdinalIgnoreCase);
+
     private void FollowMetadata()
     {
-        if (Has(Metadata) && !_options.MetadataKeys.IsEmpty)
+        ImmutableArray<string> keys = [.. _options.MetadataKeys.Where(k => KeepsProfiles || k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase))];
+        if (Has(Metadata) && !keys.IsEmpty)
         {
-            Send(SendPriority.Automatic, "METADATA", ["*", "SUB", .. _options.MetadataKeys]);
+            _followed.UnionWith(keys);
+            Send(SendPriority.Automatic, "METADATA", ["*", "SUB", .. keys]);
         }
     }
+
+    private bool WasOnlyFollowing(string problem, ImmutableArray<string> details) => problem is "KEY_INVALID" or "KEY_NO_PERMISSION" or "TOO_MANY_SUBS"
+        && details.Any(_followed.Remove);
 
     private const int MostSyncsWaiting = 1000;
     private static readonly TimeSpan SyncAfter = TimeSpan.FromSeconds(10);

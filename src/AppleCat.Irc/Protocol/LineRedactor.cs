@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Frozen;
 using System.Text.RegularExpressions;
 
 namespace AppleCat.Irc.Protocol;
@@ -68,11 +69,29 @@ public static partial class LineRedactor
 
         // Some networks want it with the server's name: NickServ@services.dal.net.
         var nick = name.Split('@')[0];
-        return nick.EndsWith("serv", StringComparison.OrdinalIgnoreCase) || nick.StartsWith('*') || nick is "Q" or "X";
+        return nick.EndsWith("serv", StringComparison.OrdinalIgnoreCase) || nick.StartsWith('*') || nick is "Q" or "X" or "q" or "x";
     }
 
+    /// <summary>
+    /// Whether someone is one of the services that networks have. Unlike <see cref="IsService"/>, which
+    /// would rather hide too much, this doesn't take anyone for one who only chose such a nick.
+    /// </summary>
+    public static bool IsKnownService(string name, string? host = null)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var nick = name.Split('@')[0];
+        return nick.StartsWith('*') || Services.Contains(nick)
+            || (nick is "Q" or "X" or "L" or "q" or "x" or "l" && (name.Contains('@', StringComparison.Ordinal) || (host is not null && (host.EndsWith(".quakenet.org", StringComparison.OrdinalIgnoreCase) || host.EndsWith("undernet.org", StringComparison.OrdinalIgnoreCase)))));
+    }
+
+    private static readonly FrozenSet<string> Services = new[]
+    {
+        "NickServ", "ChanServ", "MemoServ", "OperServ", "BotServ", "HostServ", "GroupServ", "InfoServ", "StatServ", "SaslServ", "AuthServ", "HelpServ", "HelpServer",
+        "ALIS", "Global", "SpamServ", "GameServ", "UserServ", "HistServ", "BouncerServ", "RootServ", "DevNull", "CTCPServ", "NeoStats", "SeenServ", "ConnectServ", "PingServ", "SessionServ", "ReportServ",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
     // The commands that have a password after them. What comes before it can be shown.
-    [GeneratedRegex(@"^\s*(\w*(?:identify|id|login|auth|register|ghost|regain|recover|release|password|passwd|set\s+\S*pass\w*|setpass|addnetwork|adduser|addserver|network\s+(?:create|update)|sasl\s+set-plain|set)|.*?\s-pass(?:word)?)\s+\S", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(\w*(?:identify|id|login|auth|register|ghost|group|drop|pass|newpass|regain|recover|release|password|passwd|set\s+\S*pass\w*|setpass|addnetwork|adduser|addserver|network\s+(?:create|update)|sasl\s+set-plain|set)|.*?\s-pass(?:word)?)\s+\S", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Told();
 
     // MODE #channel +k key, and the server's answer with a channel's modes. The key's place among
@@ -85,7 +104,9 @@ public static partial class LineRedactor
             return line;
         }
 
-        for (var start = modes.Length; start < line.Length;)
+        // The first word has the modes, with a sign or without one.
+        var isFirst = true;
+        for (var start = modes.Length; start < line.Length; isFirst = false)
         {
             var end = line.IndexOf(' ', start);
             if (end < 0)
@@ -99,7 +120,7 @@ public static partial class LineRedactor
                 end++;
             }
 
-            if (word is ['+' or '-', ..] && word.Contains('k') && end < line.Length)
+            if ((isFirst || word is ['+' or '-', ..]) && word.Contains('k') && end < line.Length)
             {
                 return line[..end] + Hidden;
             }

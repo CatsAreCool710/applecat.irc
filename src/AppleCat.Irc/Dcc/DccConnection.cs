@@ -41,12 +41,18 @@ public sealed class DccListener : IDisposable
     {
         for (var port = lowest; ; port++)
         {
-            var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+            // Both kinds of address, unless the system has the newer one turned off.
+            var hasBoth = Socket.OSSupportsIPv6;
+            var socket = new Socket(hasBoth ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try
             {
-                socket.DualMode = true;
+                if (hasBoth)
+                {
+                    socket.DualMode = true;
+                }
+
                 socket.ExclusiveAddressUse = true;
-                socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+                socket.Bind(new IPEndPoint(hasBoth ? IPAddress.IPv6Any : IPAddress.Any, port));
                 socket.Listen(1);
                 return new DccListener(socket);
             }

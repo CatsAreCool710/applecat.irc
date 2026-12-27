@@ -57,7 +57,7 @@ ZNC's password goes out as typed. Without encryption, others can read it.
 
 - **`Dcc`:** files that go straight from one person to another.
 
-Not included: encrypted DCC, FiSH, OTR and web push. FiSH and OTR can be added from outside, through `NetworkSettings.Cipher`.
+Not included: FiSH, OTR and web push. FiSH and OTR can be added from outside, through `NetworkSettings.Cipher`.
 
 ## Tests
 

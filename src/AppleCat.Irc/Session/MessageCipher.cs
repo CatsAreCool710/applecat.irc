@@ -25,7 +25,7 @@ namespace AppleCat.Irc.Session;
 public interface IMessageCipher
 {
     /// <summary>
-    /// How many bytes of text can be said at once in a conversation when what is sent may take up
+    /// How many bytes of UTF-8 text can be said at once in a conversation when what is sent may take up
     /// <paramref name="room"/>. Null when nothing is encrypted there.
     /// </summary>
     int? RoomFor(string conversation, int room);

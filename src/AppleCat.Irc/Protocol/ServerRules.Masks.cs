@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers;
+using System.Collections.Frozen;
 using System.Net;
 using System.Net.Sockets;
 using AppleCat.Irc.Session;
@@ -112,8 +113,36 @@ public sealed partial class ServerRules
             return groups.Length == 0 ? host : string.Join(':', groups.Take(4)) + (groups.Length < 4 ? "::*" : ":*");
         }
 
+        var parts = host.Split(':');
+        if (parts is [_, _, _, "IP"])
+        {
+            // A hidden address: the whole, the network of the last digits, and the customer's network.
+            return $"*:{parts[2]}:IP";
+        }
+
         // A name of only two parts is a domain already, and one without a dot is a server's cloak.
-        var dot = host.IndexOf('.', StringComparison.Ordinal);
-        return dot > 0 && host.IndexOf('.', dot + 1) > 0 ? "*" + host[dot..] : host;
+        var labels = host.Split('.');
+        return labels.Length < 3 || IsCloakOfOne(host, labels) || (labels.Length == 3 && IsForEveryone(labels[1], labels[2])) ? host : "*" + host[labels[0].Length..];
     }
+
+    /// <summary>
+    /// A hidden host that names one person or one gateway, such as project/ann and
+    /// ann.users.example.org. What is left without its first part would fit all of the network.
+    /// </summary>
+    private static bool IsCloakOfOne(string host, string[] labels) =>
+        host.Contains('/', StringComparison.Ordinal) || labels[1].Equals("users", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether anyone can have a name right under this, as with co.uk, com.au and names for home connections.</summary>
+    private static bool IsForEveryone(string name, string ending) =>
+        (ending.Length == 2 && (name.Length <= 3 || UnderCountries.Contains(name))) || HomeNames.Contains($"{name}.{ending}");
+
+    private static readonly FrozenSet<string> UnderCountries =
+        new[] { "asso", "gouv", "info", "name", "firm", "school", "geek", "maori", "kiwi", "store", "blog", "conf", "coop", "police", "priv" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> HomeNames = new[]
+    {
+        "duckdns.org", "ddns.net", "dyndns.org", "dyndns.info", "dyndns.biz", "dyndns.tv", "no-ip.org", "no-ip.biz", "no-ip.info", "noip.me", "hopto.org", "hopto.me", "zapto.org",
+        "sytes.net", "myftp.org", "myftp.biz", "servebeer.com", "servehttp.com", "homeip.net", "homelinux.org", "homelinux.net", "homelinux.com", "homeunix.org", "homeunix.net", "homeunix.com",
+        "ath.cx", "mooo.com", "chickenkiller.com", "dynu.net", "freeddns.org", "spdns.de", "goip.de", "dynv6.net", "myfritz.net", "selfhost.eu", "ts.net", "vpnplus.to", "github.io", "herokuapp.com",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 }

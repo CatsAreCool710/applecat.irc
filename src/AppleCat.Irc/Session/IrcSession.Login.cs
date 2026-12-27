@@ -56,7 +56,8 @@ internal sealed partial class IrcSession
 
     /// <summary>
     /// The server doesn't list who is in a channel as we join it, so that joining many at once is
-    /// quick. We ask for each. One of these is enough.
+    /// quick. We ask for each. One of these is enough, and only from soju, which takes as many lines
+    /// at once as there are: asking an ordinary server for each at its pace takes longer than the lists.
     /// </summary>
     private static readonly ImmutableArray<string> NoListOnJoin = ["no-implicit-names", "draft/no-implicit-names", "soju.im/no-implicit-names"];
 
@@ -171,6 +172,12 @@ internal sealed partial class IrcSession
                     {
                         _offered.Remove(name);
                         _enabled.Remove(name);
+                    }
+
+                    if (name == "sasl" && IsRegistered && _login is not null && _loginAsked is null)
+                    {
+                        _login = null;
+                        _loginSettled = true;
                     }
                 }
 
@@ -300,7 +307,7 @@ internal sealed partial class IrcSession
             wanted.Add(OldReadMarker);
         }
 
-        if (NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
+        if (_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase)) && NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
         {
             wanted.Add(noList);
         }
@@ -363,7 +370,7 @@ internal sealed partial class IrcSession
     }
 
     private void RaiseCapabilities(DateTimeOffset time) =>
-        Raise(new CapabilitiesChangedEvent([.. _enabled]), time);
+        Raise(new CapabilitiesChangedEvent([.. _enabled]) { KeepsProfiles = KeepsProfiles }, time);
 
     /// <summary>The only place that ends negotiation: every request answered and no login left to do.</summary>
     private void EndNegotiationIfDone(DateTimeOffset time)
@@ -449,6 +456,13 @@ internal sealed partial class IrcSession
             _login = null;
             _loginSettled = true;
             AnswerLogin("TIMEOUT", "The server didn't answer.");
+        }
+        else if (_loginAsked is null && _login is not null && IsRegistered && _options.Clock.GetElapsedTime(_loginAt) > AnswerQuestionWithin)
+        {
+            // One that we began ourselves when logins came back, and they went away again.
+            BreakOffLogin();
+            _login = null;
+            _loginSettled = true;
         }
     }
 

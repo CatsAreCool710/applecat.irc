@@ -117,6 +117,19 @@ public sealed class SharingTests
         Assert.All(t.Sent, line => Assert.StartsWith("PRIVMSG #secret :+X ", line, StringComparison.Ordinal));
     }
 
+    /// <summary>What is encrypted is UTF-8, whatever the network sends otherwise.</summary>
+    [Fact]
+    public void Long_encrypted_text_fits_in_lines_in_an_old_encoding_too()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, Cipher = new Backwards(), Encoding = Encoding.GetEncoding(1251) }));
+        t.Server(":s CAP * LS :", ":s 001 me :Hi", ":s 005 me CHANTYPES=# :are", ":s 376 me :End", ":me!u@h JOIN #secret");
+        t.Clear();
+        t.Do(t.Session.Say("#secret", new string('\u0436', 300), MessageKind.Message).Effects);
+        Assert.Equal(2, t.Sent.Count);
+        Assert.All(t.Sent, line => Assert.InRange(Encoding.UTF8.GetByteCount(line), 20, 510));
+    }
+
     /// <summary>Text the other way around, which takes three bytes more. It stands in for a real cipher.</summary>
     private sealed class Backwards : IMessageCipher
     {

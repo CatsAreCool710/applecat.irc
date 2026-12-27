@@ -861,6 +861,9 @@ public sealed class AuditTests
     [InlineData("NickServ@services.dal.net", "SET PASSWORD hunter2", "SET PASSWORD [hidden]")]
     [InlineData("*status", "AddServer irc.x hunter2", "AddServer [hidden]")]
     [InlineData("BouncerServ", "network create -addr x -pass hunter2", "network create [hidden]")]
+    [InlineData("x@channels.undernet.org", "login ann hunter2", "login [hidden]")]
+    [InlineData("q", "newpass old hunter2 hunter2", "newpass [hidden]")]
+    [InlineData("NickServ", "GROUP ann hunter2", "GROUP [hidden]")]
     [InlineData("NickServ", "HELP", "HELP")]
     [InlineData("ann", "identify hunter2", "identify hunter2")]
     public void Shows_what_was_said_to_a_service_without_its_password(string target, string text, string shown)

@@ -105,7 +105,7 @@ internal sealed partial class IrcSession
         }
 
         var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
-            ?? [.. MessageSplitter.Split(text, room, Encoding).Select(p => (p, ImmutableArray.Create(One(p))))];
+            ?? [.. MessageSplitter.Split(text, room, cipher is null ? Encoding : TextEncodings.Utf8).Select(p => (p, ImmutableArray.Create(One(p))))];
         _typingTo = null;
         foreach (var (piece, lines) in messages)
         {

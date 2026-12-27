@@ -116,7 +116,7 @@ public sealed class WholeLineTests
     [Fact]
     public void Names_are_asked_for_again_after_a_bouncer_is_back()
     {
-        var t = Tester.Ready("no-implicit-names");
+        var t = Tester.Ready("soju.im/no-implicit-names");
         t.Server(":me!user@host JOIN #a");
         t.Clear();
         t.Server(":me!user@host JOIN #a");

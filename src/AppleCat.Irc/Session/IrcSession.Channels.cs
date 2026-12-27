@@ -109,6 +109,12 @@ internal sealed partial class IrcSession
                 continue;
             }
 
+            if (!isSelf && channel.Members.Count >= MostNames && !channel.Members.TryGet(source.Name, out _))
+            {
+                // No channel is that big. A server that goes on forever would take all memory.
+                continue;
+            }
+
             var user = Meet(source);
             if (Has("extended-join") && message.Parameters.Length >= 3)
             {
@@ -161,6 +167,11 @@ internal sealed partial class IrcSession
     {
         if (_channels.TryGet(message[0], out var channel))
         {
+            if (IsMe(message[1]))
+            {
+                _leftAt[channel.Name] = time;
+            }
+
             Leave(channel, message[1]);
             Raise(new KickedEvent(channel.Name, message[1], message.Source, message[2], IsMe(message[1])), time);
         }
@@ -264,9 +275,10 @@ internal sealed partial class IrcSession
 
         if (isSelf)
         {
-            if (IsReady && _nickAskedFor is null && !_isRegaining)
+            if (IsReady && _nickAskedFor is null && !_isRegaining && !char.IsAsciiDigit(newNick[0]))
             {
-                // Services gave us this one. Taking the other back only starts a fight.
+                // Services gave us this one. Taking the other back only starts a fight. One that
+                // begins with a digit is our number on the server, after two people had one nick.
                 _wantedNick = newNick;
             }
 

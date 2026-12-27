@@ -74,7 +74,11 @@ public sealed record RegisteredEvent(string Nick) : IrcEvent;
 public sealed record ReadyEvent(BouncerKind Bouncer = BouncerKind.None) : IrcEvent;
 
 /// <summary>The capabilities now in use.</summary>
-public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled) : IrcEvent;
+public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled) : IrcEvent
+{
+    /// <summary>People can say something about themselves here, such as a display name.</summary>
+    public bool KeepsProfiles { get; init; }
+}
 
 /// <summary>What the server says about itself changed.</summary>
 public sealed record ServerRulesChangedEvent(ServerRules Rules) : IrcEvent;

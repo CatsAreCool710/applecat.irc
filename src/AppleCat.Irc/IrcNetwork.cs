@@ -1268,10 +1268,10 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     }
 
-    private void Enqueue(Connection connection, IrcMessage message, SendPriority priority, long? sendId) =>
+    private static void Enqueue(Connection connection, IrcMessage message, SendPriority priority, long? sendId) =>
         Enqueue(connection, [message], priority, sendId);
 
-    private void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
+    private static void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
     {
         // Some encodings make the end of a line out of a symbol, and the rest would be a command of its own.
         var encoding = EncodingOf(connection);
@@ -1285,8 +1285,8 @@ public sealed class IrcNetwork : IAsyncDisposable
         connection.Queue.Add(new OutgoingLine(lines, [.. bytes], sendId), priority);
     }
 
-    private Encoding EncodingOf(Connection connection) =>
-        connection.Session.Rules.IsUtf8Only ? TextEncodings.Utf8 : _settings.SendEncoding;
+    private static Encoding EncodingOf(Connection connection) =>
+        connection.Session.Rules.IsUtf8Only ? TextEncodings.Utf8 : connection.Settings.SendEncoding;
 
     private const int MostUnsent = 256 * 1024;
     private TimeSpan? _sendWait;

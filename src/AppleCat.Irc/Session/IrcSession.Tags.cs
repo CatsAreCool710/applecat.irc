@@ -33,6 +33,12 @@ internal sealed partial class IrcSession
     private TypingState _typingState;
     private long _typingSaidAt;
 
+    /// <summary>The server may still say that nobody is there to see us type. It says so once.</summary>
+    private bool _isTypingUnanswered;
+
+    /// <summary>What was kept quiet for that, in case it was the answer to a question about them.</summary>
+    private IrcMessage? _typingRefused;
+
     // ---- Doing it.
 
     /// <summary>Says that the user is typing, as often as is polite. Call it on every change to the text.</summary>
@@ -52,6 +58,7 @@ internal sealed partial class IrcSession
         }
 
         (_typingTo, _typingState, _typingSaidAt) = (target, state, _options.Clock.GetTimestamp());
+        _isTypingUnanswered = true;
         _effects.Add(new SendEffect(
             asRequest ? new IrcMessage("PRIVMSG", target, $"{Ctcp}TYPING {state switch { TypingState.Active => 1, TypingState.Paused => 2, _ => 0 }}{Ctcp}")
                 : new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
@@ -186,8 +193,16 @@ internal sealed partial class IrcSession
     /// The server refused something to this target, and it was only word that we are typing. The
     /// user never sent that, so shouldn't hear of it.
     /// </summary>
-    private bool WasOnlyTyping(string target) => _typingTo is not null && Same(_typingTo, target)
-        && _options.Clock.GetElapsedTime(_typingSaidAt) < TimeSpan.FromSeconds(30);
+    private bool WasOnlyTyping(IrcMessage refusal)
+    {
+        if (!_isTypingUnanswered || _typingTo is null || !Same(_typingTo, refusal[1]) || _options.Clock.GetElapsedTime(_typingSaidAt) >= TimeSpan.FromSeconds(30))
+        {
+            return false;
+        }
+
+        (_isTypingUnanswered, _typingRefused) = (false, refusal);
+        return true;
+    }
 
     // ---- Hearing of it.
 

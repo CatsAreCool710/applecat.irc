@@ -6,10 +6,24 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- soju is only asked to tell about its own settings (metadata). It refused all others, once for each and with an error, on every connection. Such refusals of what we ask by ourselves are quiet on other servers too.
+- A ban on a domain never fits a whole country (`*.com.au`, `*.me.uk`), everyone with a home connection's name (`*.duckdns.org`) or everyone with a hidden host (`*.users.undernet.org`). Hidden IPv6 addresses are banned by their network.
+- A long encrypted message in a network that sends in an old encoding isn't cut any more: its length is counted in UTF-8, which is what is encrypted. A changed encoding for sending counts from the next connection on for all of a message.
+- After two people had one nick, a nick that is only a number from the server isn't kept as the wanted one.
+- A login that we began ourselves and that is never answered doesn't stop later ones.
+- "No such nick" for a question about someone you were typing to is told.
+- The key in `MODE #a k key` without a plus is hidden, and so are passwords told to `x` and `q` in small letters, and those of `GROUP`, `DROP`, `PASS` and `NEWPASS`.
+- After being kicked, ZNC is asked for what was said since then, and not for everything.
+- Lists of who is in a channel are only left out and asked for from soju. On ordinary servers that was slower.
+- A server can't fill the memory by letting people without end join.
+- Direct connections work where the system has IPv6 turned off.
 - A message whose time is long before IRC, such as the year 1, has the time it came instead. Programs could fail on it.
 
 ### Added
 
+- `CapabilitiesChangedEvent.KeepsProfiles`: whether people can say something about themselves on this server.
+- `CertificateRefusedException.CanBeAccepted`: false when accepting it wouldn't help, because the server promised a valid one.
+- `LineRedactor.IsKnownService`: whether someone is one of a network's services, and not only named like one.
 - Colors and styles that terminals use (ANSI) in `FormattedText`. Their codes no longer come out as text.
 - `ChallengeAuth`: proving a password to QuakeNet's Q without sending it.
 - Typing on BitlBee, which has a way of its own for it.

@@ -84,6 +84,13 @@ internal sealed partial class IrcSession
                 // Asked for several at once, some servers give one end for all.
                 foreach (var nick in message[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
+                    if (_typingRefused is { } refused && Same(refused[1], nick))
+                    {
+                        // It was about this question, and not about typing.
+                        _typingRefused = null;
+                        Raise(new ServerReplyEvent(ReplySeverity.Error, refused.Command, [refused[1]], refused.Last), time);
+                    }
+
                     WhoisEnded(nick, time);
                 }
 
@@ -212,7 +219,7 @@ internal sealed partial class IrcSession
             // Before failed joins: some of these mean either, and a message we just sent there is the likelier cause.
             case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"
                 or "439" or "477" or "486" or "489" or "492" or "531" or "707" or "716"
-                when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message[1]):
+                when Undelivered(LabelOf(message, context), message[1], message.Last, time) || WasOnlyTyping(message):
                 break;
 
             case "470" when Rules.IsChannel(message[1]) && Rules.IsChannel(message[2]):
@@ -280,6 +287,11 @@ internal sealed partial class IrcSession
                 || (command == "BATCH" && LongMessageRefused(label, message.Last, time))
                 || ((label is not null || command is "PRIVMSG" or "NOTICE")
                     && Undelivered(label, details.IsEmpty ? "" : details[0], message.Last, time)))
+            {
+                return;
+            }
+
+            if (command == "METADATA" && WasOnlyFollowing(message[1], details))
             {
                 return;
             }

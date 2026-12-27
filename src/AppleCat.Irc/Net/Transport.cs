@@ -30,12 +30,13 @@ namespace AppleCat.Irc.Net;
 /// <summary>The server's certificate wasn't acceptable.</summary>
 public sealed class CertificateRefusedException : IOException
 {
-    internal CertificateRefusedException(string fingerprint, string subject, string problems)
+    internal CertificateRefusedException(string fingerprint, string subject, string problems, bool canBeAccepted = true)
         : base("The server's certificate was refused: " + problems)
     {
         Fingerprint = fingerprint;
         Subject = subject;
         Problems = problems;
+        CanBeAccepted = canBeAccepted;
     }
 
     /// <summary>The certificate's SHA-256 fingerprint, for accepting it from now on.</summary>
@@ -46,6 +47,12 @@ public sealed class CertificateRefusedException : IOException
 
     /// <summary>What was wrong, for a log.</summary>
     public string Problems { get; }
+
+    /// <summary>
+    /// Whether adding the fingerprint to the accepted ones would help. It doesn't when the server
+    /// promised to have a valid certificate always (STS), or sent none.
+    /// </summary>
+    public bool CanBeAccepted { get; }
 }
 
 /// <summary>The proxy couldn't or wouldn't connect us.</summary>
@@ -335,20 +342,20 @@ internal sealed class TcpTransportFactory : ITransportFactory
     {
         if (certificate is null)
         {
-            return new CertificateRefusedException("", "", "none was sent");
+            return new CertificateRefusedException("", "", "none was sent", canBeAccepted: false);
         }
 
         var fingerprint = Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
         var isAccepted = IsAccepted(certificate, options.AcceptedCertificates);
         if (!options.AcceptedCertificates.IsEmpty && !isAccepted)
         {
-            return new CertificateRefusedException(fingerprint, certificate.Subject, "it isn't the one accepted before");
+            return new CertificateRefusedException(fingerprint, certificate.Subject, "it isn't the one accepted before", canBeAccepted: errors == SslPolicyErrors.None || !options.MustBeVouchedFor);
         }
 
         // A server that promised to stay secure must be vouched for, whatever was accepted before.
         return errors == SslPolicyErrors.None || (isAccepted && !options.MustBeVouchedFor)
             ? null
-            : new CertificateRefusedException(fingerprint, certificate.Subject, Explain(certificate, chain, errors));
+            : new CertificateRefusedException(fingerprint, certificate.Subject, Explain(certificate, chain, errors), canBeAccepted: !options.MustBeVouchedFor);
     }
 
     /// <summary>Whether a certificate has one of these SHA-256 or SHA-512 fingerprints.</summary>
