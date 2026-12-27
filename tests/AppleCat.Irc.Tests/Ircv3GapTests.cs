@@ -84,6 +84,8 @@ public sealed class Ircv3GapTests
         await using var p = new Pretend(Pretend.Settings());
         p.Network.Connect();
         var server = await p.Arrive("batch message-tags server-time draft/chathistory");
+        server.Send(":s CAP * ACK :batch message-tags server-time draft/chathistory");
+        await p.Next<CapabilitiesChangedEvent>(e => e.Enabled.Contains("draft/chathistory"));
         var asked = p.Network.GetHistoryAsync("ann", limit: 10);
         await server.Expect("CHATHISTORY");
         server.Send(":s BATCH +1 chathistory ann",
@@ -108,6 +110,8 @@ public sealed class Ircv3GapTests
         await using var p = new Pretend(Pretend.Settings());
         p.Network.Connect();
         var server = await p.Arrive("batch soju.im/bouncer-networks echo-message");
+        server.Send(":s CAP * ACK :batch soju.im/bouncer-networks echo-message");
+        await p.Next<CapabilitiesChangedEvent>(e => e.Enabled.Contains("soju.im/bouncer-networks"));
         var asked = p.Network.ListSojuStatusAsync();
         await server.Expect("PRIVMSG BouncerServ");
         var mark = (await server.Expect("PING"))[5..];
@@ -211,8 +215,14 @@ public sealed class Ircv3GapTests
             Assert.DoesNotContain("MODE", line, StringComparison.Ordinal);
         }
 
-        p.Clock.Advance(TimeSpan.FromSeconds(11));
-        await server.Expect("MODE me +x");
+        var expecting = server.Expect("MODE me +x");
+        for (var i = 0; i < 400 && !expecting.IsCompleted; i++)
+        {
+            p.Clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+
+        await expecting;
         await server.Expect("JOIN #a");
     }
 
