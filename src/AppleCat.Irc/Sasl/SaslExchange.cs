@@ -49,6 +49,23 @@ internal sealed class PlainExchange(string account, string password) : SaslExcha
     public override byte[] Respond(byte[] challenge) => Encoding.UTF8.GetBytes($"{account}\0{account}\0{password}");
 }
 
+/// <summary>Proves that we have the key whose public half the account knows, without a password.</summary>
+internal sealed class ChallengeExchange(string account, Func<byte[], byte[]> sign) : SaslExchange
+{
+    public const string Name = "ECDSA-NIST256P-CHALLENGE";
+
+    public override string Mechanism => Name;
+
+    public override byte[] Respond(byte[] challenge) => challenge.Length switch
+    {
+        0 => Encoding.UTF8.GetBytes(account),
+
+        // Never sign something else, which could be meant for another place.
+        32 => sign(challenge),
+        _ => throw new SaslException("The server asked for something strange."),
+    };
+}
+
 /// <summary>The client certificate on the connection says who we are.</summary>
 internal sealed class ExternalExchange : SaslExchange
 {

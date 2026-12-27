@@ -135,8 +135,24 @@ public sealed class BouncerLogin
     };
 }
 
+/// <summary>Where a server is.</summary>
+public sealed record ServerAddress(string Host, int Port = 6697, bool UseTls = true);
+
+/// <summary>Which kind of internet address to connect to.</summary>
+public enum AddressKind
+{
+    /// <summary>Whichever answers first.</summary>
+    Any,
+
+    /// <summary>Only addresses such as 192.0.2.1.</summary>
+    IPv4,
+
+    /// <summary>Only addresses such as 2001:db8::1.</summary>
+    IPv6,
+}
+
 /// <summary>A network and how to connect to it.</summary>
-public sealed class NetworkSettings
+public sealed record NetworkSettings
 {
     /// <summary>The server's address.</summary>
     public required string Host { get; init; }
@@ -209,6 +225,21 @@ public sealed class NetworkSettings
 
     /// <summary>Connect again after losing the connection.</summary>
     public bool ReconnectsAutomatically { get; init; } = true;
+
+    /// <summary>Other servers of the same network, tried in turn when one can't be reached. They get the same passwords.</summary>
+    public ImmutableArray<ServerAddress> OtherServers { get; init; } = [];
+
+    /// <summary>Which kind of address to use. Not with a proxy, which looks the server up itself.</summary>
+    public AddressKind AddressKind { get; init; }
+
+    /// <summary>The address of this computer to connect from, when it has several, or null for any. Not with a proxy.</summary>
+    public System.Net.IPAddress? LocalAddress { get; init; }
+
+    /// <summary>How long to wait after connecting before the commands and joining channels.</summary>
+    public TimeSpan ArrivalDelay { get; init; }
+
+    /// <summary>Extensions of the server not to use, by the names that it offers them with.</summary>
+    public ImmutableArray<string> UnwantedCapabilities { get; init; } = [];
 
     /// <summary>How fast to send.</summary>
     public SendPace Pace { get; init; } = SendPace.Usual;

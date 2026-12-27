@@ -65,7 +65,12 @@ internal sealed record TransportOptions(
     ProxySettings? Proxy,
     X509Certificate2? ClientCertificate,
     ImmutableArray<string> AcceptedCertificates,
-    bool MustBeVouchedFor);
+    bool MustBeVouchedFor)
+{
+    public AddressKind AddressKind { get; init; }
+
+    public IPAddress? LocalAddress { get; init; }
+}
 
 /// <summary>An open connection that carries lines.</summary>
 internal interface ITransport : IAsyncDisposable
@@ -175,7 +180,9 @@ internal sealed class TcpTransportFactory : ITransportFactory
     public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         var host = ToAscii(options.Host);
-        var opened = await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
+        var opened = options.Proxy is null && (options.AddressKind != AddressKind.Any || options.LocalAddress is not null)
+            ? new NetworkStream(await OpenFromAsync(host, options, cancellation).ConfigureAwait(false), ownsSocket: true)
+            : await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
         var own = options.Proxy is null ? (opened.Socket.LocalEndPoint as IPEndPoint)?.Address : null;
         Stream stream = opened;
         try
@@ -212,6 +219,48 @@ internal sealed class TcpTransportFactory : ITransportFactory
         {
             await stream.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Connects with one kind of address, or from one of this computer's own.</summary>
+    private static async Task<Socket> OpenFromAsync(string host, TransportOptions options, CancellationToken cancellation)
+    {
+        var family = options.AddressKind switch
+        {
+            AddressKind.IPv4 => AddressFamily.InterNetwork,
+            AddressKind.IPv6 => AddressFamily.InterNetworkV6,
+            _ => options.LocalAddress!.AddressFamily,
+        };
+        var addresses = (IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, family, cancellation).ConfigureAwait(false))
+            .Where(a => a.AddressFamily == family).ToArray();
+        if (addresses.Length == 0)
+        {
+            throw new SocketException((int)SocketError.HostNotFound);
+        }
+
+        for (var i = 0; ; i++)
+        {
+            var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                if (options.LocalAddress is { } own)
+                {
+                    socket.Bind(new IPEndPoint(own, 0));
+                }
+
+                await socket.ConnectAsync(addresses[i], options.Port, cancellation).ConfigureAwait(false);
+                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                return socket;
+            }
+            catch (SocketException) when (i < addresses.Length - 1)
+            {
+                socket.Dispose();
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
     }
 

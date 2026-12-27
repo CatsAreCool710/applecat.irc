@@ -7,6 +7,10 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 ### Added
 
 - `IrcNetwork.MeasureLag`.
+- Several servers for a network, tried in turn (`OtherServers`), which kind of address to use and which of this computer's own (`AddressKind`, `LocalAddress`), a wait before the commands and joining (`ArrivalDelay`), and extensions to leave alone (`UnwantedCapabilities`).
+- Logging in by one chosen method (`LoginDetails.Method`), with a key (`Sign`, for ECDSA-NIST256P-CHALLENGE), and to soju with a certificate (`BouncerLogin.UseClientCertificate`).
+- Which networks of soju are turned off (`ListSojuStatusAsync`).
+- `MessageEvent.IsFromServerOperator`, the server's rules before it lets us in, channels joined without a list of who is there, and the older way of taking a reaction back.
 - Networks that share a server can connect to it one after the other (`ConnectionTurns`).
 - `UserInfo.IsBot` and `IsOperator`: who is a bot or a server operator, from WHO, WHOIS and message tags.
 - Masks for bans by host, nick, user, domain or account (`ServerRules.BanMask`), how a server quiets people (`QuietFor`), and more of its limits: `ModesPerLine`, `KickLength`, `AwayLength`, `TargetLimit`, `ChannelLimit`, `ListFilters`, `BotMode` and its special kinds of ban.

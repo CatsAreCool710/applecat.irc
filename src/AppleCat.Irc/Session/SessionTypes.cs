@@ -39,6 +39,15 @@ public sealed class LoginDetails
     /// </summary>
     public string? Device { get; init; }
 
+    /// <summary>The only method to log in with, such as SCRAM-SHA-256, or null for the best that the server offers.</summary>
+    public string? Method { get; init; }
+
+    /// <summary>
+    /// Signs what the server asks with the account's own key, for the method
+    /// ECDSA-NIST256P-CHALLENGE. Gets the 32 bytes as they are, and gives a signature in DER.
+    /// </summary>
+    public Func<byte[], byte[]>? Sign { get; init; }
+
     /// <summary>Carry on without the account when logging in fails, which can show your address to everyone.</summary>
     public bool IsOptional { get; init; }
 
@@ -78,6 +87,8 @@ internal sealed class SessionOptions
     public IMessageCipher? Cipher { get; init; }
 
     public ImmutableArray<string> MetadataKeys { get; init; } = [];
+
+    public ImmutableArray<string> UnwantedCapabilities { get; init; } = [];
 
     /// <summary>Has ZNC's playback module forget what it has played.</summary>
     public bool ClearsPlayback { get; init; }

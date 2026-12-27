@@ -74,6 +74,12 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>When joining began to wait for a service to let us in, or null when nothing waits.</summary>
     public long? HoldsJoinsSince { get; set; }
 
+    /// <summary>When the wait before the commands and joining began, or null when it is over or there is none.</summary>
+    public long? ArrivesSince { get; set; }
+
+    /// <summary>The settings it was opened with, with the server that was chosen.</summary>
+    public required NetworkSettings Settings { get; init; }
+
     /// <summary>The service that joining waits for.</summary>
     public string Service { get; set; } = "";
 

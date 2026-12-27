@@ -15,7 +15,11 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
 using Xunit;
 
@@ -114,5 +118,118 @@ public sealed class Ircv3GapTests
         var login = new BouncerLogin { Kind = BouncerKind.Soju, User = "ann", Password = "pw", UseClientCertificate = true }.Login!;
         Assert.True(login.UseClientCertificate);
         Assert.Null(login.Password);
+    }
+
+    [Fact]
+    public void Uses_only_the_login_method_that_was_chosen()
+    {
+        static Tester With(LoginDetails login, string offered)
+        {
+            var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", Login = login, IsSecure = true, IsPrivate = true }));
+            t.Server($":s CAP * LS :sasl={offered}", ":s CAP * ACK :sasl");
+            return t;
+        }
+
+        var password = new LoginDetails { Account = "ann", Password = "pw", Method = "PLAIN" };
+        Assert.Contains("AUTHENTICATE PLAIN", With(password, "PLAIN,SCRAM-SHA-256").Sent);
+
+        // Not one that is weaker than asked for.
+        var t = With(new LoginDetails { Account = "ann", Password = "pw", Method = "SCRAM-SHA-256" }, "PLAIN");
+        Assert.DoesNotContain(t.Sent, l => l.StartsWith("AUTHENTICATE", StringComparison.Ordinal));
+        Assert.Equal(LoginFailure.NoUsableMethod, Assert.Single(t.Events.OfType<LoginFailedEvent>()).Failure);
+    }
+
+    [Fact]
+    public void Logs_in_with_a_key()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            IsSecure = true,
+            Login = new LoginDetails { Account = "ann", Sign = c => key.SignHash(c, DSASignatureFormat.Rfc3279DerSequence) },
+        }));
+        t.Server(":s CAP * LS :sasl=PLAIN,ECDSA-NIST256P-CHALLENGE", ":s CAP * ACK :sasl");
+        Assert.Contains("AUTHENTICATE ECDSA-NIST256P-CHALLENGE", t.Sent);
+        t.Clear();
+        t.Server("AUTHENTICATE +");
+        Assert.Equal("AUTHENTICATE " + Convert.ToBase64String("ann"u8), Assert.Single(t.Sent));
+        var challenge = RandomNumberGenerator.GetBytes(32);
+        t.Clear();
+        t.Server("AUTHENTICATE " + Convert.ToBase64String(challenge));
+        var signed = Convert.FromBase64String(Assert.Single(t.Sent)["AUTHENTICATE ".Length..]);
+        Assert.True(key.VerifyHash(challenge, signed, DSASignatureFormat.Rfc3279DerSequence));
+    }
+
+    [Fact]
+    public void Leaves_out_what_the_user_does_not_want()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["echo-message"] }));
+        t.Server(":s CAP * LS :echo-message server-time");
+        Assert.Contains("CAP REQ server-time", t.Sent.Select(l => l.Replace(":", "", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Tries_the_next_server_when_one_does_not_answer()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { OtherServers = [new("two.test", 6667, UseTls: false), new("three.test")] });
+        p.Refusals.Enqueue(new IOException("no"));
+        p.Network.Connect();
+        var server = await p.AcceptLater();
+        Assert.Equal(("two.test", 6667, false), (server.Options.Host, server.Options.Port, server.Options.UseTls));
+        Assert.Equal("two.test", p.Network.Server);
+
+        // One that let us in is worth going back to.
+        await server.Expect("USER");
+        server.Send(":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        server.Hang();
+        Assert.Equal("two.test", (await p.AcceptLater()).Options.Host);
+    }
+
+    [Fact]
+    public async Task Waits_before_it_joins()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a") with { ArrivalDelay = TimeSpan.FromSeconds(20), CommandsOnConnect = ["MODE me +x"] });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.SendAsync(new IrcMessage("VERSION"));
+        await server.Expect("VERSION");
+        p.Clock.Advance(TimeSpan.FromSeconds(10));
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        while (await server.Expect("") is var line && line != "TIME")
+        {
+            Assert.DoesNotContain("JOIN", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("MODE", line, StringComparison.Ordinal);
+        }
+
+        p.Clock.Advance(TimeSpan.FromSeconds(11));
+        await server.Expect("MODE me +x");
+        await server.Expect("JOIN #a");
+    }
+
+    [Theory]
+    [InlineData(AddressKind.IPv4, null, true)]
+    [InlineData(AddressKind.Any, "127.0.0.1", true)]
+    [InlineData(AddressKind.IPv6, null, false)]
+    public async Task Connects_with_the_kind_of_address_that_was_chosen(AddressKind kind, string? own, bool works)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var options = new TransportOptions("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, false, null, null, [], false)
+        {
+            AddressKind = kind,
+            LocalAddress = own is null ? null : IPAddress.Parse(own),
+        };
+        if (works)
+        {
+            await using var transport = await new TcpTransportFactory().ConnectAsync(options, token);
+            Assert.Equal(IPAddress.Loopback, transport.OwnAddress);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<SocketException>(() => new TcpTransportFactory().ConnectAsync(options, token));
+        }
     }
 }

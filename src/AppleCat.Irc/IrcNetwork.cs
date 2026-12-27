@@ -69,6 +69,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     private Connection? _connection;
     private bool _isWanted;
     private int? _upgradePort;
+
+    /// <summary>Which of the servers is next: 0 for the first.</summary>
+    private int _serverIndex;
     private long _retrySetAt;
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
@@ -238,9 +241,10 @@ public sealed class IrcNetwork : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(settings);
         Post(() =>
         {
-            if (!settings.Host.Equals(_settings.Host, StringComparison.OrdinalIgnoreCase))
+            if (!settings.Host.Equals(_settings.Host, StringComparison.OrdinalIgnoreCase) || !settings.OtherServers.SequenceEqual(_settings.OtherServers))
             {
                 _upgradePort = null;
+                _serverIndex = 0;
             }
 
             foreach (var channel in settings.Channels.Where(c => !_settings.Channels.Any(o => SameName(o.Name, c.Name))))
@@ -293,6 +297,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// </summary>
     public async Task<ImmutableArray<BouncerNetwork>> ListSojuStatusAsync() =>
         [.. (await RequestAsync(s => s.ListSojuStatus()).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
+
+    /// <summary>The server that the connection is to, or that was last tried.</summary>
+    public string Server { get; private set; } = "";
 
     /// <summary>Joins a channel, now and after every reconnect.</summary>
     public Task JoinAsync(string channel, string? key = null)
@@ -528,7 +535,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(content);
         var (place, settings, isSecure) = await WithConnection(connection => (
             connection.Session.Rules.FileHost ?? throw new RequestFailedException("UNSUPPORTED", "The server doesn't take files."),
-            _settings, connection.Session.IsSecure)).ConfigureAwait(false);
+            connection.Settings, connection.Session.IsSecure)).ConfigureAwait(false);
         return await FileUpload.SendAsync(place, settings, isSecure, content, name, type, cancellation).ConfigureAwait(false);
     }
 
@@ -808,6 +815,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             TellRead(connection, SendPriority.Background);
         }
 
+        if (connection.ArrivesSince is { } arrivesSince && IsPast(arrivesSince, _settings.ArrivalDelay))
+        {
+            Begin(connection);
+        }
+
         if (connection.HoldsJoinsSince is { } heldSince && IsPast(heldSince, LoginWithin))
         {
             JoinWanted(connection);
@@ -859,6 +871,10 @@ public sealed class IrcNetwork : IAsyncDisposable
             else
             {
                 Due(connection.LastTickAt, TickEvery);
+                if (connection.ArrivesSince is { } since)
+                {
+                    Due(since, _settings.ArrivalDelay);
+                }
             }
 
             if (_sendWait is { } sendWait && (next is null || sendWait < next))
@@ -886,6 +902,12 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         _retryIn = null;
         var settings = _settings;
+        if (_serverIndex > 0 && _serverIndex <= settings.OtherServers.Length)
+        {
+            var server = settings.OtherServers[_serverIndex - 1];
+            settings = settings with { Host = server.Host, Port = server.Port, UseTls = server.UseTls };
+        }
+
         var promise = _promises.Find(settings.Host);
         if (promise is not null && promise.ExpiresAt <= _clock.GetUtcNow())
         {
@@ -910,6 +932,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             MayAnswer = source => _settings.MayAnswer?.Invoke(source) != false,
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,
+            UnwantedCapabilities = settings.UnwantedCapabilities,
             ClearsPlayback = settings.ClearsPlayback,
             AwayReason = _away,
             Encoding = settings.SendEncoding,
@@ -921,7 +944,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             Host = settings.Host,
             Port = port,
+            Settings = settings,
         };
+        Server = settings.Host;
         SetState(ConnectionState.Connecting);
         var options = new TransportOptions(
             settings.Host,
@@ -930,7 +955,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             settings.Proxy,
             settings.ClientCertificate,
             settings.AcceptedCertificates,
-            MustBeVouchedFor: promise is not null || _upgradePort is not null);
+            MustBeVouchedFor: promise is not null || _upgradePort is not null)
+        {
+            AddressKind = settings.AddressKind,
+            LocalAddress = settings.LocalAddress,
+        };
         var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, this, _clock.GetUtcNow());
         _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
     }
@@ -1114,6 +1143,13 @@ public sealed class IrcNetwork : IAsyncDisposable
             var isTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
                 || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
             _retryIn = _delay.Next(isTooOften);
+            if (connection.RegisteredAt is null && !_settings.OtherServers.IsEmpty)
+            {
+                // It never let us in, so try the next one.
+                _serverIndex = (_serverIndex + 1) % (_settings.OtherServers.Length + 1);
+                _upgradePort = null;
+            }
+
             _retrySetAt = _clock.GetTimestamp();
         }
 
@@ -1388,6 +1424,20 @@ public sealed class IrcNetwork : IAsyncDisposable
             _hasPlayed = true;
         }
 
+        if (_settings.ArrivalDelay > TimeSpan.Zero)
+        {
+            connection.ArrivesSince = _clock.GetTimestamp();
+        }
+        else
+        {
+            Begin(connection);
+        }
+    }
+
+    /// <summary>Sends the user's commands, and joins the channels.</summary>
+    private void Begin(Connection connection)
+    {
+        connection.ArrivesSince = null;
         foreach (var line in _settings.CommandsOnConnect)
         {
             if (IrcMessage.TryParse(line, out var command))

@@ -234,6 +234,11 @@ internal sealed partial class IrcSession
                 continue;
             }
 
+            if (name is not ("sts" or "sasl") && _options.UnwantedCapabilities.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             _offered[name] = value;
             if (name == "sts")
             {
@@ -458,9 +463,14 @@ internal sealed partial class IrcSession
             ? [.. _offered.GetValueOrDefault("sasl", "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]
             : _methodsNamed;
         bool Offered(string method) => !_methodsTried.Contains(method)
+            && (details.Method is null || method.Equals(details.Method, StringComparison.OrdinalIgnoreCase))
             && (methods.IsEmpty || methods.Contains(method, StringComparer.OrdinalIgnoreCase));
 
-        if (details.UseClientCertificate)
+        if (details.Sign is { } sign)
+        {
+            _login = Offered(ChallengeExchange.Name) ? new ChallengeExchange(details.Account, sign) : null;
+        }
+        else if (details.UseClientCertificate)
         {
             _login = Offered("EXTERNAL") ? new ExternalExchange() : null;
         }
@@ -471,7 +481,7 @@ internal sealed partial class IrcSession
             // Only a server like this knows account@device, and only in this method.
             var device = details.Device is { Length: > 0 } name && Has("draft/persistence") && Offered("PLAIN") ? "@" + name : "";
             _login = device.Length > 0 && _options.IsPrivate ? new PlainExchange(details.Account + device, password)
-                : Offered("SCRAM-SHA-512") && !methods.IsEmpty ? new ScramExchange(HashAlgorithmName.SHA512, details.Account, password)
+                : Offered("SCRAM-SHA-512") && (!methods.IsEmpty || details.Method is not null) ? new ScramExchange(HashAlgorithmName.SHA512, details.Account, password)
                 : Offered("SCRAM-SHA-256") ? new ScramExchange(HashAlgorithmName.SHA256, details.Account, password)
                 : Offered("PLAIN") && _options.IsPrivate ? new PlainExchange(details.Account, password)
                 : null;
@@ -605,7 +615,7 @@ internal sealed partial class IrcSession
             // It never said what it takes, or has only now said it isn't this. Try the next.
             StartLogin(time);
         }
-        else if (tried.StartsWith("SCRAM", StringComparison.Ordinal) && _options.IsPrivate && !_methodsTried.Contains("PLAIN")
+        else if (tried.StartsWith("SCRAM", StringComparison.Ordinal) && _details?.Method is null && _options.IsPrivate && !_methodsTried.Contains("PLAIN")
             && (_methodsNamed.IsEmpty ? _offered.GetValueOrDefault("sasl", "").Split(',') : [.. _methodsNamed]).Contains("PLAIN", StringComparer.OrdinalIgnoreCase))
         {
             // Accounts from before a server knew this way can't use it, and it doesn't say so.
