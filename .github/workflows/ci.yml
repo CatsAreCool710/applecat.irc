@@ -29,6 +29,15 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: A real server for the tests
+        if: runner.os == 'Linux'
+        env:
+          ERGO: ergo-2.19.1-linux-x86_64
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/ergo.tar.gz" "https://github.com/ergochat/ergo/releases/download/v2.19.1/$ERGO.tar.gz"
+          echo "c275f2de8e8eb074c38707136392290172400b5b78616cb9f660351527924b47  $RUNNER_TEMP/ergo.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/ergo.tar.gz" -C "$RUNNER_TEMP"
+          echo "APPLECAT_ERGO=$RUNNER_TEMP/$ERGO/ergo" >> "$GITHUB_ENV"
       - run: dotnet restore --locked-mode
       - run: dotnet format --verify-no-changes --no-restore
       - run: dotnet build --no-restore --configuration Release
