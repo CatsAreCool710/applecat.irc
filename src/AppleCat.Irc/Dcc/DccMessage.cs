@@ -110,8 +110,8 @@ public sealed record DccMessage
         var token = Token is null ? "" : " " + Token;
         return Kind switch
         {
-            DccKind.Send => string.Create(CultureInfo.InvariantCulture, $"SEND {name} {Field(Address)} {Port} {Size ?? 0}{token}"),
-            DccKind.Chat => string.Create(CultureInfo.InvariantCulture, $"CHAT {name} {Field(Address)} {Port}{token}"),
+            DccKind.Send => string.Create(CultureInfo.InvariantCulture, $"{(IsSecure ? "SSEND" : "SEND")} {name} {Field(Address)} {Port} {Size ?? 0}{token}"),
+            DccKind.Chat => string.Create(CultureInfo.InvariantCulture, $"{(IsSecure ? "SCHAT" : "CHAT")} {name} {Field(Address)} {Port}{token}"),
             _ => string.Create(CultureInfo.InvariantCulture, $"{(Kind == DccKind.Resume ? "RESUME" : "ACCEPT")} {name} {Port} {Size ?? 0}{token}"),
         };
     }

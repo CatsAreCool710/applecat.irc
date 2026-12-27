@@ -73,6 +73,9 @@ public sealed class DccTests
     [InlineData("SEND cat.png 2001:db8::1 5000 1234 5")]
     [InlineData("RESUME cat.png 0 100 77")]
     [InlineData("ACCEPT cat.png 5000 100")]
+    [InlineData("CHAT chat 3232235777 5000")]
+    [InlineData("SCHAT chat 199 0 77")]
+    [InlineData("SSEND cat.png 3232235777 5000 1234")]
     public void Writes_them(string text)
     {
         Assert.True(DccMessage.TryParse(text, out var message));
@@ -106,6 +109,68 @@ public sealed class DccTests
         var accepting = listener.AcceptAsync(Stop);
         var b = await DccConnection.OpenAsync(IPAddress.Loopback, listener.Port, null, Stop);
         return (await accepting, b);
+    }
+
+    private static async Task<(Stream A, Stream B)> ConnectSecurely()
+    {
+        var (a, b) = await Connect();
+        var first = DccConnection.SecureAsync(a, hasListened: true, Stop);
+        var second = DccConnection.SecureAsync(b, hasListened: false, Stop);
+        var (one, other) = (await first, await second);
+
+        // Both people can compare it.
+        Assert.Equal(64, one.Fingerprint.Length);
+        Assert.Equal(one.Fingerprint, other.Fingerprint);
+        return (one.Connection, other.Connection);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Talks_both_ways(bool isSecure)
+    {
+        var (plainA, plainB) = isSecure ? (null, null) : await Connect();
+        var (a, b) = isSecure ? await ConnectSecurely() : (plainA!, plainB!);
+        await using var ann = new DccChat(a);
+        await using var bob = new DccChat(b);
+        await ann.SayAsync("Hi, größe 🐈", false, Stop);
+        await ann.SayAsync("one\r\ntwo\n", false, Stop);
+        await bob.SayAsync("waves", true, Stop);
+        Assert.Equal(("Hi, größe 🐈", false), await bob.ReadAsync(Stop));
+        Assert.Equal(("one", false), await bob.ReadAsync(Stop));
+        Assert.Equal(("two", false), await bob.ReadAsync(Stop));
+        Assert.Equal(("waves", true), await ann.ReadAsync(Stop));
+        await bob.DisposeAsync();
+        Assert.Null(await ann.ReadAsync(Stop));
+    }
+
+    [Fact]
+    public async Task Cuts_an_endless_line_between_letters()
+    {
+        var (a, b) = await Connect();
+        await using var bob = new DccChat(b);
+        await a.WriteAsync(System.Text.Encoding.UTF8.GetBytes("a" + new string('é', 6000) + "\r\nlast"), Stop);
+        await a.DisposeAsync();
+        var first = (await bob.ReadAsync(Stop))!.Value.Text;
+        var second = (await bob.ReadAsync(Stop))!.Value.Text;
+        Assert.Equal(DccChat.LongestLine - 1, System.Text.Encoding.UTF8.GetByteCount(first));
+        Assert.Equal("a" + new string('é', 6000), first + second);
+        Assert.Equal("last", (await bob.ReadAsync(Stop))!.Value.Text);
+        Assert.Null(await bob.ReadAsync(Stop));
+    }
+
+    [Fact]
+    public async Task Moves_a_file_encrypted()
+    {
+        var content = Content(2_000_000);
+        var (a, b) = await ConnectSecurely();
+        await using var _ = a;
+        await using var target = new MemoryStream();
+        var sending = DccConnection.SendAsync(a, new MemoryStream(content), null, Stop);
+        await DccConnection.ReceiveAsync(b, target, content.Length, long.MaxValue, false, null, Stop);
+        await b.DisposeAsync();
+        await sending;
+        Assert.Equal(content, target.ToArray());
     }
 
     private static byte[] Content(int size)

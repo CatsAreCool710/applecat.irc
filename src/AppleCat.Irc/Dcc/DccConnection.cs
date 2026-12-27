@@ -17,7 +17,11 @@
 
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using AppleCat.Irc.Net;
 
 namespace AppleCat.Irc.Dcc;
@@ -119,6 +123,72 @@ public static class DccConnection
     }
 
     /// <summary>
+    /// Encrypts a connection, as SSEND and SCHAT ask for. Whoever listened has the certificate, made
+    /// for this one connection. Nobody vouches for it, so someone in the middle could have put their
+    /// own there: only when both people see the same fingerprint are they connected to each other.
+    /// The connection given here is closed with the one that comes back.
+    /// </summary>
+    /// <returns>The connection to use from now on, and the SHA-256 fingerprint of the certificate.</returns>
+    public static async Task<(Stream Connection, string Fingerprint)> SecureAsync(Stream connection, bool hasListened, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(ConnectWithin);
+        var fingerprint = "";
+        var secure = new SslStream(connection, leaveInnerStreamOpen: false);
+        try
+        {
+            if (hasListened)
+            {
+                using var own = Certificate();
+                fingerprint = own.GetCertHashString(HashAlgorithmName.SHA256);
+                await secure.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = own, EnabledSslProtocols = SslProtocols.None }, limit.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await secure.AuthenticateAsClientAsync(
+                    new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "dcc",
+                        RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                        {
+                            fingerprint = certificate?.GetCertHashString(HashAlgorithmName.SHA256) ?? "";
+                            return fingerprint.Length > 0;
+                        },
+                    },
+                    limit.Token).ConfigureAwait(false);
+            }
+
+            return (secure, fingerprint);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            await secure.DisposeAsync().ConfigureAwait(false);
+            throw new IOException("Their client didn't start the encryption.");
+        }
+        catch (AuthenticationException e)
+        {
+            await secure.DisposeAsync().ConfigureAwait(false);
+            throw new IOException("The connection couldn't be encrypted.", e);
+        }
+        catch
+        {
+            await secure.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static X509Certificate2 Certificate()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var now = DateTimeOffset.UtcNow;
+        using var made = new CertificateRequest("CN=dcc", key, HashAlgorithmName.SHA256).CreateSelfSigned(now.AddDays(-1), now.AddDays(2));
+
+        // Windows only takes a key that it has in a store of its own.
+        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+    }
+
+    /// <summary>
     /// Receives a file, from where the stream stands. <paramref name="progress"/> hears how much
     /// of it there is. Throws an <see cref="IOException"/> when it ends too early.
     /// </summary>
@@ -202,7 +272,7 @@ public static class DccConnection
     /// <param name="file">What to send.</param>
     /// <param name="progress">Hears how much has gone out. Called from any thread.</param>
     /// <param name="cancellation">Stops it.</param>
-    public static async Task SendAsync(NetworkStream connection, Stream file, Action<long>? progress, CancellationToken cancellation)
+    public static async Task SendAsync(Stream connection, Stream file, Action<long>? progress, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(file);
@@ -231,7 +301,19 @@ public static class DccConnection
             // Closing now could cut off what is still on its way. Those who tell how much they
             // have will say when they have it all, and the others close when they see the end.
             arrived.IsAllSent = true;
-            connection.Socket.Shutdown(SocketShutdown.Send);
+            switch (connection)
+            {
+                case NetworkStream plain:
+                    plain.Socket.Shutdown(SocketShutdown.Send);
+                    break;
+                case SslStream secure:
+                    // This is more data to them. If they have the file and hang up without reading
+                    // it, what they told us last is lost, so they get some time to say it first.
+                    await Task.WhenAny(listening, Task.Delay(TimeSpan.FromSeconds(5), limit.Token)).ConfigureAwait(false);
+                    await secure.ShutdownAsync().ConfigureAwait(false);
+                    break;
+            }
+
             limit.CancelAfter(Patience);
             await listening.ConfigureAwait(false);
         }
@@ -275,7 +357,7 @@ public static class DccConnection
             set => _isAllSent = value;
         }
 
-        public async Task ListenAsync(NetworkStream connection, CancellationTokenSource limit)
+        public async Task ListenAsync(Stream connection, CancellationTokenSource limit)
         {
             // Eight bytes are two times four, of which the second says enough. Some clients send
             // the bytes the other way around.
