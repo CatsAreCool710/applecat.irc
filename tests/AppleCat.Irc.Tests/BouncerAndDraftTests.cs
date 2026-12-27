@@ -391,17 +391,18 @@ public sealed class BouncerAndDraftTests
     }
 
     [Theory]
-    [InlineData("WHOX", "WHO #a %tcuhnfar,717", ":s 354 me 717 #a u2 h2 ann G@ annacc :Ann Real")]
-    [InlineData("", "WHO #a", ":s 352 me #a u2 h2 s ann G@ :0 Ann Real")]
+    [InlineData("WHOX", "WHO #a %tcuhnfar,717", ":s 354 me 717 #a u2 h2 ann G*B@ annacc :Ann Real")]
+    [InlineData("", "WHO #a", ":s 352 me #a u2 h2 s ann G*B@ :0 Ann Real")]
     public void Learns_who_is_away_when_joining(string rules, string request, string line)
     {
-        var t = Tester.Ready("away-notify", rules);
+        var t = Tester.Ready("away-notify", (rules + " BOT=B").Trim());
         t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me @ann", ":s 366 me #a :End");
         Assert.Equal([request], t.Sent);
         t.Server(line, ":s 315 me #a :End");
         Assert.Empty(t.Events.OfType<ServerReplyEvent>());
         var ann = t.Session.Snapshot("#a")!.Members.Single(m => m.User.Nick == "ann").User;
         Assert.Equal((true, "h2", "Ann Real"), (ann.IsAway, ann.Host, ann.RealName));
+        Assert.Equal((true, true), (ann.IsServerOperator, ann.IsBot));
         t.Server(line);
         Assert.Equal(rules == "WHOX" ? 0 : 1, t.Events.OfType<ServerReplyEvent>().Count());
     }

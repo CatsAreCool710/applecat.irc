@@ -229,6 +229,8 @@ internal sealed partial class IrcSession
             user.Name = code == "354" ? message[3] : message[2];
             user.Host = code == "354" ? message[4] : message[3];
             user.IsAway = flags.StartsWith('G');
+            user.IsServerOperator = flags.Contains('*', StringComparison.Ordinal);
+            user.IsBot = Rules.BotMode is { } bot && flags.Contains(bot, StringComparison.Ordinal);
             user.Account = code == "354" ? (message[7] is "0" or "*" or "" ? null : message[7]) : user.Account;
             user.RealName = code == "354" ? message.Last : message.Last[(message.Last.IndexOf(' ', StringComparison.Ordinal) + 1)..];
         }

@@ -39,7 +39,11 @@ internal sealed partial class IrcSession
 
         public bool IsAway { get; set; }
 
-        public UserInfo Info => new(Nick, Name, Host, Account, RealName, IsAway);
+        public bool IsServerOperator { get; set; }
+
+        public bool IsBot { get; set; }
+
+        public UserInfo Info => new(Nick, Name, Host, Account, RealName, IsAway) { IsServerOperator = IsServerOperator, IsBot = IsBot };
 
         public void Learn(IrcSource source)
         {
