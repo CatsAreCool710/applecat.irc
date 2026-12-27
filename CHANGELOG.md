@@ -21,6 +21,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `CapabilitiesChangedEvent` tells all that the server offers, refused and took back, also of what nobody wants, and `IrcNetwork.RequestCapabilitiesAsync` asks for some by hand.
 - `CapabilitiesChangedEvent.KeepsProfiles`: whether people can say something about themselves on this server.
 - `CertificateRefusedException.CanBeAccepted`: false when accepting it wouldn't help, because the server promised a valid one.
 - `LineRedactor.IsKnownService`: whether someone is one of a network's services, and not only named like one.

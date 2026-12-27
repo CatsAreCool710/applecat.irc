@@ -156,6 +156,31 @@ public sealed class NewestAuditTests
     }
 
     [Fact]
+    public void All_that_is_offered_refused_and_taken_back_can_be_seen()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, UnwantedCapabilities = ["echo-message"] }));
+        t.Server(":s CAP * LS :batch echo-message server-time odd/thing=5", ":s CAP * NAK :batch server-time", ":s CAP * NAK :batch", ":s CAP * ACK :server-time", ":s 001 me :Hi", ":s 376 me :End");
+        CapabilitiesChangedEvent Now() => t.Events.OfType<CapabilitiesChangedEvent>().Last();
+        Assert.Equal(["batch", "echo-message", "odd/thing", "server-time"], Now().Offered.Keys);
+        Assert.Equal("5", Now().Offered["odd/thing"]);
+        Assert.Equal(["batch"], Now().Refused);
+        Assert.Equal(["server-time"], Now().Enabled);
+
+        // By hand, also to turn one off.
+        t.Clear();
+        t.Do(t.Session.RequestCapabilities(["odd/thing", "-server-time"]));
+        Assert.Equal(["CAP REQ odd/thing", "CAP REQ -server-time"], t.Sent);
+        t.Server(":s CAP me ACK :odd/thing", ":s CAP me ACK :-server-time");
+        Assert.Equal(["odd/thing"], Now().Enabled);
+        t.Server(":s CAP me DEL :odd/thing");
+        Assert.Empty(Now().Enabled);
+        Assert.Equal(["odd/thing"], Now().Withdrawn);
+        t.Server(":s CAP me NEW :odd/thing");
+        Assert.Empty(Now().Withdrawn);
+        Assert.Throws<ArgumentException>(() => t.Session.RequestCapabilities(["a b"]));
+    }
+
+    [Fact]
     public void Only_soju_is_asked_to_leave_out_who_is_there()
     {
         var t = new Tester();

@@ -63,6 +63,11 @@ internal sealed partial class IrcSession
 
     private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What the server said of each, whether we want it or not, for people to look at.</summary>
+    private readonly SortedDictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SortedSet<string> _refused = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SortedSet<string> _withdrawn = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<List<string>> _requests = [];
     private readonly HashSet<string> _methodsTried = new(StringComparer.Ordinal);
     private ImmutableArray<string> _methodsNamed = [];
@@ -148,6 +153,7 @@ internal sealed partial class IrcSession
                 if (message.Parameters.Length < 4 || message[2] != "*")
                 {
                     _listed = true;
+                    RaiseCapabilities(time);
                     if (_heldSince is not null && !_isEnding)
                     {
                         Introduce();
@@ -161,6 +167,7 @@ internal sealed partial class IrcSession
 
             case "NEW":
                 Offer(names);
+                RaiseCapabilities(time);
                 Request();
                 break;
 
@@ -172,6 +179,11 @@ internal sealed partial class IrcSession
                     {
                         _offered.Remove(name);
                         _enabled.Remove(name);
+                        _refused.Remove(name);
+                        if (_seen.Remove(name))
+                        {
+                            _withdrawn.Add(name);
+                        }
                     }
 
                     if (name == "sasl" && IsRegistered && _login is not null && _loginAsked is null)
@@ -224,9 +236,27 @@ internal sealed partial class IrcSession
                     LoginFailed(LoginFailure.NotOffered, "", time);
                 }
 
+                RaiseCapabilities(time);
                 EndNegotiationIfDone(time);
                 break;
         }
+    }
+
+    /// <summary>Asks for capabilities, or with a - before the name for the server to stop using one.</summary>
+    public ImmutableArray<SessionEffect> RequestCapabilities(IReadOnlyList<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (name.TrimStart('-').Length == 0 || name.Any(c => c <= ' ' || c == ':'))
+            {
+                throw new ArgumentException($"{name} can't be the name of a capability");
+            }
+
+            // Each alone, or one that is refused takes the others with it.
+            Ask([name]);
+        }
+
+        return Take();
     }
 
     private void Offer(string[] names)
@@ -239,6 +269,13 @@ internal sealed partial class IrcSession
             if (_offered.Count >= MostOffered && !_offered.ContainsKey(name))
             {
                 continue;
+            }
+
+            if (_seen.Count < MostOffered || _seen.ContainsKey(name))
+            {
+                _seen[name] = value;
+                _withdrawn.Remove(name);
+                _refused.Remove(name);
             }
 
             if (name is not ("sts" or "sasl") && _options.UnwantedCapabilities.Contains(name, StringComparer.OrdinalIgnoreCase))
@@ -363,14 +400,21 @@ internal sealed partial class IrcSession
                 Ask([name]);
             }
         }
-        else
+        else if (!request[0].StartsWith('-'))
         {
             _offered.Remove(request[0]);
+            _refused.Add(request[0]);
         }
     }
 
     private void RaiseCapabilities(DateTimeOffset time) =>
-        Raise(new CapabilitiesChangedEvent([.. _enabled]) { KeepsProfiles = KeepsProfiles }, time);
+        Raise(new CapabilitiesChangedEvent([.. _enabled])
+        {
+            KeepsProfiles = KeepsProfiles,
+            Offered = _seen.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
+            Refused = [.. _refused],
+            Withdrawn = [.. _withdrawn],
+        }, time);
 
     /// <summary>The only place that ends negotiation: every request answered and no login left to do.</summary>
     private void EndNegotiationIfDone(DateTimeOffset time)

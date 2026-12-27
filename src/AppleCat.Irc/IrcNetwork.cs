@@ -552,6 +552,13 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// Changes a fact the server keeps about a channel or person, or about us with *. Null takes it
     /// away. Throws <see cref="RequestFailedException"/> where the server can't.
     /// </summary>
+    public Task RequestCapabilitiesAsync(params IReadOnlyList<string> names) => WithConnection(connection =>
+    {
+        Apply(connection, connection.Session.RequestCapabilities(names));
+        return true;
+    });
+
+    /// <summary>Changes a fact that the server keeps about someone or a channel, or takes it away with null.</summary>
     public Task SetMetadataAsync(string target, string key, string? value) => WithConnection(connection =>
     {
         Apply(connection, connection.Session.SetMetadata(target, key, value));

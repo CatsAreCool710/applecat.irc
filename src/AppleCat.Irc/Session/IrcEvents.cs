@@ -78,6 +78,15 @@ public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled
 {
     /// <summary>People can say something about themselves here, such as a display name.</summary>
     public bool KeepsProfiles { get; init; }
+
+    /// <summary>All that the server offers now, with what it says about each, or an empty text. Those that aren't wanted are in it too.</summary>
+    public ImmutableSortedDictionary<string, string> Offered { get; init; } = ImmutableSortedDictionary<string, string>.Empty;
+
+    /// <summary>Those that the server offered and then refused.</summary>
+    public ImmutableSortedSet<string> Refused { get; init; } = [];
+
+    /// <summary>Those that the server took back since we connected.</summary>
+    public ImmutableSortedSet<string> Withdrawn { get; init; } = [];
 }
 
 /// <summary>What the server says about itself changed.</summary>
