@@ -82,8 +82,11 @@ public sealed record BouncerNetwork(string Id, ImmutableSortedDictionary<string,
     /// <summary>Whether the bouncer is connected to it: connected, connecting or disconnected.</summary>
     public string State => Attributes.GetValueOrDefault("state", "");
 
-    /// <summary>Why it isn't connected, in the bouncer's words.</summary>
-    public string? Error => Attributes.GetValueOrDefault("error");
+    /// <summary>
+    /// Why it isn't connected, in the bouncer's words. Null while it is connected: after a change to a
+    /// network, soju still tells of an attempt with the old settings that it gave up.
+    /// </summary>
+    public string? Error => State != "connected" && Attributes.GetValueOrDefault("error") is { Length: > 0 } error ? error : null;
 }
 
 /// <summary>A bouncer's network was listed, changed or removed.</summary>

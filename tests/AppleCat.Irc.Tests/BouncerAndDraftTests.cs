@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Immutable;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
@@ -40,6 +41,15 @@ public sealed class BouncerAndDraftTests
         t.Server(":s CAP * LS :" + capabilities);
         Assert.Equal(kind, t.Session.Bouncer);
         Assert.Equal(kind == BouncerKind.Znc, string.Join(' ', t.Sent).Contains("znc.in/", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("connected", null)]
+    [InlineData("disconnected", "operation was canceled")]
+    public void A_connected_network_has_no_error(string state, string? error)
+    {
+        var network = new BouncerNetwork("1", ImmutableSortedDictionary<string, string>.Empty.Add("state", state).Add("error", "operation was canceled"));
+        Assert.Equal(error, network.Error);
     }
 
     [Fact]

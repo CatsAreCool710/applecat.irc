@@ -14,6 +14,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Several servers for a network, tried in turn (`OtherServers`), which kind of address to use and which of this computer's own (`AddressKind`, `LocalAddress`), a wait before the commands and joining (`ArrivalDelay`), and extensions to leave alone (`UnwantedCapabilities`).
 - Logging in by one chosen method (`LoginDetails.Method`), with a key (`Sign`, for ECDSA-NIST256P-CHALLENGE), and to soju with a certificate (`BouncerLogin.UseClientCertificate`).
 - Accepted certificates can be told by their SHA-512 fingerprints too, and a refused one says exactly what is wrong with it, such as when it expired.
+- A network that a bouncer is connected to has no error, whatever the bouncer said of an earlier attempt.
 - Which networks of soju are turned off (`ListSojuStatusAsync`).
 - `MessageEvent.IsFromServerOperator`, the server's rules before it lets us in, channels joined without a list of who is there, and the older way of taking a reaction back.
 - Networks that share a server can connect to it one after the other (`ConnectionTurns`).
