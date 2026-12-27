@@ -349,7 +349,23 @@ internal sealed class TcpTransportFactory : ITransportFactory
         // A server that promised to stay secure must be vouched for, whatever was accepted before.
         return errors == SslPolicyErrors.None || (isAccepted && !options.MustBeVouchedFor)
             ? null
-            : new CertificateRefusedException(fingerprint, certificate.Subject, errors.ToString());
+            : new CertificateRefusedException(fingerprint, certificate.Subject, Explain(errors));
+    }
+
+    private static string Explain(SslPolicyErrors errors)
+    {
+        List<string> all = [];
+        if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
+        {
+            all.Add("it is for a server with another name");
+        }
+
+        if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors))
+        {
+            all.Add("it has expired, or nobody that this computer trusts vouches for it");
+        }
+
+        return all.Count > 0 ? string.Join(", and ", all) : "none was sent";
     }
 
     private static string ToAscii(string host) => Ascii.IsValid(host) ? host : new IdnMapping().GetAscii(host);
