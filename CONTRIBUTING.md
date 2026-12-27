@@ -19,14 +19,9 @@ To keep builds from taking the whole processor, `git config applecat.jobs 4` let
 
 ## Commits
 
-One change per commit, with its tests. Messages are [Conventional Commits](https://www.conventionalcommits.org), with a first line of 72 characters at most:
+One change per commit, with its tests. The first line is a plain sentence of 72 characters at most that says what changes for someone, such as `Ask for messages around a point` or `Keep the nick after a bouncer reconnects`. Then comes an empty line, and why it was changed and how it was tried.
 
-- `feat(history): ask for messages around a point`
-- `fix: keep the nick after a bouncer reconnects`
-
-Types: `feat` `fix` `perf` `refactor` `docs` `test` `build` `ci` `chore` `style` `revert`. A `!` before the colon marks a change that breaks programs using the library.
-
-A change that those programs would notice also gets a line in `CHANGELOG.md`, in the same commit.
+A change that those programs would notice also gets a line in `CHANGELOG.md`, in the same commit: at the top of its heading, so that the newest comes first. The headings are Added, Changed, Removed, Fixed and Security, in this order. Fixed is only for what was wrong in a build that people could have.
 
 ## Checks
 
@@ -47,7 +42,7 @@ A change that those programs would notice also gets a line in `CHANGELOG.md`, in
 
 ## Releases
 
-1. On `dev`, set `Version` in `Directory.Build.props` and date the section in `CHANGELOG.md`, in one commit: `chore: release X.Y.Z`.
+1. On `dev`, set `Version` in `Directory.Build.props` and date the section in `CHANGELOG.md`, in one commit: `Release X.Y.Z`.
 2. Merge it: `git switch main && git merge --no-ff dev`.
 3. Tag it: `git tag -a vX.Y.Z -m "X.Y.Z"`.
 4. Bring `dev` along: `git switch dev && git merge main`.

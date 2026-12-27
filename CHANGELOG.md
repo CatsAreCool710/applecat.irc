@@ -6,17 +6,17 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- A network that a bouncer is connected to has no error, whatever the bouncer said of an earlier attempt.
+- Accepted certificates can be told by their SHA-512 fingerprints too, and a refused one says exactly what is wrong with it, such as when it expired.
 - `UserInfo.Away`: why someone is away and since when (`AwayInfo`), also in `AwayReplyEvent`.
-- `IrcNetwork.MeasureLag`.
 - A nick that the user took is the one to come back with after a lost connection.
 - Friends past the number that the server watches for are asked about instead.
 - Limits on what a server can make us keep, and a server that never answers is given up after five minutes.
 - Several servers for a network, tried in turn (`OtherServers`), which kind of address to use and which of this computer's own (`AddressKind`, `LocalAddress`), a wait before the commands and joining (`ArrivalDelay`), and extensions to leave alone (`UnwantedCapabilities`).
 - Logging in by one chosen method (`LoginDetails.Method`), with a key (`Sign`, for ECDSA-NIST256P-CHALLENGE), and to soju with a certificate (`BouncerLogin.UseClientCertificate`).
-- Accepted certificates can be told by their SHA-512 fingerprints too, and a refused one says exactly what is wrong with it, such as when it expired.
-- A network that a bouncer is connected to has no error, whatever the bouncer said of an earlier attempt.
 - Which networks of soju are turned off (`ListSojuStatusAsync`).
 - `MessageEvent.IsFromServerOperator`, the server's rules before it lets us in, channels joined without a list of who is there, and the older way of taking a reaction back.
+- `IrcNetwork.MeasureLag`.
 - Networks that share a server can connect to it one after the other (`ConnectionTurns`).
 - `UserInfo.IsBot` and `IsOperator`: who is a bot or a server operator, from WHO, WHOIS and message tags.
 - Masks for bans by host, nick, user, domain or account (`ServerRules.BanMask`), how a server quiets people (`QuietFor`), and more of its limits: `ModesPerLine`, `KickLength`, `AwayLength`, `TargetLimit`, `ChannelLimit`, `ListFilters`, `BotMode` and its special kinds of ban.
@@ -28,31 +28,6 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Client certificates that soju takes as a login, and read positions on older versions of soju.
 - `JoinedEvent.IsNetjoin`, `MessageQueuedEvent.OnlyFor`, and `ServerReplyEvent.Source` for an operator's WALLOPS and the like. The text of those is now in `Text`.
 - `DccListener.AcceptAsync` can wait for one address and turn others away.
-- CTCP replies with texts of the user's own (`CtcpReply` and `CtcpReplies`), in place of one for VERSION.
-- Files that go straight between people (DCC): reading and writing the messages, listening, connecting through a proxy, sending, receiving and going on where it stopped.
-- Logging in on a connection that is there already.
-- The networks that ZNC has.
-- A license: the GNU General Public License, version 3 or later.
-- Connecting with TLS, client certificates, SOCKS5 and HTTP proxies, strict transport security, and reconnecting.
-- Logging in with SCRAM, PLAIN or a certificate.
-- Channels, people, messages, formatting, whois, and the server's own rules for names and modes.
-- Following each sent message until it is confirmed or refused, with flood control.
-- ZNC and soju, including missed messages and a bouncer's list of networks.
-- Adding, changing and removing soju's networks, and detaching channels on both bouncers. ZNC is asked for what was said in a channel when it is attached again.
-- How far ZNC played, to go on from there after the program was closed.
-- Staying away after a lost connection.
-- Asking how far a private chat was read on other devices.
-- Lists of bans, exceptions, invitation exceptions and quiets, each as one event.
-- News of friends' away state and account outside shared channels, on servers with extended-monitor.
-- Server history and search.
-- Who passed on a message from another chat (draft/relaymsg).
-- Sending files to where the server keeps them (FILEHOST), with the password only for the server's own host or one that was allowed.
-- Facts that servers keep about channels and people (metadata), such as soju's muted and pinned conversations.
-- How much of ZNC's playback to get, asking for it again, and having ZNC forget it.
-- A place for a cipher that encrypts and reads what is said in some conversations.
-- Steadier in odd cases: a computer that was asleep or has a wrong clock, servers whose names have no dot, services that change our nick, lines cut inside a character, refusals of one message among several, and ircu's way of changing addresses.
-- Joining waits up to ten seconds for NickServ and the like to let us in, when a command on connecting logs in there.
-- PLAIN is tried once when a server refuses SCRAM and offers both, over TLS only.
 - Login services that are away, or never answer, count as `LoginFailure.Unavailable`, and connecting is tried again. An optional login that goes wrong no longer keeps us from getting in.
 - A refused nick isn't taken later, when it becomes free.
 - History before a time loses nothing from the same second and always comes to an end, and a late answer isn't taken for that to the next request.
@@ -61,5 +36,30 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - A password goes with an uploaded file only over HTTPS or to this computer.
 - Limits on what a hostile server can make us keep: batches inside batches, long lists, and more lines than the program reads.
 - Channel keys in MODE and in a channel's modes are hidden from logs.
+- CTCP replies with texts of the user's own (`CtcpReply` and `CtcpReplies`), in place of one for VERSION.
+- Files that go straight between people (DCC): reading and writing the messages, listening, connecting through a proxy, sending, receiving and going on where it stopped.
+- Logging in on a connection that is there already.
+- The networks that ZNC has.
+- How far ZNC played, to go on from there after the program was closed.
+- Steadier in odd cases: a computer that was asleep or has a wrong clock, servers whose names have no dot, services that change our nick, lines cut inside a character, refusals of one message among several, and ircu's way of changing addresses.
+- Joining waits up to ten seconds for NickServ and the like to let us in, when a command on connecting logs in there.
+- PLAIN is tried once when a server refuses SCRAM and offers both, over TLS only.
 - Read positions go out every few seconds, only the newest, and also after reading while disconnected.
+- A license: the GNU General Public License, version 3 or later.
+- Who passed on a message from another chat (draft/relaymsg).
+- Sending files to where the server keeps them (FILEHOST), with the password only for the server's own host or one that was allowed.
+- Facts that servers keep about channels and people (metadata), such as soju's muted and pinned conversations.
+- How much of ZNC's playback to get, asking for it again, and having ZNC forget it.
+- A place for a cipher that encrypts and reads what is said in some conversations.
+- Adding, changing and removing soju's networks, and detaching channels on both bouncers. ZNC is asked for what was said in a channel when it is attached again.
+- Staying away after a lost connection.
+- Asking how far a private chat was read on other devices.
+- Lists of bans, exceptions, invitation exceptions and quiets, each as one event.
+- News of friends' away state and account outside shared channels, on servers with extended-monitor.
+- Connecting with TLS, client certificates, SOCKS5 and HTTP proxies, strict transport security, and reconnecting.
+- Logging in with SCRAM, PLAIN or a certificate.
+- Channels, people, messages, formatting, whois, and the server's own rules for names and modes.
+- Following each sent message until it is confirmed or refused, with flood control.
+- ZNC and soju, including missed messages and a bouncer's list of networks.
+- Server history and search.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.
