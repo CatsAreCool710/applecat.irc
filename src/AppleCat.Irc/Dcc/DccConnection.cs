@@ -139,7 +139,7 @@ public static class DccConnection
         var buffer = new byte[BlockSize];
 
         // Most clients only ever read four bytes, which start again at 0 past 4 GB. Those that
-        // know better, expect eight for files of that size.
+        // know better expect eight for files of that size.
         var told = new byte[size > uint.MaxValue ? 8 : 4];
         var tells = !isTurbo;
         try

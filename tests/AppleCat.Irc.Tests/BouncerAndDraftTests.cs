@@ -284,7 +284,7 @@ public sealed class BouncerAndDraftTests
         var t = Tester.Ready(Modern + " draft/relaymsg");
         t.Server(":s CAP me DEL :draft/relaymsg", ":s CAP me NEW :draft/relaymsg");
         Assert.Contains("CAP REQ draft/relaymsg", t.Sent.Select(l => l.Replace(":", "", StringComparison.Ordinal).TrimEnd()));
-        t.Server($"@{tag}=bridge :ann/discord!relay@h PRIVMSG #a :hi", ":ann!u@h PRIVMSG #a :hi");
+        t.Server($"@{tag}=bridge :ann/chat!relay@h PRIVMSG #a :hi", ":ann!u@h PRIVMSG #a :hi");
         Assert.Equal(["bridge", null], t.Events.OfType<MessageEvent>().Select(m => m.RelayedBy));
     }
 

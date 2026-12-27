@@ -743,7 +743,7 @@ public sealed class AuditTests
 
     [Theory]
     [InlineData("<ann> hello", "ann", "hello")]
-    [InlineData("[discord] <ann> hello > you", "ann", "hello > you")]
+    [InlineData("[chat] <ann> hello > you", "ann", "hello > you")]
     [InlineData("\u0002<\u000304a\u200Bnn\u0003>\u0002 hello", "ann", "\u0002 hello")]
     [InlineData("hello <ann>", null, null)]
     [InlineData("<> hello", null, null)]

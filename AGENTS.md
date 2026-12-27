@@ -8,3 +8,4 @@ Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first. Their 
 - A failing test is a finding. Fix its cause; don't loosen it or rerun until it passes.
 - Leave nothing running. Build with `-nodeReuse:false -p:UseSharedCompilation=false -m:4`.
 - Ask before downloading a server to test with, or connecting to a public network.
+- Never name other IRC clients in code, tests, documents or commit messages. Say what something does instead.

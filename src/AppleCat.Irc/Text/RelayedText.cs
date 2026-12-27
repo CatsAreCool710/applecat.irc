@@ -22,7 +22,7 @@ namespace AppleCat.Irc.Text;
 
 /// <summary>
 /// What bridges to other chats say. Most are one bot that puts who said it in front:
-/// <c>&lt;ann&gt; hello</c>, or <c>[discord] &lt;ann&gt; hello</c>.
+/// <c>&lt;ann&gt; hello</c>, or <c>[chat] &lt;ann&gt; hello</c>.
 /// </summary>
 public static partial class RelayedText
 {
