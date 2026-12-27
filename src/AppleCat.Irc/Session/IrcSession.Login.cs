@@ -703,7 +703,7 @@ internal sealed partial class IrcSession
         if (IsRegistered && !IsReady)
         {
             IsReady = true;
-            Raise(new ReadyEvent(), time);
+            Raise(new ReadyEvent(Bouncer), time);
             if (_options.AwayReason is { } reason && !Has(PreAway))
             {
                 Send(SendPriority.Automatic, "AWAY", reason);

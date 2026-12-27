@@ -67,8 +67,11 @@ public sealed record ChannelSnapshot(string Name, string? Topic, ImmutableArray<
 /// <summary>The server let us in under this nick.</summary>
 public sealed record RegisteredEvent(string Nick) : IrcEvent;
 
-/// <summary>The server has finished its greeting, so channels can be joined.</summary>
-public sealed record ReadyEvent : IrcEvent;
+/// <summary>
+/// The server has finished its greeting, so channels can be joined. <paramref name="Bouncer"/> is the
+/// kind of bouncer it is, as it was set or as what the server offers shows.
+/// </summary>
+public sealed record ReadyEvent(BouncerKind Bouncer = BouncerKind.None) : IrcEvent;
 
 /// <summary>The capabilities now in use.</summary>
 public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled) : IrcEvent;
