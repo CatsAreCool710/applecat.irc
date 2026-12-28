@@ -36,6 +36,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `ServerRules.NetworkIcon` is the address of the picture that a network has for itself.
 - `AddressKind.PreferIPv4` and `PreferIPv6` take the other kind when that one doesn't work.
 - `FallsBackToIPv4` can be turned off, and `DisconnectedEvent.LeavesIPv6` tells when a network goes over to IPv4.
 - `Rejoins` chooses which channels are joined after a lost connection: all, those in the settings, or none.

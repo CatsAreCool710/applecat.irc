@@ -43,6 +43,7 @@ public sealed partial class ServerRules
         NetworkName = tokens.GetValueOrDefault("NETWORK");
         NickLength = Number("NICKLEN");
         TopicLength = Number("TOPICLEN");
+        NetworkIcon = tokens.GetValueOrDefault("DRAFT/ICON") ?? tokens.GetValueOrDefault("ICON");
         LineLength = Math.Clamp(Number("LINELEN") ?? 512, 512, 16384);
         HasMonitor = tokens.ContainsKey("MONITOR");
         HasWatch = tokens.ContainsKey("WATCH");
@@ -108,6 +109,9 @@ public sealed partial class ServerRules
 
     /// <summary>The network's name.</summary>
     public string? NetworkName { get; }
+
+    /// <summary>The address of a picture for the network, which may have {size} in it for the width that is wanted.</summary>
+    public string? NetworkIcon { get; }
 
     /// <summary>The longest nick allowed.</summary>
     public int? NickLength { get; }

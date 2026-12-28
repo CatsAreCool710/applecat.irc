@@ -43,6 +43,13 @@ public sealed class ProtocolTests
     }
 
     [Fact]
+    public void A_network_can_have_a_picture()
+    {
+        Assert.Null(ServerRules.Default.NetworkIcon);
+        Assert.Equal("https://example.org/{size}.png", ServerRules.Default.With(["draft/ICON=https://example.org/{size}.png"]).NetworkIcon);
+    }
+
+    [Fact]
     public void Rules_come_from_the_servers_tokens()
     {
         var rules = ServerRules.Default.With(
