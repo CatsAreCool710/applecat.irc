@@ -31,6 +31,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `IrcNetwork.ServerTime` is what time it is for the server, to compare the times of messages with.
 - `IrcNetwork.Traffic`: how many lines and bytes were received and sent.
 - `CapabilitiesChangedEvent` tells all that the server offers, refused and took back, also of what nobody wants, and `IrcNetwork.RequestCapabilitiesAsync` asks for some by hand.
 - `CapabilitiesChangedEvent.KeepsProfiles`: whether people can say something about themselves on this server.

@@ -508,6 +508,18 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Knows_what_time_it_is_for_the_server()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var connection = await p.Arrive("server-time message-tags");
+        var there = p.Clock.GetUtcNow().AddMinutes(12);
+        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} :ann!u@h PRIVMSG me :hi");
+        await p.Next<MessageEvent>();
+        Assert.InRange((p.Network.ServerTime - there).Duration(), TimeSpan.Zero, TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
     public async Task Counts_what_went_over_the_connection()
     {
         await using var p = new Pretend();

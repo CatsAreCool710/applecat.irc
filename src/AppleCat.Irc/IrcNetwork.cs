@@ -87,6 +87,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
     private long _seenTicks;
+    private long _ticksAhead;
     private long _linesReceived;
     private long _bytesReceived;
     private long _linesSent;
@@ -146,6 +147,12 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>What the server says about itself.</summary>
     public ServerRules Rules { get; private set; } = ServerRules.Default;
+
+    /// <summary>
+    /// What time it is for the server, which can be minutes from this computer's clock. Messages
+    /// carry the server's time, so this is what to compare them with.
+    /// </summary>
+    public DateTimeOffset ServerTime => _clock.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _ticksAhead));
 
     /// <summary>What went over the connections of this network since it was made, without what encryption adds.</summary>
     public IrcTraffic Traffic => new(
@@ -1453,6 +1460,8 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Notice(Connection connection, IrcEvent happened)
     {
+        Interlocked.Exchange(ref _ticksAhead, (connection.Session.ServerTime - _clock.GetUtcNow()).Ticks);
+
         // Live lines can come before a bouncer has sent all we missed. If the connection breaks
         // in between, the rest must still be asked for, so they don't count until it is done.
         // Nor do our own that no echo confirmed: their time is by our clock, not the server's.
