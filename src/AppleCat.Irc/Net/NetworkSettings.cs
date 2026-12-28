@@ -149,6 +149,25 @@ public enum AddressKind
 
     /// <summary>Only addresses such as 2001:db8::1.</summary>
     IPv6,
+
+    /// <summary>IPv4 first, and IPv6 when that doesn't work within a few seconds.</summary>
+    PreferIPv4,
+
+    /// <summary>IPv6 first, and IPv4 when that doesn't work within a few seconds.</summary>
+    PreferIPv6,
+}
+
+/// <summary>Which channels to join again after a connection was lost.</summary>
+public enum RejoinKind
+{
+    /// <summary>All that we were in.</summary>
+    All,
+
+    /// <summary>Those of them that are in the settings.</summary>
+    Saved,
+
+    /// <summary>None.</summary>
+    None,
 }
 
 /// <summary>A network and how to connect to it.</summary>
@@ -226,8 +245,32 @@ public sealed record NetworkSettings
     /// <summary>Connect again after losing the connection.</summary>
     public bool ReconnectsAutomatically { get; init; } = true;
 
-    /// <summary>How long to wait before that. Each time that it fails it waits twice as long, up to five minutes or this.</summary>
+    /// <summary>How long to wait before that. Each time that it fails it waits twice as long, up to <see cref="LongestReconnectDelay"/> or this.</summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest wait between two tries. A server that says we come back too often can still get more.</summary>
+    public TimeSpan LongestReconnectDelay { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>How many tries may fail in a row before it gives up, or 0 to go on for ever.</summary>
+    public int ReconnectTries { get; init; }
+
+    /// <summary>Which channels to join after connecting again.</summary>
+    public RejoinKind Rejoins { get; init; }
+
+    /// <summary>How long the server has to take the connection.</summary>
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How often to ask the server whether it is still there.</summary>
+    public TimeSpan PingEvery { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long it has to answer before the connection counts as lost.</summary>
+    public TimeSpan PingTimeout { get; init; } = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// After a connection over IPv6 broke because of this end, prefers IPv4 for as long as this
+    /// network is there. It changes nothing for <see cref="AddressKind.IPv6"/>.
+    /// </summary>
+    public bool FallsBackToIPv4 { get; init; } = true;
 
     /// <summary>Other servers of the same network, tried in turn when one can't be reached. They get the same passwords.</summary>
     public ImmutableArray<ServerAddress> OtherServers { get; init; } = [];

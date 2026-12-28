@@ -78,9 +78,6 @@ internal sealed record TransportOptions(
     public AddressKind AddressKind { get; init; }
 
     public IPAddress? LocalAddress { get; init; }
-
-    /// <summary>Tries IPv4 first, and the rest only when that fails.</summary>
-    public bool PrefersIPv4 { get; init; }
 }
 
 /// <summary>An open connection that carries lines.</summary>
@@ -188,14 +185,14 @@ internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false, 
 /// <summary>Opens real connections.</summary>
 internal sealed class TcpTransportFactory : ITransportFactory
 {
-    private static readonly TimeSpan IPv4Within = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PreferredWithin = TimeSpan.FromSeconds(10);
 
     public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         var host = ToAscii(options.Host);
-        var opened = options.Proxy is null && (options.AddressKind != AddressKind.Any || options.LocalAddress is not null)
+        var opened = options.Proxy is null && (options.AddressKind is AddressKind.IPv4 or AddressKind.IPv6 || options.LocalAddress is not null)
             ? new NetworkStream(await OpenFromAsync(host, options, cancellation).ConfigureAwait(false), ownsSocket: true)
-            : (options is { PrefersIPv4: true, Proxy: null } ? await TryIPv4Async(host, options, cancellation).ConfigureAwait(false) : null)
+            : (options is { AddressKind: AddressKind.PreferIPv4 or AddressKind.PreferIPv6, Proxy: null } ? await TryPreferredAsync(host, options, cancellation).ConfigureAwait(false) : null)
                 ?? await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
         var own = options.Proxy is null ? (opened.Socket.LocalEndPoint as IPEndPoint)?.Address : null;
         own = own is { IsIPv4MappedToIPv6: true } ? own.MapToIPv4() : own;
@@ -259,14 +256,14 @@ internal sealed class TcpTransportFactory : ITransportFactory
         }
     }
 
-    /// <summary>Connects over IPv4, or gives null when that isn't possible soon.</summary>
-    private static async Task<NetworkStream?> TryIPv4Async(string host, TransportOptions options, CancellationToken cancellation)
+    /// <summary>Connects over the kind of address that is preferred, or gives null when that isn't possible soon.</summary>
+    private static async Task<NetworkStream?> TryPreferredAsync(string host, TransportOptions options, CancellationToken cancellation)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        limit.CancelAfter(IPv4Within);
+        limit.CancelAfter(PreferredWithin);
         try
         {
-            return new NetworkStream(await OpenFromAsync(host, options with { AddressKind = AddressKind.IPv4 }, limit.Token).ConfigureAwait(false), ownsSocket: true);
+            return new NetworkStream(await OpenFromAsync(host, options with { AddressKind = options.AddressKind == AddressKind.PreferIPv4 ? AddressKind.IPv4 : AddressKind.IPv6 }, limit.Token).ConfigureAwait(false), ownsSocket: true);
         }
         catch (Exception e) when (e is SocketException or OperationCanceledException && !cancellation.IsCancellationRequested)
         {

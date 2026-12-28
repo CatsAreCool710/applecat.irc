@@ -36,6 +36,10 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `AddressKind.PreferIPv4` and `PreferIPv6` take the other kind when that one doesn't work.
+- `FallsBackToIPv4` can be turned off, and `DisconnectedEvent.LeavesIPv6` tells when a network goes over to IPv4.
+- `Rejoins` chooses which channels are joined after a lost connection: all, those in the settings, or none.
+- `ConnectTimeout`, `PingEvery`, `PingTimeout`, `LongestReconnectDelay` and `ReconnectTries`.
 - `IrcNetwork.SimulateAsync` takes a line as if the server had sent it, for trying things out.
 - `IrcEvent.Tags`: the details that the server sent with a line, for programs that understand more of them.
 - `ServerReplyEvent.Parameters`: a command that the library doesn't know, with everything in it.

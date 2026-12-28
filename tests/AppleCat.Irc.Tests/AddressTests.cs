@@ -35,7 +35,7 @@ public sealed class AddressTests
         var has = true;
         p.Network.IsOwnAddress = _ => has;
         p.Network.Connect();
-        Assert.False((await p.Arrive()).Options.PrefersIPv4);
+        Assert.Equal(AddressKind.Any, (await p.Arrive()).Options.AddressKind);
 
         has = false;
         p.Network.CheckNow();
@@ -43,8 +43,9 @@ public sealed class AddressTests
         await p.Pass(2);
         Assert.False(p.HasNewConnection);
         await p.Pass(2);
-        Assert.Equal(DisconnectReason.Lost, (await p.Next<DisconnectedEvent>()).Reason);
-        Assert.Equal(prefersIPv4, (await p.Accept()).Options.PrefersIPv4);
+        var lost = await p.Next<DisconnectedEvent>();
+        Assert.Equal((DisconnectReason.Lost, prefersIPv4), (lost.Reason, lost.LeavesIPv6));
+        Assert.Equal(prefersIPv4 ? AddressKind.PreferIPv4 : AddressKind.Any, (await p.Accept()).Options.AddressKind);
     }
 
     [Fact]
@@ -81,20 +82,20 @@ public sealed class AddressTests
         p.Network.Connect();
         (await p.Arrive()).Hang();
         var second = await p.AcceptLater();
-        Assert.False(second.Options.PrefersIPv4);
+        Assert.Equal(AddressKind.Any, second.Options.AddressKind);
         await second.Expect("USER");
         second.Send(":s CAP * LS :", ":s 001 me :Welcome me!u@h", ":s 005 me CHANTYPES=# :ok", ":s 376 me :End");
         await p.Settle();
         p.Network.CheckNow();
         await p.Settle();
         await p.Pass(12);
-        Assert.True((await p.AcceptLater()).Options.PrefersIPv4);
+        Assert.Equal(AddressKind.PreferIPv4, (await p.AcceptLater()).Options.AddressKind);
     }
 
     [Fact]
     public async Task IPv4_is_tried_first_and_the_rest_after_it()
     {
-        static TransportOptions To(int port) => new("localhost", port, false, null, null, [], false) { PrefersIPv4 = true };
+        static TransportOptions To(int port) => new("localhost", port, false, null, null, [], false) { AddressKind = AddressKind.PreferIPv4 };
         var limit = TestContext.Current.CancellationToken;
         using (var four = new TcpListener(IPAddress.Loopback, 0))
         {

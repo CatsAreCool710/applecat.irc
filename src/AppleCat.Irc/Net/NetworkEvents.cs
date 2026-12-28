@@ -92,7 +92,11 @@ public sealed record ConnectionStateEvent(ConnectionState State) : IrcEvent;
 /// next try, or null for none. <paramref name="Certificate"/> is set when that was the trouble.
 /// </summary>
 public sealed record DisconnectedEvent(
-    DisconnectReason Reason, string Detail, TimeSpan? RetryIn, CertificateRefusedException? Certificate) : IrcEvent;
+    DisconnectReason Reason, string Detail, TimeSpan? RetryIn, CertificateRefusedException? Certificate) : IrcEvent
+{
+    /// <summary>It broke over IPv6 because of this end, so the network prefers IPv4 from now on.</summary>
+    public bool LeavesIPv6 { get; init; }
+}
 
 /// <summary>How long the server took to answer.</summary>
 public sealed record LagEvent(TimeSpan Lag) : IrcEvent;

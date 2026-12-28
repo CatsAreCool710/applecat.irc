@@ -20,7 +20,7 @@ namespace AppleCat.Irc.Net;
 /// <summary>How long to wait before connecting again: longer each time, and never quite the same.</summary>
 internal sealed class ReconnectDelay(Random random)
 {
-    private static readonly TimeSpan Longest = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan Enough = TimeSpan.FromMinutes(5);
 
     /// <summary>How long a connection must last for the failed attempts before it not to matter any more.</summary>
     private static readonly TimeSpan Settled = TimeSpan.FromMinutes(1);
@@ -33,15 +33,16 @@ internal sealed class ReconnectDelay(Random random)
 
     public int Attempts { get; private set; }
 
-    public TimeSpan Next(TimeSpan shortest, bool isTooOften = false)
+    public TimeSpan Next(TimeSpan shortest, TimeSpan longest, bool isTooOften = false)
     {
         if (isTooOften)
         {
             Attempts = Math.Max(Attempts, 4);
+            longest = longest > Enough ? longest : Enough;
         }
 
         var delay = shortest * Math.Pow(2, Math.Min(Attempts, 10));
-        var longest = shortest > Longest ? shortest : Longest;
+        longest = shortest > longest ? shortest : longest;
         Attempts++;
 
         // Up to a fifth either way, so everyone a server drops doesn't come back at once.

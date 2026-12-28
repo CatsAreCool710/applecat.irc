@@ -41,15 +41,12 @@ public readonly record struct IrcTraffic(long LinesReceived, long BytesReceived,
 /// </remarks>
 public sealed class IrcNetwork : IAsyncDisposable
 {
-    private static readonly TimeSpan OpenWithin = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan RegisterWithin = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GreetWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan QuitWithin = TimeSpan.FromSeconds(3);
 
     /// <summary>How long the server may still say something after we couldn't write to it any more.</summary>
     private static readonly TimeSpan FarewellWithin = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(45);
     /// <summary>How long a server may talk without ever answering.</summary>
     private static readonly TimeSpan IgnoresUsWithin = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan HurriedAnswerWithin = TimeSpan.FromSeconds(10);
@@ -62,6 +59,12 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     // A connection over IPv6 broke because of this end, so it would again.
     private bool _prefersIPv4;
+
+    /// <summary>How many tries failed one after the other.</summary>
+    private int _failures;
+
+    /// <summary>The next connection takes the place of one that was lost, so not all channels may be wanted.</summary>
+    private bool _isReturning;
     private static readonly TimeSpan LoginWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
 
@@ -188,8 +191,10 @@ public sealed class IrcNetwork : IAsyncDisposable
             _wanted.Clear();
             _wanted.AddRange(_settings.Channels);
             _chosenNick = null;
+            _isReturning = false;
         }
 
+        _failures = 0;
         _isWanted = true;
         _upgradePort = null;
         _delay.Reset();
@@ -256,6 +261,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 return;
             }
 
+            _failures = 0;
             _delay.Reset();
             Open();
         }
@@ -309,6 +315,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 // Where we were, and the keys for getting in there, are nothing for another network.
                 _wanted.Clear();
                 _keys.Clear();
+                _isReturning = false;
                 added = [.. settings.Channels];
             }
 
@@ -978,11 +985,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             JoinWanted(connection);
         }
 
-        var limit = connection.IsHurried ? HurriedAnswerWithin : AnswerWithin;
+        var limit = connection.IsHurried && HurriedAnswerWithin < _settings.PingTimeout ? HurriedAnswerWithin : _settings.PingTimeout;
         var pingedAt = connection.PingedAt ?? registeredAt;
         if (connection.PingToken is null)
         {
-            if (IsPast(pingedAt, PingEvery))
+            if (IsPast(pingedAt, _settings.PingEvery))
             {
                 Ping(connection);
             }
@@ -1126,9 +1133,8 @@ public sealed class IrcNetwork : IAsyncDisposable
             settings.AcceptedCertificates,
             MustBeVouchedFor: promise is not null || _upgradePort is not null)
         {
-            AddressKind = settings.AddressKind,
+            AddressKind = _prefersIPv4 && settings is { FallsBackToIPv4: true, AddressKind: AddressKind.Any or AddressKind.PreferIPv6 } ? AddressKind.PreferIPv4 : settings.AddressKind,
             LocalAddress = settings.LocalAddress,
-            PrefersIPv4 = _prefersIPv4,
         };
         var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, _turn, _clock.GetUtcNow());
         _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
@@ -1140,7 +1146,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         FreshSecrets? fresh = null;
         try
         {
-            using var limit = new CancellationTokenSource(wait + OpenWithin, _clock);
+            using var limit = new CancellationTokenSource(wait + connection.Settings.ConnectTimeout, _clock);
             using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, cancellation);
             try
             {
@@ -1295,9 +1301,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             detail = connection.Farewell;
         }
 
+        var leavesIPv6 = false;
         if (connection.OwnAddress is { AddressFamily: System.Net.Sockets.AddressFamily.InterNetworkV6 } own && !System.Net.IPAddress.IsLoopback(own)
             && (reason == DisconnectReason.TimedOut || (reason == DisconnectReason.Lost && !IsOwnAddress(own))))
         {
+            leavesIPv6 = !_prefersIPv4 && connection.Settings is { FallsBackToIPv4: true, AddressKind: AddressKind.Any or AddressKind.PreferIPv6, LocalAddress: null };
             _prefersIPv4 = true;
         }
 
@@ -1315,6 +1323,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             _delay.Lasted(_clock.GetElapsedTime(registeredAt));
         }
 
+        _failures = connection.RegisteredAt is null ? _failures + 1 : 0;
+        _isReturning |= connection.HasJoined;
+
         // Promises run from the end of the connection, so being connected for long doesn't use them up.
         if (connection.IsVouchedFor && _promises.Find(connection.Host) is { } promise)
         {
@@ -1323,7 +1334,7 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         var isFinal = reason is DisconnectReason.Requested or DisconnectReason.CertificateRefused or DisconnectReason.LoginFailed
             or DisconnectReason.ServerPasswordRefused or DisconnectReason.Banned or DisconnectReason.NoNickAccepted;
-        if (isFinal || !_settings.ReconnectsAutomatically)
+        if (isFinal || !_settings.ReconnectsAutomatically || (_settings.ReconnectTries > 0 && _failures >= _settings.ReconnectTries))
         {
             _isWanted = false;
         }
@@ -1332,7 +1343,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             // Coming straight back to a server that says we come back too often makes it worse.
             _cameTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
                 || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
-            _retryIn = _delay.Next(_settings.ReconnectDelay, _cameTooOften);
+            _retryIn = _delay.Next(_settings.ReconnectDelay, _settings.LongestReconnectDelay, _cameTooOften);
             if (connection.RegisteredAt is null && !_settings.OtherServers.IsEmpty)
             {
                 // It never let us in, so try the next one.
@@ -1343,7 +1354,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             _retrySetAt = _clock.GetTimestamp();
         }
 
-        Raise(new DisconnectedEvent(reason, detail, _retryIn, certificate));
+        Raise(new DisconnectedEvent(reason, detail, _retryIn, certificate) { LeavesIPv6 = leavesIPv6 && _retryIn is not null });
         SetState(_retryIn is null ? ConnectionState.Disconnected : ConnectionState.WaitingToReconnect);
     }
 
@@ -1771,7 +1782,14 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
-        Join(connection, IsStillFor(connection) ? _wanted : connection.Settings.Channels);
+        if (_isReturning && _settings.Rejoins != RejoinKind.All)
+        {
+            _wanted.RemoveAll(c => _settings.Rejoins == RejoinKind.None || !_settings.Channels.Any(s => SameName(s.Name, c.Name)));
+        }
+
+        var isReturning = _isReturning;
+        _isReturning = false;
+        Join(connection, IsStillFor(connection) ? _wanted : isReturning && _settings.Rejoins == RejoinKind.None ? [] : connection.Settings.Channels);
     }
 
     private static IEnumerable<string> HostsOf(NetworkSettings settings) => [settings.Host, .. settings.OtherServers.Select(s => s.Host)];
