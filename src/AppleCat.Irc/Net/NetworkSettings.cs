@@ -282,6 +282,9 @@ public sealed record NetworkSettings
     /// <summary>How long it has to answer before the connection counts as lost.</summary>
     public TimeSpan PingTimeout { get; init; } = TimeSpan.FromSeconds(45);
 
+    /// <summary>How many people a channel can have at most for the details of all of them to be asked for after joining, such as their addresses. 0 never asks.</summary>
+    public int MostToAskAbout { get; init; } = 1000;
+
     /// <summary>
     /// After a connection over IPv6 broke because of this end, prefers IPv4 for as long as this
     /// network is there. It changes nothing for <see cref="AddressKind.IPv6"/>.

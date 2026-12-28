@@ -40,6 +40,32 @@ public enum BanKind
 
     /// <summary>One account, whatever the nick and address. Only some servers have it.</summary>
     Account,
+
+    /// <summary>One user name at the same provider or network: <c>*!*user@*.example.com</c>.</summary>
+    Normal,
+
+    /// <summary>The parts that are given with it.</summary>
+    Custom,
+}
+
+/// <summary>What a mask of one's own kind goes by. <see cref="Host"/> counts more than <see cref="Domain"/>.</summary>
+[Flags]
+public enum BanParts
+{
+    /// <summary>Nothing.</summary>
+    None = 0,
+
+    /// <summary>The nick.</summary>
+    Nick = 1,
+
+    /// <summary>The user name.</summary>
+    User = 2,
+
+    /// <summary>The whole host.</summary>
+    Host = 4,
+
+    /// <summary>The provider or network of the host.</summary>
+    Domain = 8,
 }
 
 /// <content>Bans, quiets and names, the way this server wants them.</content>
@@ -54,11 +80,14 @@ public sealed partial class ServerRules
     /// <param name="user">Whom to ban.</param>
     /// <param name="kind">By what.</param>
     /// <param name="server">The server's name. A host inside its own domain is one it gave someone, so a ban on the domain would fit many.</param>
-    public string? BanMask(UserInfo user, BanKind kind, string? server = null)
+    /// <param name="parts">What it goes by when it is <see cref="BanKind.Custom"/>. The host when it is nothing.</param>
+    public string? BanMask(UserInfo user, BanKind kind, string? server = null, BanParts parts = BanParts.None)
     {
         ArgumentNullException.ThrowIfNull(user);
         return kind switch
         {
+            BanKind.Normal => MaskOf(user, BanParts.User | BanParts.Domain, server),
+            BanKind.Custom => MaskOf(user, parts == BanParts.None ? BanParts.Host : parts, server),
             BanKind.Nick => user.Nick + "!*@*",
             BanKind.Account => user.Account is { Length: > 0 } account && AccountBanName is { } name ? $"{ExtendedBanPrefix}{name}:{account}" : null,
             _ when user.Host is not { Length: > 0 } => null,
@@ -67,6 +96,18 @@ public sealed partial class ServerRules
             BanKind.Domain => "*!*@" + (IsInside(user.Host!, server) ? user.Host : Domain(user.Host!)),
             _ => "*!*@" + user.Host,
         };
+    }
+
+    private static string? MaskOf(UserInfo user, BanParts parts, string? server)
+    {
+        var login = user.User?.TrimStart('~');
+        if ((parts.HasFlag(BanParts.User) && string.IsNullOrEmpty(login)) || ((parts & (BanParts.Host | BanParts.Domain)) != 0 && string.IsNullOrEmpty(user.Host)))
+        {
+            return null;
+        }
+
+        var host = parts.HasFlag(BanParts.Host) ? user.Host : parts.HasFlag(BanParts.Domain) ? IsInside(user.Host!, server) ? user.Host : Domain(user.Host!) : "*";
+        return $"{(parts.HasFlag(BanParts.Nick) ? user.Nick : "*")}!{(parts.HasFlag(BanParts.User) ? "*" + login : "*")}@{host}";
     }
 
     /// <summary>

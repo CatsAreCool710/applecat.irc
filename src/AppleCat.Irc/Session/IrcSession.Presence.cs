@@ -25,7 +25,6 @@ namespace AppleCat.Irc.Session;
 internal sealed partial class IrcSession
 {
     private const string WhoToken = "717";
-    private const int MostWhoMembers = 300;
     private const int MostWatched = 1000;
     private static readonly TimeSpan PollEvery = TimeSpan.FromMinutes(1);
 
@@ -217,7 +216,7 @@ internal sealed partial class IrcSession
         // Only worth it where the server then keeps us up to date. ZNC gives the answer to our
         // other programs as well, and a big channel makes a big answer.
         if ((Has("away-notify") || Has("account-notify")) && Bouncer != BouncerKind.Znc
-            && channel.Members.Count is > 1 and <= MostWhoMembers)
+            && channel.Members.Count > 1 && channel.Members.Count <= _options.MostToAskAbout())
         {
             _askedWho[channel.Name] = true;
             if (Rules.HasWhox)

@@ -910,9 +910,15 @@ public sealed class AuditTests
     [InlineData(BanKind.Domain, "2001:db8:1:2:3:4:5:6", "*!*@2001:db8:1:2:*")]
     [InlineData(BanKind.Domain, "2001:db8::7", "*!*@2001:db8::*")]
     [InlineData(BanKind.Host, null, null)]
+    [InlineData(BanKind.Normal, "a.b.example.com", "*!*login@*.b.example.com")]
+    [InlineData(BanKind.Normal, null, null)]
+    [InlineData(BanKind.Custom, "a.b.example.com", "*!*@a.b.example.com")]
+    [InlineData(BanKind.Custom, "a.b.example.com", "ann!*@*.b.example.com", BanParts.Nick | BanParts.Domain)]
+    [InlineData(BanKind.Custom, "a.b.example.com", "ann!*login@a.b.example.com", BanParts.Nick | BanParts.User | BanParts.Host | BanParts.Domain)]
+    [InlineData(BanKind.Custom, null, "ann!*login@*", BanParts.Nick | BanParts.User)]
     [InlineData(BanKind.Account, "example.com", null)]
-    public void Makes_ban_masks(BanKind kind, string? host, string? mask) =>
-        Assert.Equal(mask, ServerRules.Default.BanMask(new UserInfo("ann", "~login", host, "acc"), kind));
+    public void Makes_ban_masks(BanKind kind, string? host, string? mask, BanParts parts = BanParts.None) =>
+        Assert.Equal(mask, ServerRules.Default.BanMask(new UserInfo("ann", "~login", host, "acc"), kind, parts: parts));
 
     [Theory]
     [InlineData("EXTBAN=$,ajrxz", "$a:acc")]

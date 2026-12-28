@@ -1126,6 +1126,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             CtcpReply = question => _settings.CtcpReply?.Invoke(question),
             MayAnswer = source => _settings.MayAnswer?.Invoke(source) != false,
             SplitMarks = () => _settings.SplitMarks,
+            MostToAskAbout = () => _settings.MostToAskAbout,
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,
             UnwantedCapabilities = settings.UnwantedCapabilities,

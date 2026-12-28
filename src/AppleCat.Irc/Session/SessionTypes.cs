@@ -75,6 +75,9 @@ internal sealed class SessionOptions
 
     public ImmutableArray<string> OtherNicks { get; init; } = [];
 
+    /// <summary>See <see cref="Net.NetworkSettings.MostToAskAbout"/>.</summary>
+    public Func<int> MostToAskAbout { get; init; } = () => 1000;
+
     public string? UserName { get; init; }
 
     public string? RealName { get; init; }
