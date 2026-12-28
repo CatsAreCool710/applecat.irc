@@ -30,7 +30,7 @@ public sealed record SplitMarks(string AtEnd, string AtStart)
 
 /// <summary>
 /// Breaks text into pieces that fit an IRC line. It breaks at line ends and otherwise between
-/// words where it can, never inside a character or a colour code, and carries formatting over.
+/// words where it can, never inside a character or a color code, and carries formatting over.
 /// </summary>
 public static class MessageSplitter
 {
@@ -143,7 +143,7 @@ public static class MessageSplitter
         Add(style.Reversed, FormattedText.Reverse);
         if (style.Foreground is not null || style.Background is not null)
         {
-            // A code has one kind of colour, so a mix, which nobody sends, keeps the foreground.
+            // A code has one kind of color, so a mix, which nobody sends, keeps the foreground.
             var exact = (style.Foreground ?? style.Background)!.Value.IsExact;
             var foreground = style.Foreground;
             var background = style.Background is { } b && b.IsExact == exact ? style.Background : null;
@@ -159,7 +159,7 @@ public static class MessageSplitter
             }
             else if (next == ',')
             {
-                // Bold twice does nothing, and keeps the text's own comma out of the colour.
+                // Bold twice does nothing, and keeps the text's own comma out of the color.
                 codes.Append(FormattedText.Bold).Append(FormattedText.Bold);
             }
         }

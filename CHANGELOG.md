@@ -7,7 +7,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 ### Fixed
 
 - A server that refuses us (its password, a login, a certificate, a ban) is no longer the end while the network has other servers: each is tried once. `Connect` then begins with the first one again, in place of the one that refused last.
-- Commands with a password in them, such as those for NickServ, don't go to another server without encryption when the network's first one has it. `LineSkippedEvent.IsOurs` tells that the line was one of ours. Fresh passwords follow the same rules as those in the settings.
+- Commands with a password in them, such as those for NickServ, don't go to another server without encryption when the network's first one has it. `LineSkippedEvent.IsOurs` tells that the line was one of ours, and `IrcNetwork.IsLessPrivate` that it is such a server. Fresh passwords follow the same rules as those in the settings.
 - A message to a friend who had just left is told as not delivered, also while we asked about them by ourselves.
 - With a preferred kind of address and a `ConnectTimeout` of 20 seconds or less, the other kind gets half of the time.
 - People who quit or change their nick while the first list of names arrives are in it as they are then.

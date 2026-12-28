@@ -77,6 +77,7 @@ public sealed class SecondAuditTests
         server.Send(":s 001 me :Hi", ":s 376 me :End");
         await server.Expect("MODE me +x");
         Assert.Equal(isSent, server.Transcript.Any(l => l.Contains("secret", StringComparison.Ordinal)));
+        Assert.Equal(!isSent, p.Network.IsLessPrivate);
         if (!isSent)
         {
             var skipped = await p.Next<LineSkippedEvent>();

@@ -185,6 +185,12 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// </summary>
     public int ServerIndex => Volatile.Read(ref _serverIndex);
 
+    /// <summary>
+    /// The connection has no encryption though the network's first server does. Passwords in
+    /// <see cref="NetworkSettings.CommandsOnConnect"/> aren't sent then. Don't send any by yourself either.
+    /// </summary>
+    public bool IsLessPrivate => _connection is { IsLessPrivate: true };
+
     /// <summary>Connects, and stays connected until <see cref="DisconnectAsync"/>.</summary>
     /// <param name="server">The server to begin with, counted as in <see cref="ServerIndex"/>, or null for the one that was used last.</param>
     public void Connect(int? server = null) => Post(() =>
