@@ -138,6 +138,15 @@ public sealed class ProtocolTests
     private const string ServerFirst = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
     private const string ServerLast = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
 
+    [Theory]
+    [InlineData("p\uD83Dss")]
+    [InlineData("p\uFFFEss")]
+    public void A_password_with_half_a_character_is_sent_as_it_is(string password)
+    {
+        Assert.Equal(password, ScramExchange.Prepare(password));
+        _ = new ScramExchange(HashAlgorithmName.SHA256, password, password, "rOprNGfwEbeRWgbNEkqO");
+    }
+
     private static string Step(ScramExchange scram, string challenge) =>
         Encoding.UTF8.GetString(scram.Respond(Encoding.UTF8.GetBytes(challenge)));
 

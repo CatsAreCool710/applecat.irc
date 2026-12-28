@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- A password with half a character in it is refused by the server in place of breaking off the login here.
 - Letters of every script have two cases where the server says so (`UTF8MAPPING`), and an accent can be written as one letter or two. A message to an encrypted channel whose name was typed in another case went out as it is.
 - A server without encryption, where the network's first one has it, gets no channel keys and nothing that is for the login service, whatever its name (`NetworkSettings.LoginService`). That service's lines are hidden in raw lines too.
 - A key for a channel of another network's server doesn't go to the one that we are still connected to.

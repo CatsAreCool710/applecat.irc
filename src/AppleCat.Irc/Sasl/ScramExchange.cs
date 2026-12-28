@@ -161,6 +161,14 @@ internal sealed class ScramExchange : SaslExchange
             }
         }
 
-        return kept.ToString().Normalize(NormalizationForm.FormKC);
+        try
+        {
+            return kept.ToString().Normalize(NormalizationForm.FormKC);
+        }
+        catch (ArgumentException)
+        {
+            // Half a character, or something that is none. The server says whether it is right.
+            return kept.ToString();
+        }
     }
 }
