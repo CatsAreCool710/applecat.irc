@@ -365,6 +365,18 @@ public sealed class AuditTests
     }
 
     [Fact]
+    public void All_of_that_is_asked_through_ZNC_too()
+    {
+        var t = Tester.Ready("znc.in/self-message away-notify", "MONITOR=50 WHOX");
+        t.Do(t.Session.WatchFor(["bob"]));
+        t.Server(":s 730 me :bob!u@h", ":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":s 366 me #a :End", ":cat!u@h JOIN #a");
+        t.Do(t.Session.Tick());
+        Assert.Contains("WHO #a %tcuhnfar,717", t.Sent);
+        Assert.Contains("WHO cat %tna,718", t.Sent);
+        Assert.Contains("WHOIS bob", t.Sent);
+    }
+
+    [Fact]
     public void The_account_of_someone_who_joins_is_looked_up()
     {
         var t = Tester.Ready("", "WHOX");

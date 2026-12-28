@@ -297,7 +297,7 @@ public sealed record NetworkSettings
 
     /// <summary>
     /// How often to ask whether each of them who is online is away, with WHOIS, where the server
-    /// doesn't tell. Zero never asks. Nobody is asked about through ZNC.
+    /// doesn't tell. Zero never asks.
     /// </summary>
     public TimeSpan AskAboutFriendsEvery { get; init; } = TimeSpan.FromMinutes(5);
 

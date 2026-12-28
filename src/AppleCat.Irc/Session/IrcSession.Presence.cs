@@ -161,7 +161,7 @@ internal sealed partial class IrcSession
 
     /// <summary>
     /// Asks whether friends are away, where the server doesn't say so by itself. One at a time, as
-    /// servers slow down those who ask a lot. ZNC gives the answers to the user's other programs too.
+    /// servers slow down those who ask a lot.
     /// </summary>
     private void AskAboutFriendsIfDue()
     {
@@ -171,7 +171,7 @@ internal sealed partial class IrcSession
             _asking = null;
         }
 
-        if (!IsReady || every <= TimeSpan.Zero || _asking is not null || Bouncer == BouncerKind.Znc)
+        if (!IsReady || every <= TimeSpan.Zero || _asking is not null)
         {
             return;
         }
@@ -282,9 +282,8 @@ internal sealed partial class IrcSession
 
     private void AskWho(Channel channel)
     {
-        // Only worth it where the server then keeps us up to date. ZNC gives the answer to our
-        // other programs as well, and a big channel makes a big answer.
-        if ((Has("away-notify") || Has("account-notify")) && Bouncer != BouncerKind.Znc
+        // Only worth it where the server then keeps us up to date.
+        if ((Has("away-notify") || Has("account-notify"))
             && channel.Members.Count > 1 && channel.Members.Count <= _options.MostToAskAbout())
         {
             _askedWho[channel.Name] = true;
@@ -310,7 +309,7 @@ internal sealed partial class IrcSession
             _askedAccount.Clear();
         }
 
-        if (Rules.HasWhox && !Has("extended-join") && Bouncer != BouncerKind.Znc && _askedAccount.Count < _options.MostAccountsToAsk() && !_askedAccount.Contains(nick))
+        if (Rules.HasWhox && !Has("extended-join") && _askedAccount.Count < _options.MostAccountsToAsk() && !_askedAccount.Contains(nick))
         {
             _askedAccount[nick] = true;
             _askedAccountAt = _options.Clock.GetTimestamp();
