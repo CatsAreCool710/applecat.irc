@@ -28,6 +28,9 @@ using AppleCat.Irc.Text;
 
 namespace AppleCat.Irc;
 
+/// <summary>How many lines and bytes were received and sent.</summary>
+public readonly record struct IrcTraffic(long LinesReceived, long BytesReceived, long LinesSent, long BytesSent);
+
 /// <summary>
 /// A network we want to be on. Connects, logs in, joins channels, and does it again whenever the
 /// connection is lost, until told to stop.
@@ -84,6 +87,10 @@ public sealed class IrcNetwork : IAsyncDisposable
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
     private long _seenTicks;
+    private long _linesReceived;
+    private long _bytesReceived;
+    private long _linesSent;
+    private long _bytesSent;
     private ImmutableArray<string> _watchedFor = [];
     private bool _hasPlayed;
     private int _disposed;
@@ -139,6 +146,10 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>What the server says about itself.</summary>
     public ServerRules Rules { get; private set; } = ServerRules.Default;
+
+    /// <summary>What went over the connections of this network since it was made, without what encryption adds.</summary>
+    public IrcTraffic Traffic => new(
+        Interlocked.Read(ref _linesReceived), Interlocked.Read(ref _bytesReceived), Interlocked.Read(ref _linesSent), Interlocked.Read(ref _bytesSent));
 
     /// <summary>Report every line as a <see cref="RawLineEvent"/>, without passwords.</summary>
     public bool ReportsRawLines { get; set; }
@@ -1276,6 +1287,10 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         connection.LastHeardAt = _clock.GetTimestamp();
         connection.Session.Heard();
+        Interlocked.Increment(ref _linesReceived);
+
+        // The end of the line was taken off already.
+        Interlocked.Add(ref _bytesReceived, bytes.Length + 2);
         var line = TextEncodings.Decode(bytes, _settings.FallbackEncoding);
         if (ReportsRawLines)
         {
@@ -1306,6 +1321,9 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Written(Connection connection, OutgoingLine line)
     {
+        // The end of the last line is added where it is written.
+        Interlocked.Add(ref _linesSent, line.Lines.Length);
+        Interlocked.Add(ref _bytesSent, line.Bytes.Length + 2);
         if (ReportsRawLines)
         {
             foreach (var message in line.Lines)

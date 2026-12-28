@@ -508,6 +508,27 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Counts_what_went_over_the_connection()
+    {
+        await using var p = new Pretend();
+        Assert.Equal(default, p.Network.Traffic);
+        p.Network.ReportsRawLines = true;
+        p.Network.Connect();
+        await p.Arrive();
+
+        if (!p.Seen.OfType<RawLineEvent>().Any(l => l.Line == "CAP END"))
+        {
+            await p.Next<RawLineEvent>(l => l.Line == "CAP END");
+        }
+
+        var (sent, received) = (p.Seen.OfType<RawLineEvent>().Where(l => !l.IsFromServer).ToList(), p.Seen.OfType<RawLineEvent>().Where(l => l.IsFromServer).ToList());
+        var traffic = p.Network.Traffic;
+        Assert.Equal((received.Count, received.Sum(l => l.Line.Length + 2)), (traffic.LinesReceived, traffic.BytesReceived));
+        Assert.Equal((sent.Count, sent.Sum(l => l.Line.Length + 2)), (traffic.LinesSent, traffic.BytesSent));
+        Assert.True(sent.Count > 1 && received.Count > 1);
+    }
+
+    [Fact]
     public async Task Raw_lines_hide_secrets()
     {
         await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", ServerPassword = "hunter2" });
