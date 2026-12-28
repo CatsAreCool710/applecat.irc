@@ -71,7 +71,10 @@ public static class MessageSplitter
         {
             var opening = (start > 0 ? marks.AtStart : "") + (repeatsFormatting ? Opening(style, line[start]) : "");
             var used = encoding.GetByteCount(opening);
-            var most = used + encoding.GetByteCount(line.AsSpan(start)) <= maxBytes ? maxBytes : maxBytes - encoding.GetByteCount(marks.AtEnd);
+
+            // Each letter is at least a byte, so more of them than there is room for don't need counting.
+            var most = marks.AtEnd.Length == 0 || (line.Length - start <= maxBytes && used + encoding.GetByteCount(line.AsSpan(start)) <= maxBytes)
+                ? maxBytes : maxBytes - encoding.GetByteCount(marks.AtEnd);
             var end = start;
             var endStyle = style;
             int spaceEnd = 0;

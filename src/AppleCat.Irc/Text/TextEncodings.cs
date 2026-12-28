@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers;
 using System.Text;
 
 namespace AppleCat.Irc.Text;
@@ -43,9 +44,7 @@ public static class TextEncodings
     private const int MostInOldLine = 510;
 
     /// <summary>Whether this is the first part of a character, and not all of it.</summary>
-    private static bool IsBegun(ReadOnlySpan<byte> bytes) =>
-        bytes.Length < (bytes[0] switch { >= 0xC2 and < 0xE0 => 2, >= 0xE0 and < 0xF0 => 3, >= 0xF0 and < 0xF5 => 4, _ => 0 })
-        && !bytes[1..].ContainsAnyExceptInRange((byte)0x80, (byte)0xBF);
+    private static bool IsBegun(ReadOnlySpan<byte> bytes) => Rune.DecodeFromUtf8(bytes, out _, out _) == OperationStatus.NeedMoreData;
 
     /// <summary>Reads a line as UTF-8 if it is valid, and otherwise in the fallback.</summary>
     public static string Decode(ReadOnlySpan<byte> line, Encoding fallback)

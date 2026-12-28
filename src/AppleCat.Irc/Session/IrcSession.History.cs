@@ -33,6 +33,9 @@ internal sealed partial class IrcSession
     private readonly Queue<Question> _questions = new();
     private readonly NameMap<DateTimeOffset> _leftAt = new(CaseMapping.Rfc1459);
     private bool _isPlayed;
+
+    /// <summary>Where something was said that ZNC played after we connected.</summary>
+    private readonly HashSet<string> _played = new(StringComparer.Ordinal);
     private long _lastQuestionId;
     private bool _inHistory;
     private ImmutableArray<IrcEvent>.Builder? _gathering;
@@ -108,8 +111,9 @@ internal sealed partial class IrcSession
     {
         if (Has("znc.in/playback"))
         {
-            // It gives that moment too, which we have.
-            var from = since is { } time ? Seconds(time.AddMilliseconds(1)) : "0";
+            // It gives what came after that moment, and counts finer than the times it told us:
+            // from the very end of that millisecond, or what we have would come again.
+            var from = since is { } time ? Seconds(time) + "999" : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
 
             // ZNC answers this itself, and in order, so the answer means the playing is over.
@@ -125,6 +129,18 @@ internal sealed partial class IrcSession
 
     /// <summary>Has ZNC forget what was said, in one conversation or, with *, in all.</summary>
     public ImmutableArray<SessionEffect> ForgetPlayback(string conversation) => TellPlayback("CLEAR", conversation);
+
+    /// <summary>
+    /// Has ZNC forget what it has played, and no more than that. It doesn't play what was said in
+    /// detached channels, but would forget that too if told to forget everything.
+    /// </summary>
+    private void ForgetPlayed()
+    {
+        // It takes * and ? for any letters.
+        SendInGroups(_played.Where(p => !p.AsSpan().ContainsAny('*', '?', ',')).Distinct(Rules.CaseMapping), ",",
+            g => Send(SendPriority.Automatic, "ZNC", "*playback", "CLEAR", g));
+        _played.Clear();
+    }
 
     private ImmutableArray<SessionEffect> TellPlayback(string command, string conversation, params string[] rest)
     {
@@ -216,10 +232,26 @@ internal sealed partial class IrcSession
         }
     }
 
-    private void Answer(ImmutableArray<IrcEvent> events, bool isEnd, string? code = null, string detail = "")
+    private void Answer(ImmutableArray<IrcEvent> events, bool isEnd, string? code = null, string detail = "", HistoryPoint? newest = null)
     {
-        _effects.Add(new AnswerEffect(_questions.Dequeue().Id, events, isEnd, code, detail));
+        _effects.Add(new AnswerEffect(_questions.Dequeue().Id, events, isEnd, code, detail) { Newest = newest });
         AskNext();
+    }
+
+    /// <summary>The newest thing in a page of history that was itself asked for.</summary>
+    private HistoryPoint? NewestIn(OpenBatch batch)
+    {
+        HistoryPoint? newest = null;
+        foreach (var item in batch.Items)
+        {
+            var message = item as IrcMessage ?? ((OpenBatch)item).Opening;
+            var point = IsExtra(message) ? null
+                : item is OpenBatch inner && !message.Tags.ContainsKey("time") ? NewestIn(inner)
+                : new HistoryPoint(TimeOf(message), NullIfEmpty(message.Tags.GetValueOrDefault("msgid")));
+            newest = newest is null || point?.Time >= newest.Time ? point ?? newest : newest;
+        }
+
+        return newest;
     }
 
     /// <summary>The batch that answers the current request: this one, one inside it, or null when it is something else.</summary>

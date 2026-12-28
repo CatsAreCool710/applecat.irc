@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Threading.Channels;
+using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
 
 namespace AppleCat.Irc.Net;
@@ -97,6 +98,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
 
     /// <summary>The channels of the settings were joined, so new ones have to be joined at once.</summary>
     public bool HasJoined { get; set; }
+
+    /// <summary>What the queue still holds of how far conversations were read.</summary>
+    public List<(IrcMessage Message, string Conversation, DateTimeOffset UpTo)> ReadOnTheWay { get; } = [];
 
     /// <summary>Channels we asked to be let into, until we are out of them again.</summary>
     public List<string> Asked { get; } = [];

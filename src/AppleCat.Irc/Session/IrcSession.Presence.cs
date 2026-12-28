@@ -26,6 +26,7 @@ internal sealed partial class IrcSession
 {
     private const string WhoToken = "717";
     private const string AccountToken = "718";
+    private const string AccountFields = "%tna," + AccountToken;
     private const int MostWatched = 1000;
     private static readonly TimeSpan WhoisTimeout = TimeSpan.FromMinutes(1);
 
@@ -48,9 +49,13 @@ internal sealed partial class IrcSession
     private (string Nick, bool IsFirst)? _asking;
     private long _askingSince;
 
+    /// <summary>The question about them, while it still waits its turn. The time for an answer runs from when it left.</summary>
+    private IrcMessage? _askingLine;
+
     /// <summary>Those who joined and whose account we are asking for.</summary>
     private readonly NameMap<bool> _askedAccount = new(CaseMapping.Rfc1459);
     private long _askedAccountAt;
+    private int _accountsToSend;
     private bool _watchingIsStale;
 
     /// <summary>Sets whose coming and going to report, in place of any set before.</summary>
@@ -61,9 +66,14 @@ internal sealed partial class IrcSession
             CheckTarget(nick);
         }
 
+        // Of those who stay we know already whether they are away, and the server won't say it again.
+        foreach (var gone in _watchedFor.Except(nicks, Rules.CaseMapping))
+        {
+            _friends.Remove(gone);
+            _askedAbout.Remove(gone);
+        }
+
         _watchedFor = nicks;
-        _friends.Clear();
-        _askedAbout.Clear();
         UpdateWatching();
         return Take();
     }
@@ -166,7 +176,7 @@ internal sealed partial class IrcSession
     private void AskAboutFriendsIfDue()
     {
         var every = _options.AskAboutFriendsEvery();
-        if (_asking is not null && _options.Clock.GetElapsedTime(_askingSince) >= WhoisTimeout)
+        if (_asking is not null && _askingLine is null && _options.Clock.GetElapsedTime(_askingSince) >= WhoisTimeout)
         {
             _asking = null;
         }
@@ -176,22 +186,38 @@ internal sealed partial class IrcSession
             return;
         }
 
-        foreach (var nick in _watchedFor)
+        // Whoever waited longest comes first, or with many friends the last ones would never have a turn.
+        var due = _watchedFor
+            .Where(n => _online.TryGet(n, out var isOnline) && isOnline == true && !TellsAway(n))
+            .Select(n => (Nick: n, Waited: _askedAbout.TryGet(n, out var at) ? _options.Clock.GetElapsedTime(at) : TimeSpan.MaxValue))
+            .DefaultIfEmpty().MaxBy(f => f.Waited);
+        if (due.Nick is { } nick && due.Waited >= every)
         {
-            var wasAsked = _askedAbout.TryGet(nick, out var at);
-            if (_online.TryGet(nick, out var isOnline) && isOnline == true && !TellsAway(nick) && (!wasAsked || _options.Clock.GetElapsedTime(at) >= every))
-            {
-                _askedAbout[nick] = _askingSince = _options.Clock.GetTimestamp();
-                _asking = (nick, !wasAsked);
-                Send(SendPriority.Background, "WHOIS", nick);
-                return;
-            }
+            _askedAbout[nick] = _askingSince = _options.Clock.GetTimestamp();
+            _asking = (nick, due.Waited == TimeSpan.MaxValue);
+            _askingLine = new IrcMessage("WHOIS", nick);
+            _effects.Add(new SendEffect(_askingLine, SendPriority.Background));
+        }
+    }
+
+    /// <summary>What we asked by ourselves goes to the server now, after waiting its turn.</summary>
+    private void LeavingToAsk(ImmutableArray<IrcMessage> lines)
+    {
+        if (_askingLine is not null && lines.Any(l => ReferenceEquals(l, _askingLine)))
+        {
+            (_askingLine, _askingSince) = (null, _options.Clock.GetTimestamp());
+        }
+
+        if (_accountsToSend > 0 && lines is [{ Command: "WHO" } who] && who.Last == AccountFields)
+        {
+            _accountsToSend--;
+            _askedAccountAt = _options.Clock.GetTimestamp();
         }
     }
 
     /// <summary>Whether the server tells us when this friend goes away.</summary>
-    private bool TellsAway(string nick) => (Has("away-notify") && _users.Contains(nick))
-        || (Rules.HasMonitor && !_notWatched.Contains(nick) && (Has("extended-monitor") || Has(OldExtendedMonitor)));
+    private bool TellsAway(string nick) => Has("away-notify") && (_users.Contains(nick)
+        || (Rules.HasMonitor && !_notWatched.Contains(nick) && (Has("extended-monitor") || Has(OldExtendedMonitor))));
 
     private bool IsAsking(string nick) => _asking is { } its && Same(its.Nick, nick);
 
@@ -207,7 +233,11 @@ internal sealed partial class IrcSession
 
         var before = user.Info;
         user.Away = awayReason is null ? null
-            : user.Away is { } away ? away with { Reason = awayReason } : new AwayInfo(awayReason, time, IsExact: !isFirst);
+            : user.Away is { } away ? away with { Reason = awayReason }
+            : isFirst ? AwayAlreadyFor(nick, awayReason, time)
+
+            // Some time after we last asked, so it has been this long at least.
+            : new AwayInfo(awayReason, time, IsExact: false);
         if (user.Info != before)
         {
             Raise(new UserChangedEvent(before, user.Info, awayReason), time);
@@ -304,7 +334,7 @@ internal sealed partial class IrcSession
     /// </summary>
     private void AskAccount(string nick)
     {
-        if (_askedAccount.Count > 0 && _options.Clock.GetElapsedTime(_askedAccountAt) >= WhoisTimeout)
+        if (_askedAccount.Count > 0 && _accountsToSend == 0 && _options.Clock.GetElapsedTime(_askedAccountAt) >= WhoisTimeout)
         {
             _askedAccount.Clear();
         }
@@ -313,7 +343,8 @@ internal sealed partial class IrcSession
         {
             _askedAccount[nick] = true;
             _askedAccountAt = _options.Clock.GetTimestamp();
-            Send(SendPriority.Background, "WHO", nick, "%tna," + AccountToken);
+            _accountsToSend++;
+            Send(SendPriority.Background, "WHO", nick, AccountFields);
         }
     }
 
@@ -349,7 +380,7 @@ internal sealed partial class IrcSession
         {
             user.Name = code == "354" ? message[3] : message[2];
             user.Host = code == "354" ? message[4] : message[3];
-            user.Away = flags.StartsWith('G') ? user.Away ?? new AwayInfo(null, ServerTime, IsExact: false) : null;
+            user.Away = flags.StartsWith('G') ? user.Away ?? AwayAlreadyFor(nick, null, ServerTime) : null;
             user.IsServerOperator = flags.Contains('*', StringComparison.Ordinal);
             user.IsBot = Rules.BotMode is { } bot && flags.Contains(bot, StringComparison.Ordinal);
             user.Account = code == "354" ? (message[7] is "0" or "*" or "" ? null : message[7]) : user.Account;

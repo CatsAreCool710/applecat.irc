@@ -225,6 +225,13 @@ public sealed record NetworkSettings
     /// </summary>
     public DateTimeOffset? SeenUpTo { get; init; }
 
+    /// <summary>
+    /// Who was away as the program last ran, from <see cref="IrcNetwork.WhoIsAwayAsync"/>. No server
+    /// says how long someone has been away, so for those who still are it counts on from there, when
+    /// that was within the last ten minutes. The network does this itself between connections.
+    /// </summary>
+    public AwayMemory? AwayBefore { get; init; }
+
     /// <summary>How much of what a bouncer kept to ask for on connecting. ZNC needs its playback module for this.</summary>
     public PlaybackRange Playback { get; init; } = PlaybackRange.Missed;
 
@@ -254,6 +261,12 @@ public sealed record NetworkSettings
 
     /// <summary>Lines of raw IRC to send once in, before joining channels.</summary>
     public ImmutableArray<string> CommandsOnConnect { get; init; } = [];
+
+    /// <summary>
+    /// The service to log in with, where its name isn't one that programs know, such as Accounts.
+    /// What is told to it is kept as secret as what is told to NickServ.
+    /// </summary>
+    public string? LoginService { get; init; }
 
     /// <summary>A proxy to go through.</summary>
     public ProxySettings? Proxy { get; init; }

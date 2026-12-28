@@ -30,7 +30,7 @@ Good to know:
 - **Your own messages** come back as a `MessageEvent` with the number `SayAsync` returned, or as a `SendFailedEvent`. Until then a `MessageQueuedEvent` stands for them.
 - **`IsHistory`** marks anything replayed. Show it, but never alert, answer or act on it.
 - **Replayed messages can repeat ones you have.** Compare message IDs. Where there are none, compare time, sender and text. Two lines with different IDs are different, even with the same text.
-- **Paging through history:** go on from the oldest or newest event of any kind, not only messages, and stop at `IsEnd`. A page can be all joins, and a short page isn't the last.
+- **Paging through history:** go on forward from `HistoryPage.Newest`, not from the events, and stop at `IsEnd`. A page can be all joins or have nothing to show, and a short page isn't the last.
 - **Clocks differ,** so count from the times on events, never from the computer's own clock.
 - **`QuitEvent.IsNetsplit`** can be a guess from the reason, which people can imitate. Use it for wording only.
 - **`CapabilitiesChangedEvent`** says what the server can do, such as `draft/chathistory` for `GetHistoryAsync`. Asking for something it can't do throws `RequestFailedException`.

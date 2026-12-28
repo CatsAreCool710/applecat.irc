@@ -135,6 +135,7 @@ internal sealed partial class IrcSession
             sending.WrittenAt = _options.Clock.GetTimestamp();
         }
 
+        LeavingToAsk(lines);
         if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
         {
             question.LeftAt = _options.Clock.GetTimestamp();
@@ -274,15 +275,22 @@ internal sealed partial class IrcSession
             (text, isEncrypted) = (said, true);
         }
 
+        if (conversation is not null && !_isPlayed && _options.ClearsPlayback)
+        {
+            _played.Add(conversation);
+        }
+
         long? sendId = null;
         if (isOwn)
         {
-            if (!context.InHistory && !_inHistory)
+            // Who we were then says nothing about now, and it is no answer to what we just sent.
+            var isPast = context.InHistory || _inHistory || IsOld(message, time);
+            if (!isPast)
             {
                 (_user, _host) = (source.User ?? _user, source.Host ?? _host);
             }
 
-            if (!context.InHistory && !Confirm(LabelOf(message, context), message[0], text, kind, out sendId))
+            if (!isPast && !Confirm(LabelOf(message, context), message[0], text, kind, out sendId))
             {
                 return;
             }

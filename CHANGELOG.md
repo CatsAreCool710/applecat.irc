@@ -6,6 +6,23 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- Letters of every script have two cases where the server says so (`UTF8MAPPING`), and an accent can be written as one letter or two. A message to an encrypted channel whose name was typed in another case went out as it is.
+- A server without encryption, where the network's first one has it, gets no channel keys and nothing that is for the login service, whatever its name (`NetworkSettings.LoginService`). That service's lines are hidden in raw lines too.
+- A key for a channel of another network's server doesn't go to the one that we are still connected to.
+- ZNC is told to forget only what it has played. What was said in detached channels was lost.
+- A changed or removed channel key in the settings is the one that is used from then on.
+- A channel that we were leaving as the connection broke isn't joined again.
+- How long someone has been away goes on after a short break in place of starting over, and `NetworkSettings.AwayBefore` does the same when the program starts again. Friends who are asked about now and then are away for that long at least.
+- `HistoryPage.Newest` says how far a page goes. A page with nothing to show in it could hide what came after it.
+- Lines that are too long for the server are refused in place of being cut there. Long messages sent as one keep to the server's most bytes.
+- Every friend has a turn when there are many to ask about, and changing the list doesn't forget what is known of the others. Friends are asked about where the server tells of others who go away, but not of them.
+- The time for an answer to a question about someone starts when the question left.
+- Ergo's words for coming back too often are known, and a time that a server gives is kept to, up to 15 minutes.
+- Direct transfers: a file of unknown size is only complete when the other side ends it, and a part that arrived isn't taken for all of it.
+- How far conversations were read is told again when it never left.
+- After logging out, or into another account through the services, a file isn't sent with the earlier login.
+- What `UnwantedCapabilities` says now counts for the connection there is.
+- Very long texts are split at once. It took minutes.
 - A server that refuses us (its password, a login, a certificate, a ban) is no longer the end while the network has other servers: each is tried once. `Connect` then begins with the first one again, in place of the one that refused last.
 - Commands with a password in them, such as those for NickServ, don't go to another server without encryption when the network's first one has it. `LineSkippedEvent.IsOurs` tells that the line was one of ours, and `IrcNetwork.IsLessPrivate` that it is such a server. Fresh passwords follow the same rules as those in the settings.
 - A message to a friend who had just left is told as not delivered, also while we asked about them by ourselves.

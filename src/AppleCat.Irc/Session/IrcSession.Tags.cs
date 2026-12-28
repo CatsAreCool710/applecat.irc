@@ -77,7 +77,7 @@ internal sealed partial class IrcSession
             throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass that on.");
         }
 
-        _effects.Add(new SendEffect(new IrcMessage("TAGMSG", target).WithTag("+" + name, value), SendPriority.Background));
+        _effects.Add(new SendEffect(NotTooLong(new IrcMessage("TAGMSG", target).WithTag("+" + name, value)), SendPriority.Background));
         return Take();
     }
 
@@ -97,8 +97,18 @@ internal sealed partial class IrcSession
             message = message.WithTag("+" + OldUnreact, reaction);
         }
 
-        _effects.Add(new SendEffect(message, SendPriority.User));
+        _effects.Add(new SendEffect(NotTooLong(message), SendPriority.User));
         return Take();
+    }
+
+    /// <summary>Servers take so many bytes of tags from a client, with the @ and the space around them.</summary>
+    private const int MostTagBytes = 4096;
+
+    private static IrcMessage NotTooLong(IrcMessage message)
+    {
+        var line = message.ToLine();
+        return TextEncodings.Utf8.GetByteCount(line.AsSpan(0, line.IndexOf(' ', StringComparison.Ordinal) + 1)) <= MostTagBytes ? message
+            : throw new RequestFailedException("TOO_LONG", "That is too long for the server.");
     }
 
     private const string OldUnreact = "draft/react-removed";
@@ -150,11 +160,18 @@ internal sealed partial class IrcSession
         var messages = new List<(string, ImmutableArray<IrcMessage>)>();
         for (var start = 0; start < pieces.Count;)
         {
-            var bytes = 0;
+            // The end of a line counts as one byte, where the next piece doesn't go on with the same line.
+            var bytes = 0L;
             var count = 0;
-            while (start + count < pieces.Count && count < mostLines
-                && (bytes += Encoding.GetByteCount(pieces[start + count].Text) + 1) <= mostBytes + 1)
+            while (start + count < pieces.Count && count < mostLines)
             {
+                var (piece, continues) = pieces[start + count];
+                bytes += Encoding.GetByteCount(piece) + (count > 0 && !continues ? 1 : 0);
+                if (count > 0 && bytes > mostBytes)
+                {
+                    break;
+                }
+
                 count++;
             }
 

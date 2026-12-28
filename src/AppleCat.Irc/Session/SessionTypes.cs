@@ -78,6 +78,9 @@ internal sealed class SessionOptions
     /// <summary>See <see cref="Net.NetworkSettings.MostToAskAbout"/>.</summary>
     public Func<int> MostToAskAbout { get; init; } = () => 1000;
 
+    /// <summary>Who was away as an earlier connection ended, see <see cref="Net.NetworkSettings.AwayBefore"/>.</summary>
+    public AwayMemory? AwayBefore { get; init; }
+
     /// <summary>See <see cref="Net.NetworkSettings.MostAccountsToAsk"/>.</summary>
     public Func<int> MostAccountsToAsk { get; init; } = () => 10;
 

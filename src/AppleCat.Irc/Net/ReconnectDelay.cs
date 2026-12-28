@@ -15,10 +15,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace AppleCat.Irc.Net;
 
 /// <summary>How long to wait before connecting again: longer each time, and never quite the same.</summary>
-internal sealed class ReconnectDelay(Random random)
+internal sealed partial class ReconnectDelay(Random random)
 {
     private static readonly TimeSpan Enough = TimeSpan.FromMinutes(5);
 
@@ -64,6 +67,31 @@ internal sealed class ReconnectDelay(Random random)
             Attempts = _breaks++;
         }
     }
+
+    /// <summary>
+    /// How long a server wants us to stay away at least, or null when it didn't complain that we
+    /// come back too often.
+    /// </summary>
+    public static TimeSpan? AskedFor(string reason)
+    {
+        if (Stated().Match(reason) is { Success: true } stated)
+        {
+            var most = TimeSpan.FromMinutes(15);
+            var time = stated.Groups[2].Value[0] is 'm' or 'M' ? TimeSpan.FromMinutes(int.Parse(stated.Groups[1].Value, CultureInfo.InvariantCulture))
+                : TimeSpan.FromSeconds(int.Parse(stated.Groups[1].Value, CultureInfo.InvariantCulture));
+            return time < most ? time : most;
+        }
+
+        return TooOften().IsMatch(reason) ? TimeSpan.Zero : null;
+    }
+
+    // Such as "Trying to reconnect too fast", "Throttled", and Ergo's "You have attempted to
+    // connect too many times within a short duration. Wait a while, and you will be able to connect".
+    [GeneratedRegex("throttl|too fast|too many times|wait a (?:while|few|moment|minute)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TooOften();
+
+    [GeneratedRegex(@"\b(?:wait|again in|again after|reconnect in)\b[^0-9]{0,30}([0-9]{1,4}) *(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Stated();
 
     public void Reset() => (Attempts, _breaks) = (0, 0);
 }

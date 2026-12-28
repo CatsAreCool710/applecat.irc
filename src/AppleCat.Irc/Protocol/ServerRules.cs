@@ -32,7 +32,9 @@ public sealed partial class ServerRules
     private ServerRules(ImmutableDictionary<string, string> tokens)
     {
         _tokens = tokens;
-        CaseMapping = CaseMapping.FromName(Text("CASEMAPPING", "rfc1459"));
+
+        // Ergo has it that way: for programs that don't know better, only A to Z have two cases.
+        CaseMapping = tokens.ContainsKey("UTF8MAPPING") ? CaseMapping.Unicode : CaseMapping.FromName(Text("CASEMAPPING", "rfc1459"));
         ChannelTypes = Text("CHANTYPES", "#&");
         (StatusModes, StatusSymbols) = ParsePrefix(Text("PREFIX", "(ov)@+"));
         var kinds = Text("CHANMODES", "beI,k,l,imnpst").Split(',');

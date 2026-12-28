@@ -52,6 +52,7 @@ internal sealed partial class IrcSession
         _options = options;
         _details = options.Login;
         _serverPassword = options.ServerPassword;
+        _unwanted = options.UnwantedCapabilities;
         Nick = options.Nick;
         _wantedNick = options.Nick;
     }
@@ -260,7 +261,7 @@ internal sealed partial class IrcSession
                     Raise(new PlaybackEndedEvent(), time);
                     if (_options.ClearsPlayback)
                     {
-                        Send(SendPriority.Automatic, "ZNC", "*playback", "CLEAR", "*");
+                        ForgetPlayed();
                     }
                 }
 
@@ -506,6 +507,7 @@ internal sealed partial class IrcSession
 
         var question = _questions.Peek();
         var isEnd = !answer.Items.Any(i => i is not IrcMessage m || !IsExtra(m)) || answer.Opening.Tags.ContainsKey("draft/chathistory-end");
+        var newest = NewestIn(answer);
         var gathered = _gathering = ImmutableArray.CreateBuilder<IrcEvent>();
         try
         {
@@ -519,7 +521,7 @@ internal sealed partial class IrcSession
         // A refusal inside it has answered already, and then the next one isn't this batch's to answer.
         if (_questions.TryPeek(out var same) && ReferenceEquals(same, question))
         {
-            Answer(gathered.ToImmutable(), isEnd);
+            Answer(gathered.ToImmutable(), isEnd, newest: newest);
         }
     }
 

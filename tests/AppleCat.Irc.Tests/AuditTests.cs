@@ -352,16 +352,17 @@ public sealed class AuditTests
     }
 
     [Theory]
-    [InlineData("extended-monitor", "MONITOR=50")]
-    [InlineData("draft/extended-monitor", "MONITOR=50")]
-    public void Friends_are_not_asked_about_where_the_server_tells(string capabilities, string rules)
+    [InlineData("extended-monitor away-notify", true)]
+    [InlineData("draft/extended-monitor away-notify", true)]
+    [InlineData("extended-monitor", false)]
+    public void Friends_are_not_asked_about_where_the_server_tells(string capabilities, bool tells)
     {
-        var t = Tester.Ready(capabilities, rules);
+        var t = Tester.Ready(capabilities, "MONITOR=50");
         t.Do(t.Session.WatchFor(["ann"]));
         t.Server(":s 730 me :ann!u@h");
         t.Clear();
         t.Do(t.Session.Tick());
-        Assert.Empty(t.Sent);
+        Assert.Equal(tells ? [] : ["WHOIS ann"], t.Sent);
     }
 
     [Fact]
@@ -678,11 +679,7 @@ public sealed class AuditTests
         server.Send([.. Enumerable.Range(0, 60_000).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
 
         // Some of it has arrived, and nobody reads it, so the flood is still going on.
-        for (var i = 0; i < 6000 && p.Network.Events.Count == 0; i++)
-        {
-            await Task.Delay(5, Stop);
-        }
-
+        await p.Next<MessageEvent>();
         Assert.NotEqual(0, server.Unread);
         await p.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Stop);
     }

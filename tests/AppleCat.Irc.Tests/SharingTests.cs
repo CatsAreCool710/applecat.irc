@@ -58,7 +58,7 @@ public sealed class SharingTests
     }
 
     [Theory]
-    [InlineData(PlaybackRange.Missed, "100.001")]
+    [InlineData(PlaybackRange.Missed, "100.000999")]
     [InlineData(PlaybackRange.Everything, "0")]
     [InlineData(PlaybackRange.None, null)]
     public async Task Asks_znc_for_as_much_as_is_wanted(PlaybackRange range, string? from)
@@ -85,8 +85,12 @@ public sealed class SharingTests
         }
 
         Assert.Equal($"ZNC *playback PLAY * {from}", await server.Expect("ZNC"));
-        server.Send(":s PONG s applecat-played");
-        Assert.Equal("ZNC *playback CLEAR *", await server.Expect("ZNC"));
+
+        // Only what was played: what was said in detached channels isn't, and would be lost.
+        server.Send(
+            ":s BATCH +1 znc.in/playback #a", "@batch=1 :ann!u@h PRIVMSG #a :one", "@batch=1 :ann!u@h PRIVMSG #A :two", ":s BATCH -1",
+            ":s BATCH +2 znc.in/playback ann", "@batch=2 :ann!u@h PRIVMSG me :three", ":s BATCH -2", ":s PONG s applecat-played");
+        Assert.Equal("ZNC *playback CLEAR #a,ann", await server.Expect("ZNC"));
     }
 
     [Fact]

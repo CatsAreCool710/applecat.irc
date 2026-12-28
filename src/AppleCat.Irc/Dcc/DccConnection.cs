@@ -267,24 +267,21 @@ public static class DccConnection
             throw new IOException("They closed the connection before the end.");
         }
 
-        if (size is null && total >= most && await HasMoreAsync(connection, limit).ConfigureAwait(false))
+        if (size is null && total >= most)
         {
-            throw new IOException("It is bigger than what is accepted when no size is given.");
-        }
-    }
-
-    /// <summary>Whether anything comes before they close the connection.</summary>
-    private static async Task<bool> HasMoreAsync(Stream connection, CancellationTokenSource limit)
-    {
-        try
-        {
-            limit.CancelAfter(TimeSpan.FromSeconds(30));
-            return await connection.ReadAsync(new byte[1], limit.Token).ConfigureAwait(false) > 0;
-        }
-        catch (Exception e) when (e is IOException or OperationCanceledException)
-        {
-            // Nothing did.
-            return false;
+            // Only their closing it says that this was all.
+            try
+            {
+                limit.CancelAfter(TimeSpan.FromSeconds(30));
+                if (await connection.ReadAsync(new byte[1], limit.Token).ConfigureAwait(false) > 0)
+                {
+                    throw new IOException("It is bigger than what is accepted when no size is given.");
+                }
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                throw new IOException("They never said that this was all, and no more is accepted when no size is given.");
+            }
         }
     }
 
@@ -299,7 +296,7 @@ public static class DccConnection
         ArgumentNullException.ThrowIfNull(file);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var size = file.Length;
-        var arrived = new Arrivals(size);
+        var arrived = new Arrivals(file.Position, size);
         var listening = arrived.ListenAsync(connection, limit);
         var total = file.Position;
         var buffer = new byte[BlockSize];
@@ -314,8 +311,9 @@ public static class DccConnection
                 }
 
                 limit.CancelAfter(Patience);
-                await connection.WriteAsync(buffer.AsMemory(0, count), limit.Token).ConfigureAwait(false);
                 total += count;
+                arrived.Sent = total;
+                await connection.WriteAsync(buffer.AsMemory(0, count), limit.Token).ConfigureAwait(false);
                 progress?.Invoke(total);
             }
 
@@ -361,10 +359,17 @@ public static class DccConnection
         }
     }
 
-    /// <summary>What the receiver says about how much it has.</summary>
-    private sealed class Arrivals(long size)
+    /// <summary>
+    /// What the receiver says about how much it has. That is four bytes each time, or eight for
+    /// big files, and some clients send the four the other way around. The same bytes can mean a
+    /// little in one way and everything in another, so each way counts by itself, until it says
+    /// less than before or more than was sent.
+    /// </summary>
+    private sealed class Arrivals(long start, long size)
     {
-        private readonly uint _goal = unchecked((uint)size);
+        private readonly long[] _told = [start, start, start];
+        private readonly bool[] _fits = [true, true, true];
+        private long _sent = start;
         private volatile bool _isEverything;
         private volatile bool _hasHeard;
         private volatile bool _isAllSent;
@@ -373,6 +378,12 @@ public static class DccConnection
 
         public bool HasHeard => _hasHeard;
 
+        /// <summary>How far we are, set before it goes out.</summary>
+        public long Sent
+        {
+            set => Interlocked.Exchange(ref _sent, value);
+        }
+
         public bool IsAllSent
         {
             set => _isAllSent = value;
@@ -380,9 +391,8 @@ public static class DccConnection
 
         public async Task ListenAsync(Stream connection, CancellationTokenSource limit)
         {
-            // Eight bytes are two times four, of which the second says enough. Some clients send
-            // the bytes the other way around.
             var told = new byte[4];
+            uint? half = null;
             while (true)
             {
                 try
@@ -395,7 +405,19 @@ public static class DccConnection
                 }
 
                 _hasHeard = true;
-                _isEverything = BinaryPrimitives.ReadUInt32BigEndian(told) == _goal || BinaryPrimitives.ReadUInt32LittleEndian(told) == _goal;
+                var four = BinaryPrimitives.ReadUInt32BigEndian(told);
+                Take(0, After(_told[0], four));
+                Take(2, After(_told[2], BinaryPrimitives.ReadUInt32LittleEndian(told)));
+                if (half is { } first)
+                {
+                    Take(1, unchecked((long)(((ulong)first << 32) | four)));
+                }
+
+                half = half is null ? four : null;
+
+                // The first that fits is the one that the protocol has.
+                var way = Array.IndexOf(_fits, true);
+                _isEverything = way >= 0 && _told[way] == size;
                 if (_isAllSent)
                 {
                     if (_isEverything)
@@ -405,6 +427,25 @@ public static class DccConnection
 
                     limit.CancelAfter(Patience);
                 }
+            }
+        }
+
+        /// <summary>Four bytes start again at 0 past 4 GB.</summary>
+        private static long After(long before, uint told)
+        {
+            var total = (before & ~(long)uint.MaxValue) | told;
+            return total < before ? total + uint.MaxValue + 1 : total;
+        }
+
+        private void Take(int way, long total)
+        {
+            if (total < _told[way] || total > Interlocked.Read(ref _sent))
+            {
+                _fits[way] = false;
+            }
+            else
+            {
+                _told[way] = total;
             }
         }
     }

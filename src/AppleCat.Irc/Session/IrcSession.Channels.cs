@@ -421,9 +421,28 @@ internal sealed partial class IrcSession
     private void ChangedAway(IrcSource source, string reason, DateTimeOffset time) => Change(
         source,
         u => u.Away = reason.Length == 0 ? null
-            : u.Away is { } away ? away with { Reason = reason } : new AwayInfo(reason, time, time - u.SeenAt > AwayAlready),
+            : u.Away is { } away ? away with { Reason = reason }
+            : time - u.SeenAt > AwayAlready ? new AwayInfo(reason, time, IsExact: true) : AwayAlreadyFor(u.Nick, reason, time),
         reason.Length > 0 ? reason : null,
         time);
+
+    private static readonly TimeSpan CountsOnWithin = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Someone was away before we heard of it. Where they were so a short while ago too, on the
+    /// connection before this one, it counts on from there and doesn't start over.
+    /// </summary>
+    private AwayInfo AwayAlreadyFor(string nick, string? reason, DateTimeOffset time)
+    {
+        var before = _options.AwayBefore is { } memory && Now - memory.At <= CountsOnWithin && Now >= memory.At
+            ? memory.People.FirstOrDefault(p => Same(p.Key, nick)).Value : null;
+        return before is not null && before.Since < time && (reason is null || before.Reason is null || reason == before.Reason)
+            ? new AwayInfo(reason ?? before.Reason, before.Since, IsExact: false) : new AwayInfo(reason, time, IsExact: false);
+    }
+
+    /// <summary>Who is away now, for the next connection to know.</summary>
+    public AwayMemory WhoIsAway() => new(Now, _friends.Concat(_users).Where(u => u.Value.Away is not null)
+        .GroupBy(u => u.Value.Nick, StringComparer.Ordinal).ToImmutableDictionary(g => g.Key, g => g.Last().Value.Away!, StringComparer.Ordinal));
 
     /// <summary>Someone we wrote to or asked about is away. Gives what is known of it.</summary>
     private AwayInfo ToldAway(string nick, string reason, DateTimeOffset time)
@@ -432,7 +451,7 @@ internal sealed partial class IrcSession
         {
             // Without away-notify nobody would tell us when they are back.
             var before = user.Info;
-            user.Away = user.Away is { } away ? away with { Reason = reason } : new AwayInfo(reason, time, IsExact: false);
+            user.Away = user.Away is { } away ? away with { Reason = reason } : AwayAlreadyFor(nick, reason, time);
             if (user.Info != before)
             {
                 Raise(new UserChangedEvent(before, user.Info, reason), time);

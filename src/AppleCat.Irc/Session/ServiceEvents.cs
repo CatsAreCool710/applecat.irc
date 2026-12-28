@@ -157,10 +157,17 @@ public sealed record HistoryPoint(DateTimeOffset Time, string? MessageId = null)
 
 /// <summary>
 /// A piece of history. It can hold joins and the like as well as messages. A short one isn't
-/// the last one: only <paramref name="IsEnd"/> says that. To go on from where it ends, leave out
-/// what <see cref="IrcEvent.IsAside"/> marks.
+/// the last one: only <paramref name="IsEnd"/> says that. To go on from where it ends, use
+/// <see cref="Newest"/> and not the events.
 /// </summary>
-public sealed record HistoryPage(ImmutableArray<IrcEvent> Events, bool IsEnd);
+public sealed record HistoryPage(ImmutableArray<IrcEvent> Events, bool IsEnd)
+{
+    /// <summary>
+    /// How far the page goes, also where that is something that says nothing to anyone. Null for a
+    /// page without anything. What <see cref="IrcEvent.IsAside"/> marks doesn't count.
+    /// </summary>
+    public HistoryPoint? Newest { get; init; }
+}
 
 /// <summary>A conversation the server has history of, and the time of its newest message.</summary>
 public sealed record ConversationInfo(string Conversation, DateTimeOffset LastMessageAt);
@@ -180,4 +187,8 @@ internal sealed record ConversationFoundEvent(string Conversation) : IrcEvent;
 
 /// <summary>The answer to a request made with <c>Ask</c>. A code means it failed.</summary>
 internal sealed record AnswerEffect(long Id, ImmutableArray<IrcEvent> Events, bool IsEnd, string? Code = null, string Detail = "")
-    : SessionEffect;
+    : SessionEffect
+{
+    /// <summary>The newest of what the server sent for it, whether or not that became an event.</summary>
+    public HistoryPoint? Newest { get; init; }
+}

@@ -53,7 +53,7 @@ public enum DisconnectReason
     /// <summary>The proxy failed. We never go round it.</summary>
     ProxyFailed,
 
-    /// <summary>The server's certificate wasn't acceptable. Needs a decision, so there are no more tries.</summary>
+    /// <summary>The server's certificate wasn't acceptable. Needs a decision, so there are no more tries there.</summary>
     CertificateRefused,
 
     /// <summary>Encryption couldn't be set up.</summary>
@@ -65,19 +65,19 @@ public enum DisconnectReason
     /// <summary>The server stopped answering.</summary>
     TimedOut,
 
-    /// <summary>The account couldn't be logged in to. No more tries: repeating a wrong password gets people banned.</summary>
+    /// <summary>The account couldn't be logged in to. No more tries there: repeating a wrong password gets people banned.</summary>
     LoginFailed,
 
     /// <summary>The server has no logins right now, as when its services are away. Worth trying again.</summary>
     LoginUnavailable,
 
-    /// <summary>The server's own password was wrong or missing. No more tries.</summary>
+    /// <summary>The server's own password was wrong or missing. No more tries there.</summary>
     ServerPasswordRefused,
 
-    /// <summary>We aren't welcome. No more tries.</summary>
+    /// <summary>We aren't welcome. No more tries there.</summary>
     Banned,
 
-    /// <summary>Every nick was refused. No more tries.</summary>
+    /// <summary>Every nick was refused. No more tries there.</summary>
     NoNickAccepted,
 
     /// <summary>A mistake in this library.</summary>
@@ -89,7 +89,8 @@ public sealed record ConnectionStateEvent(ConnectionState State) : IrcEvent;
 
 /// <summary>
 /// A connection ended or couldn't be opened. <paramref name="RetryIn"/> is how long until the
-/// next try, or null for none. <paramref name="Certificate"/> is set when that was the trouble.
+/// next try, or null for none. A server that refused us isn't tried again, but others of the network
+/// are, so only that says whether it is over. <paramref name="Certificate"/> is set when that was the trouble.
 /// </summary>
 public sealed record DisconnectedEvent(
     DisconnectReason Reason, string Detail, TimeSpan? RetryIn, CertificateRefusedException? Certificate) : IrcEvent

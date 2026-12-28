@@ -81,6 +81,17 @@ internal sealed partial class IrcSession
     /// <summary>What the server let us in with last, or null when it hasn't.</summary>
     public LoginDetails? ProvenLogin { get; private set; }
 
+    /// <summary>We were logged out since, or are in another account, so that login isn't ours to use any more.</summary>
+    public bool IsLoginOver => ProvenLogin is null ? _account is { } other && _details is { } own && !own.Account.Equals(other, StringComparison.OrdinalIgnoreCase)
+        : _account != _provenAccount;
+
+    private string? _provenAccount;
+
+    /// <summary>Capabilities that the user doesn't want from now on, also when the server offers them later.</summary>
+    public void DoWithout(ImmutableArray<string> capabilities) => _unwanted = capabilities;
+
+    private ImmutableArray<string> _unwanted;
+
     /// <summary>What the user told the server to stop using on this connection.</summary>
     private readonly HashSet<string> _turnedOff = new(StringComparer.OrdinalIgnoreCase);
     private SaslExchange? _login;
@@ -295,7 +306,7 @@ internal sealed partial class IrcSession
                 _refused.Remove(name);
             }
 
-            if (name is not ("sts" or "sasl") && _options.UnwantedCapabilities.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (name is not ("sts" or "sasl") && _unwanted.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -378,7 +389,7 @@ internal sealed partial class IrcSession
             wanted.RemoveAll(c => c.StartsWith("znc.in/", StringComparison.Ordinal));
         }
 
-        wanted.RemoveAll(c => _turnedOff.Contains(c) || _requests.Any(r => r.Contains(c)));
+        wanted.RemoveAll(c => _turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)) || _requests.Any(r => r.Contains(c)));
 
         // Short enough for any server's line, with room for its answer's longer start.
         List<string> request = [];
@@ -662,7 +673,7 @@ internal sealed partial class IrcSession
         }
 
         ProvenLogin = _details;
-        SetOwnAccount(_loggedInAs ?? _details!.Account, time);
+        SetOwnAccount(_provenAccount = _loggedInAs ?? _details!.Account, time);
         AnswerLogin();
         EndNegotiationIfDone(time);
     }

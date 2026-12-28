@@ -70,6 +70,9 @@ public sealed record UserInfo(
 /// </summary>
 public sealed record AwayInfo(string? Reason, DateTimeOffset Since, bool IsExact);
 
+/// <summary>Who was away at some moment, by nick, and when that was. The times in it are the server's.</summary>
+public sealed record AwayMemory(DateTimeOffset At, ImmutableDictionary<string, AwayInfo> People);
+
 /// <summary>A person in a channel. <paramref name="Status"/> holds their symbols, highest first, such as "@+".</summary>
 public sealed record ChannelMember(UserInfo User, string Status);
 

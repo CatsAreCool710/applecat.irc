@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 
 namespace AppleCat.Irc.Protocol;
@@ -26,8 +27,18 @@ public static partial class LineRedactor
     private const string Hidden = "[hidden]";
 
     /// <summary>The line, with anything secret replaced.</summary>
-    public static string Redact(string line)
+    public static string Redact(string line) => Redact(line, null);
+
+    /// <summary>The same, where one more service has passwords told to it, whatever its name.</summary>
+    public static string Redact(string line, string? service)
     {
+        if (service is not null && TellsTo(line, service, out var message))
+        {
+            var start = $"{message.Command} {message[0]} ";
+            var at = line.IndexOf(start, StringComparison.Ordinal);
+            return (at < 0 ? start : line[..(at + start.Length)]) + Hidden;
+        }
+
         line = ServerSecret().Replace(line, "$1" + Hidden);
         line = ServiceSecret().Replace(line, "$1" + Hidden);
         if (Bouncer().Match(line) is { Success: true } bouncer)
@@ -41,7 +52,7 @@ public static partial class LineRedactor
 
     /// <summary>
     /// The text of a message to a service or bouncer, without the password that it holds. Anything
-    /// else comes back as it is. This keeps more than <see cref="Redact"/>, for showing people what they sent.
+    /// else comes back as it is. This keeps more than <see cref="Redact(string)"/>, for showing people what they sent.
     /// </summary>
     public static string RedactMessage(string target, string text)
     {
@@ -51,9 +62,17 @@ public static partial class LineRedactor
     }
 
     /// <summary>Whether a line holds a password or a channel's key, so that it shouldn't be kept or shown.</summary>
-    public static bool HasSecret(string line)
+    public static bool HasSecret(string line) => HasSecret(line, null);
+
+    /// <summary>The same, where one more service has passwords told to it, whatever its name.</summary>
+    public static bool HasSecret(string line, string? service)
     {
         ArgumentNullException.ThrowIfNull(line);
+        if (service is not null && TellsTo(line, service, out var told))
+        {
+            return Told().IsMatch(told.Last);
+        }
+
         return IrcMessage.TryParse(line, out var message) && message switch
         {
             { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 } => RedactMessage(message[0], message.Last) != message.Last,
@@ -61,6 +80,10 @@ public static partial class LineRedactor
             _ => Redact(line) != line,
         };
     }
+
+    private static bool TellsTo(string line, string service, [NotNullWhen(true)] out IrcMessage? message) =>
+        IrcMessage.TryParse(line, out message) && message is { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 }
+        && message[0].Split(',').Any(to => to.Split('@')[0].Equals(service.Split('@')[0], StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Whether a name is that of a service or of a bouncer's module, such as NickServ, Q or *status.</summary>
     public static bool IsService(string name)
