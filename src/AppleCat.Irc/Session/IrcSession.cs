@@ -143,7 +143,7 @@ internal sealed partial class IrcSession
 
     private void Raise(IrcEvent happened, DateTimeOffset time, bool isHistory = false)
     {
-        happened = happened with { Time = time, IsHistory = isHistory || _inHistory };
+        happened = happened with { Time = time, IsHistory = isHistory || _inHistory, IsAside = _isAside };
         if (_gathering is not null)
         {
             _gathering.Add(happened);
@@ -534,15 +534,22 @@ internal sealed partial class IrcSession
     }
 
     // One bad line in a batch mustn't take the others with it.
+    private bool _isAside;
+
     private void HandleSafely(IrcMessage message, Context context)
     {
         try
         {
+            _isAside = _gathering is not null && IsExtra(message);
             Handle(message, context);
         }
         catch (Exception e)
         {
             Raise(new LineSkippedEvent(message.Command, e.Message), Now);
+        }
+        finally
+        {
+            _isAside = false;
         }
     }
 

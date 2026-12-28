@@ -208,7 +208,7 @@ internal sealed partial class IrcSession
 
     // The server puts nick!user@host before our text when passing it on, and cuts what no longer fits.
     private int OwnPrefixLength() =>
-        1 + Encoding.GetByteCount(Nick) + 1 + (_user?.Length ?? 12) + 1 + (_host is null ? 64 : Encoding.GetByteCount(_host)) + 1;
+        1 + Encoding.GetByteCount(Nick) + 1 + (_user is null ? 12 : Encoding.GetByteCount(_user)) + 1 + (_host is null ? 64 : Encoding.GetByteCount(_host)) + 1;
 
     private void Said(IrcMessage message, IrcSource source, MessageKind kind, Context context, DateTimeOffset time)
     {
@@ -276,7 +276,11 @@ internal sealed partial class IrcSession
         long? sendId = null;
         if (isOwn)
         {
-            (_user, _host) = (source.User ?? _user, source.Host ?? _host);
+            if (!context.InHistory && !_inHistory)
+            {
+                (_user, _host) = (source.User ?? _user, source.Host ?? _host);
+            }
+
             if (!context.InHistory && !Confirm(LabelOf(message, context), message[0], text, kind, out sendId))
             {
                 return;

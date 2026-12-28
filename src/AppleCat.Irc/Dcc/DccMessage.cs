@@ -107,10 +107,12 @@ public sealed record DccMessage
     public override string ToString()
     {
         var name = Quote(Name);
-        var token = Token is null ? "" : " " + Token;
+
+        // Without a token there is no place for the mark, and the word before it has it.
+        var token = Token is null ? "" : $" {Token}{(IsTurbo && Kind == DccKind.Send ? "T" : "")}";
         return Kind switch
         {
-            DccKind.Send => string.Create(CultureInfo.InvariantCulture, $"{(IsSecure ? "SSEND" : "SEND")} {name} {Field(Address)} {Port} {Size ?? 0}{token}"),
+            DccKind.Send => string.Create(CultureInfo.InvariantCulture, $"{(IsSecure ? "SSEND" : IsTurbo && Token is null ? "TSEND" : "SEND")} {name} {Field(Address)} {Port} {Size ?? 0}{token}"),
             DccKind.Chat => string.Create(CultureInfo.InvariantCulture, $"{(IsSecure ? "SCHAT" : "CHAT")} {name} {Field(Address)} {Port}{token}"),
             _ => string.Create(CultureInfo.InvariantCulture, $"{(Kind == DccKind.Resume ? "RESUME" : "ACCEPT")} {name} {Port} {Size ?? 0}{token}"),
         };

@@ -157,7 +157,8 @@ public sealed record HistoryPoint(DateTimeOffset Time, string? MessageId = null)
 
 /// <summary>
 /// A piece of history. It can hold joins and the like as well as messages. A short one isn't
-/// the last one: only <paramref name="IsEnd"/> says that.
+/// the last one: only <paramref name="IsEnd"/> says that. To go on from where it ends, leave out
+/// what <see cref="IrcEvent.IsAside"/> marks.
 /// </summary>
 public sealed record HistoryPage(ImmutableArray<IrcEvent> Events, bool IsEnd);
 

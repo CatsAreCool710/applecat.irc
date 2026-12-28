@@ -37,6 +37,11 @@ public sealed class ConnectionTurns
     {
         lock (_lock)
         {
+            foreach (var old in _last.Where(l => (now - l.Value.At).Duration() > TimeSpan.FromMinutes(5)).Select(l => l.Key).ToList())
+            {
+                _last.Remove(old);
+            }
+
             // A clock that was set back must not keep anyone waiting.
             var at = _last.TryGetValue(host, out var last) && last.Who != who && last.At + Apart > now && last.At - now < TimeSpan.FromMinutes(5)
                 ? last.At + Apart : now;

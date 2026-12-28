@@ -267,9 +267,24 @@ public static class DccConnection
             throw new IOException("They closed the connection before the end.");
         }
 
-        if (size is null && total >= most)
+        if (size is null && total >= most && await HasMoreAsync(connection, limit).ConfigureAwait(false))
         {
             throw new IOException("It is bigger than what is accepted when no size is given.");
+        }
+    }
+
+    /// <summary>Whether anything comes before they close the connection.</summary>
+    private static async Task<bool> HasMoreAsync(Stream connection, CancellationTokenSource limit)
+    {
+        try
+        {
+            limit.CancelAfter(TimeSpan.FromSeconds(30));
+            return await connection.ReadAsync(new byte[1], limit.Token).ConfigureAwait(false) > 0;
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException)
+        {
+            // Nothing did.
+            return false;
         }
     }
 

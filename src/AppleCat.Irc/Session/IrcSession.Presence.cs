@@ -101,18 +101,22 @@ internal sealed partial class IrcSession
         }
     }
 
-    private static void SendInGroups(IEnumerable<string> names, string separator, Action<string> send)
+    private void SendInGroups(IEnumerable<string> names, string separator, Action<string> send)
     {
         var group = "";
+        var length = 0;
         foreach (var name in names)
         {
-            if (group.Length + name.Length > 350)
+            // The server counts bytes, and letters can have several.
+            var more = Encoding.GetByteCount(name) + 1;
+            if (length + more > 350 && group.Length > 0)
             {
                 send(group);
-                group = "";
+                (group, length) = ("", 0);
             }
 
             group += (group.Length > 0 ? separator : "") + name;
+            length += more;
         }
 
         if (group.Length > 0)

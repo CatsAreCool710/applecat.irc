@@ -42,6 +42,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     private static readonly TimeSpan RegisterWithin = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GreetWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan QuitWithin = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long the server may still say something after we couldn't write to it any more.</summary>
+    private static readonly TimeSpan FarewellWithin = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(45);
     /// <summary>How long a server may talk without ever answering.</summary>
@@ -64,7 +67,10 @@ public sealed class IrcNetwork : IAsyncDisposable
     private readonly ITimer _timer;
     private readonly Task _loop;
     private readonly List<ChannelToJoin> _wanted = [];
-    private readonly Dictionary<string, string> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ChannelToJoin> _keys = [];
+
+    /// <summary>Who we are to <see cref="ConnectionTurns"/>, which remembers it for longer than we may live.</summary>
+    private readonly object _turn = new();
     private readonly List<TaskCompletionSource> _awaitingDisconnect = [];
     private readonly Dictionary<string, DateTimeOffset> _readUpTo = new(StringComparer.OrdinalIgnoreCase);
     private NetworkSettings _settings;
@@ -255,12 +261,23 @@ public sealed class IrcNetwork : IAsyncDisposable
                 _chosenNick = null;
             }
 
-            foreach (var channel in settings.Channels.Where(c => !_settings.Channels.Any(o => SameName(o.Name, c.Name))))
+            var added = settings.Channels.Where(c => !_settings.Channels.Any(o => SameName(o.Name, c.Name))).ToList();
+            var isElsewhere = !HostsOf(settings).Intersect(HostsOf(_settings), StringComparer.OrdinalIgnoreCase).Any();
+            _settings = settings;
+            if (isElsewhere)
             {
-                Want(channel);
+                // Where we were, and the keys for getting in there, are nothing for another network.
+                _wanted.Clear();
+                _keys.Clear();
+                added = [.. settings.Channels];
             }
 
-            _settings = settings;
+            added.ForEach(Want);
+            if (_connection is { HasJoined: true, QuitAt: null } connection && !connection.Session.IsBouncer && IsStillFor(connection))
+            {
+                Join(connection, added.Where(c => connection.Session.Snapshot(c.Name) is null && !connection.Asked.Any(a => SameName(a, c.Name))));
+            }
+
             if (_retryIn is not null && !settings.ReconnectsAutomatically)
             {
                 _isWanted = false;
@@ -318,9 +335,10 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             if (key is not null)
             {
-                _keys[channel] = key;
+                KeepKey(channel, key);
             }
 
+            connection.Asked.Add(channel);
             Enqueue(connection, message, SendPriority.User, null);
             return true;
         });
@@ -387,9 +405,8 @@ public sealed class IrcNetwork : IAsyncDisposable
                 var answer = await RequestAsync(s => s.AskHistory(conversation, range, point, limit)).ConfigureAwait(false);
                 if (!hasId || !answer.Events.IsEmpty)
                 {
-                    return hasId || point is null || range != HistoryRange.After || answer.Events.Length < MostAtOnce(limit)
-                        ? new HistoryPage(answer.Events, answer.IsEnd)
-                        : await GoOnAsync(conversation, point, limit, new HistoryPage(answer.Events, answer.IsEnd)).ConfigureAwait(false);
+                    var found = new HistoryPage(answer.Events, answer.IsEnd);
+                    return hasId || point is null || range != HistoryRange.After ? found : await GoOnAsync(conversation, point, limit, found).ConfigureAwait(false);
                 }
             }
             catch (RequestFailedException e) when (hasId && e.Code is not ("DISCONNECTED" or "TIMEOUT" or "UNSUPPORTED"))
@@ -409,17 +426,20 @@ public sealed class IrcNetwork : IAsyncDisposable
         var isForward = range is HistoryRange.After or HistoryRange.Latest;
         var news = later.Events.RemoveAll(e => (isForward && e.Time < point!.Time) || IsAt(e, point!));
         var page = new HistoryPage(news, later.IsEnd);
-        page = range == HistoryRange.After && later.Events.Length >= MostAtOnce(limit) ? await GoOnAsync(conversation, point!, limit, page).ConfigureAwait(false) : page;
+        page = range == HistoryRange.After ? await GoOnAsync(conversation, point!, limit, page).ConfigureAwait(false) : page;
         return page with { IsEnd = page.IsEnd || page.Events.IsEmpty };
     }
 
-    /// <summary>When one second alone fills a page of what came after a time, asking the same again would never get past it.</summary>
+    /// <summary>
+    /// Asking a little too far back can give only what is known already, such as when one second
+    /// alone fills a page. Asking the same again would never get past it, so this asks from later.
+    /// </summary>
     private async Task<HistoryPage> GoOnAsync(string conversation, HistoryPoint point, int limit, HistoryPage page)
     {
         var nextSecond = point.Time.AddTicks(TimeSpan.TicksPerSecond - (point.Time.Ticks % TimeSpan.TicksPerSecond)).AddMilliseconds(-1);
         foreach (var time in new[] { point.Time, nextSecond })
         {
-            if (page.IsEnd || page.Events.Any(e => e.Time > point.Time))
+            if (page.IsEnd || page.Events.Any(IsLater))
             {
                 return page;
             }
@@ -429,10 +449,10 @@ public sealed class IrcNetwork : IAsyncDisposable
             page = new HistoryPage([.. page.Events, .. more.Events.Where(e => e.Time > point.Time)], more.IsEnd);
         }
 
-        return page with { IsEnd = page.IsEnd || !page.Events.Any(e => e.Time > point.Time) };
-    }
+        return page with { IsEnd = page.IsEnd || !page.Events.Any(IsLater) };
 
-    private int MostAtOnce(int limit) => Math.Min(limit, Rules.HistoryLimit is > 0 and { } most ? most : limit);
+        bool IsLater(IrcEvent e) => !e.IsAside && e.Time > point.Time;
+    }
 
     private static bool IsAt(IrcEvent happened, HistoryPoint point) =>
         point.MessageId is { } id && happened is MessageEvent message && message.MessageId == id;
@@ -549,8 +569,11 @@ public sealed class IrcNetwork : IAsyncDisposable
     });
 
     /// <summary>
-    /// Changes a fact the server keeps about a channel or person, or about us with *. Null takes it
-    /// away. Throws <see cref="RequestFailedException"/> where the server can't.
+    /// Asks the server for capabilities (CAP REQ), or with a minus before the name to stop using
+    /// one, which then stays off for this connection. Each is asked for alone. A
+    /// <see cref="CapabilitiesChangedEvent"/> tells what is in use after each answer, and what was
+    /// refused. Throws an <see cref="ArgumentException"/>, and asks for nothing, when a name can't
+    /// be asked for: sts is only ever told by the server.
     /// </summary>
     public Task RequestCapabilitiesAsync(params IReadOnlyList<string> names) => WithConnection(connection =>
     {
@@ -558,7 +581,10 @@ public sealed class IrcNetwork : IAsyncDisposable
         return true;
     });
 
-    /// <summary>Changes a fact that the server keeps about someone or a channel, or takes it away with null.</summary>
+    /// <summary>
+    /// Changes a fact the server keeps about a channel or person, or about us with *. Null takes it
+    /// away. Throws <see cref="RequestFailedException"/> where the server can't.
+    /// </summary>
     public Task SetMetadataAsync(string target, string key, string? value) => WithConnection(connection =>
     {
         Apply(connection, connection.Session.SetMetadata(target, key, value));
@@ -576,9 +602,17 @@ public sealed class IrcNetwork : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(content);
         var (place, settings, isSecure) = await WithConnection(connection => (
             connection.Session.Rules.FileHost ?? throw new RequestFailedException("UNSUPPORTED", "The server doesn't take files."),
-            connection.Settings, connection.Session.IsSecure)).ConfigureAwait(false);
+            UploadSettings(connection), connection.Session.IsSecure)).ConfigureAwait(false);
         return await FileUpload.SendAsync(place, settings, isSecure, content, name, type, cancellation).ConfigureAwait(false);
     }
+
+    /// <summary>The login that this connection has by now, and the hosts that are trusted by now.</summary>
+    private NetworkSettings UploadSettings(Connection connection) => connection.Settings with
+    {
+        Login = connection.Session.ProvenLogin ?? connection.Settings.Login,
+        TrustedUploadHosts = IsSameNetwork(connection) ? _settings.TrustedUploadHosts
+            : [.. connection.Settings.TrustedUploadHosts.Intersect(_settings.TrustedUploadHosts, StringComparer.OrdinalIgnoreCase)],
+    };
 
     /// <summary>
     /// Asks how far a private chat was read on our other devices, which a
@@ -844,6 +878,12 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
+        if (connection.BrokenAt is { } brokenAt && IsPast(brokenAt, FarewellWithin))
+        {
+            Close(connection, DisconnectReason.Lost, connection.Breakage);
+            return;
+        }
+
         if (connection.RegisteredAt is not { } registeredAt)
         {
             if (IsPast(connection.OpenedAt, RegisterWithin))
@@ -918,6 +958,10 @@ public sealed class IrcNetwork : IAsyncDisposable
             if (connection.QuitAt is { } quitAt)
             {
                 Due(quitAt, QuitWithin);
+            }
+            else if (connection.BrokenAt is { } brokenAt)
+            {
+                Due(brokenAt, FarewellWithin);
             }
             else if (connection.RegisteredAt is null)
             {
@@ -1022,7 +1066,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             AddressKind = settings.AddressKind,
             LocalAddress = settings.LocalAddress,
         };
-        var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, this, _clock.GetUtcNow());
+        var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, _turn, _clock.GetUtcNow());
         _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
     }
 
@@ -1135,9 +1179,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             // Closed.
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            // The server may have said why it closed, so let the reader get that far first.
+            // The server may have said why it closed, so let the reader get that far first. But
+            // nothing goes out any more, even if it goes on sending.
+            Post(() => (connection.BrokenAt, connection.Breakage) = (_clock.GetTimestamp(), e.Message));
         }
     }
 
@@ -1241,7 +1287,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
-        if (connection.PingToken is { } token && message.Command == "PONG" && message.Last == token)
+        if (connection.PingToken is { } token && message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase) && message.Last == token)
         {
             connection.PingToken = null;
             connection.IsHurried = false;
@@ -1432,31 +1478,41 @@ public sealed class IrcNetwork : IAsyncDisposable
             case ReadyEvent:
                 Arrive(connection);
                 break;
+            case ChannelRenamedEvent or JoinedEvent or ChannelKeyChangedEvent or PartedEvent or KickedEvent when !IsSameNetwork(connection):
+                // The settings are for another network by now, and this isn't about it.
+                break;
             case ChannelRenamedEvent renamed:
                 var key = _wanted.Find(c => SameName(c.Name, renamed.OldName))?.Key;
                 _wanted.RemoveAll(c => SameName(c.Name, renamed.OldName));
                 Want(new ChannelToJoin(renamed.NewName, key));
                 break;
             case JoinedEvent { IsSelf: true } joined:
-                Want(new ChannelToJoin(joined.Channel, _keys.GetValueOrDefault(joined.Channel)));
+                Want(new ChannelToJoin(joined.Channel, KeyOf(joined.Channel)));
                 break;
             case ChannelKeyChangedEvent changed:
                 Rekey(changed.Channel, changed.Key);
                 break;
-            case JoinFailedEvent { Code: "477" } failed:
-                // It may be only that we aren't logged in yet.
-                connection.NeedAccount.TryAdd(failed.Channel, false);
+            case JoinFailedEvent failed:
+                connection.Asked.RemoveAll(a => SameName(a, failed.Channel));
+                if (failed.Code == "477")
+                {
+                    // It may be only that we aren't logged in yet.
+                    connection.NeedAccount.TryAdd(failed.Channel, false);
+                }
+
                 break;
             case OwnAccountChangedEvent { Account: not null } when connection.NeedAccount.ContainsValue(false):
                 var again = connection.NeedAccount.Where(c => !c.Value).Select(c => c.Key).ToList();
                 again.ForEach(c => connection.NeedAccount[c] = true);
-                Join(connection, again.Select(c => new ChannelToJoin(c, _keys.GetValueOrDefault(c) ?? _wanted.Find(w => SameName(w.Name, c))?.Key)));
+                Join(connection, again.Select(c => new ChannelToJoin(c, KeyOf(c) ?? _wanted.Find(w => SameName(w.Name, c))?.Key)));
                 break;
             case PartedEvent { IsSelf: true } parted:
                 _wanted.RemoveAll(c => SameName(c.Name, parted.Channel));
+                connection.Asked.RemoveAll(a => SameName(a, parted.Channel));
                 break;
             case KickedEvent { IsSelf: true } kicked:
                 _wanted.RemoveAll(c => SameName(c.Name, kicked.Channel));
+                connection.Asked.RemoveAll(a => SameName(a, kicked.Channel));
                 break;
             case ServerReplyEvent { Code: "ERROR" } error:
                 connection.Farewell = error.Text;
@@ -1469,19 +1525,24 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>A channel has another key, or none, so joining with the one we had won't work.</summary>
     private void Rekey(string channel, string? key)
     {
-        if (key is null)
-        {
-            _keys.Remove(channel);
-        }
-        else
-        {
-            _keys[channel] = key;
-        }
+        KeepKey(channel, key);
 
         var index = _wanted.FindIndex(c => SameName(c.Name, channel));
         if (index >= 0)
         {
             _wanted[index] = new ChannelToJoin(_wanted[index].Name, key);
+        }
+    }
+
+    // By the server's own way of comparing names, which can be another one with each connection.
+    private string? KeyOf(string channel) => _keys.Find(k => SameName(k.Name, channel))?.Key;
+
+    private void KeepKey(string channel, string? key)
+    {
+        _keys.RemoveAll(k => SameName(k.Name, channel));
+        if (key is not null)
+        {
+            _keys.Add(new ChannelToJoin(channel, key));
         }
     }
 
@@ -1523,9 +1584,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         connection.ArrivesSince = null;
 
-        // Meant for another server, if the network was changed meanwhile. They can have a password in them.
-        var settings = IsStillFor(connection) ? _settings : connection.Settings;
-        foreach (var line in settings.CommandsOnConnect)
+        // Those it was opened with. Later ones can have a password in them that is meant for another
+        // server, or for a connection with encryption.
+        foreach (var line in connection.Settings.CommandsOnConnect)
         {
             if (IrcMessage.TryParse(line, out var command))
             {
@@ -1588,6 +1649,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private void JoinWanted(Connection connection)
     {
         connection.HoldsJoinsSince = null;
+        connection.HasJoined = true;
 
         // A bouncer is in our channels already.
         if (connection.Session.IsBouncer)
@@ -1595,24 +1657,31 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
-        Join(connection, IsStillFor(connection) ? _wanted : _wanted.Where(w => connection.Settings.Channels.Any(c => SameName(c.Name, w.Name))));
+        Join(connection, IsStillFor(connection) ? _wanted : connection.Settings.Channels);
     }
 
-    /// <summary>The settings are still those of the server that this connection goes to.</summary>
+    private static IEnumerable<string> HostsOf(NetworkSettings settings) => [settings.Host, .. settings.OtherServers.Select(s => s.Host)];
+
+    /// <summary>The settings still have the server that this connection goes to.</summary>
+    private bool IsSameNetwork(Connection connection) => HostsOf(_settings).Contains(connection.Host, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>They have, and what is new in them may go there: not where they ask for encryption by now, and this connection has none.</summary>
     private bool IsStillFor(Connection connection) =>
-        _settings.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase)
-        || _settings.OtherServers.Any(s => s.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase));
+        (_settings.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !_settings.UseTls))
+        || _settings.OtherServers.Any(s => s.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !s.UseTls));
 
     private void Join(Connection connection, IEnumerable<ChannelToJoin> channels)
     {
         // Keys go by position, so channels with one have to come first.
         var ordered = channels.OrderBy(c => c.Key is null).ToList();
         var encoding = EncodingOf(connection);
+        var most = Math.Clamp(connection.Session.Rules.TargetLimit("JOIN") ?? 10, 1, 10);
+        ordered.ForEach(c => connection.Asked.Add(c.Name));
         while (ordered.Count > 0)
         {
             var count = 0;
             var length = 0;
-            while (count < ordered.Count && count < 10)
+            while (count < ordered.Count && count < most)
             {
                 length += encoding.GetByteCount(ordered[count].Name) + encoding.GetByteCount(ordered[count].Key ?? "") + 2;
                 if (count > 0 && length > 350)

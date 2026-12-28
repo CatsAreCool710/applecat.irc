@@ -39,6 +39,14 @@ public static class TextEncodings
         CodePagesEncodingProvider.Instance.GetEncoding(name, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback)
         ?? Encoding.GetEncoding(name, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback);
 
+    /// <summary>What servers cut lines to where they agreed to nothing else, without the end of the line.</summary>
+    private const int MostInOldLine = 510;
+
+    /// <summary>Whether this is the first part of a character, and not all of it.</summary>
+    private static bool IsBegun(ReadOnlySpan<byte> bytes) =>
+        bytes.Length < (bytes[0] switch { >= 0xC2 and < 0xE0 => 2, >= 0xE0 and < 0xF0 => 3, >= 0xF0 and < 0xF5 => 4, _ => 0 })
+        && !bytes[1..].ContainsAnyExceptInRange((byte)0x80, (byte)0xBF);
+
     /// <summary>Reads a line as UTF-8 if it is valid, and otherwise in the fallback.</summary>
     public static string Decode(ReadOnlySpan<byte> line, Encoding fallback)
     {
@@ -53,7 +61,7 @@ public static class TextEncodings
         for (var cut = 1; cut <= 3 && cut < line.Length; cut++)
         {
             var whole = line[..^cut];
-            if (line[^cut] >= 0xC2 && System.Text.Unicode.Utf8.IsValid(whole) && (whole.ContainsAnyInRange((byte)0x80, (byte)0xFF) || line.Length > 400))
+            if (IsBegun(line[^cut..]) && System.Text.Unicode.Utf8.IsValid(whole) && (whole.ContainsAnyInRange((byte)0x80, (byte)0xFF) || line.Length >= MostInOldLine))
             {
                 return PlainUtf8.GetString(whole);
             }

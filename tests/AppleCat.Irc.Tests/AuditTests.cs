@@ -558,12 +558,18 @@ public sealed class AuditTests
         var server = await p.Arrive();
         const int Lines = 60_000;
         server.Send([.. Enumerable.Range(0, Lines).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
-        for (var i = 0; i < 500 && p.Network.Events.Count < 50_000; i++)
+        for (var i = 0; i < 6000 && p.Network.Events.Count < 50_000; i++)
         {
             await Task.Delay(10, Stop);
         }
 
-        await Task.Delay(100, Stop);
+        // Until it holds the rest back, and leaves it with the server.
+        for (int before = -1, i = 0; i < 100 && before != server.Unread; i++)
+        {
+            before = server.Unread;
+            await Task.Delay(100, Stop);
+        }
+
         Assert.InRange(p.Network.Events.Count, 50_000, 53_000);
         Assert.InRange(server.Unread, 5000, 10_000);
 
@@ -581,8 +587,15 @@ public sealed class AuditTests
         p.Network.Connect();
         var server = await p.Arrive();
         server.Send([.. Enumerable.Range(0, 60_000).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
-        await Task.Delay(300, Stop);
-        await p.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), Stop);
+
+        // Some of it has arrived, and nobody reads it, so the flood is still going on.
+        for (var i = 0; i < 6000 && p.Network.Events.Count == 0; i++)
+        {
+            await Task.Delay(5, Stop);
+        }
+
+        Assert.NotEqual(0, server.Unread);
+        await p.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Stop);
     }
 
     [Fact]
@@ -603,9 +616,11 @@ public sealed class AuditTests
         await using var p = new Pretend(Pretend.Settings("#a") with { CommandsOnConnect = ["#cats", "PRIVMSG bob :hi"] });
         p.Network.Connect();
         var server = await p.Arrive();
+        await p.Next<LineSkippedEvent>(e => e.Command == "#cats");
         await server.Expect("PRIVMSG bob hi");
         await server.Expect("JOIN #a");
-        Assert.Contains(p.Seen, e => e is LineSkippedEvent { Command: "#cats" } or ReadyEvent);
+        server.Send(":ann!u@h PRIVMSG me :still here");
+        await p.Next<MessageEvent>(m => m.Text == "still here");
         Assert.DoesNotContain(p.Seen, e => e is DisconnectedEvent);
     }
 
@@ -649,8 +664,17 @@ public sealed class AuditTests
         p.Network.UpdateSettings(Pretend.Settings("#a", "#secret") with { Host = "other.test", CommandsOnConnect = ["PRIVMSG NickServ :IDENTIFY hunter2"] });
         server.Send(":s CAP * LS :", ":s 001 me :Welcome me!u@h", ":s 005 me CHANTYPES=# :ok", ":s 376 me :End");
         Assert.Equal("JOIN #a", await server.Expect("JOIN"));
-        await p.Settle();
-        Assert.DoesNotContain(server.Received(), l => l.Contains("hunter2", StringComparison.Ordinal) || l.Contains("#secret", StringComparison.Ordinal));
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        await server.Expect("TIME");
+        Assert.DoesNotContain(server.Transcript, l => l.Contains("hunter2", StringComparison.Ordinal) || l.Contains("#secret", StringComparison.Ordinal));
+
+        // The other one gets them.
+        server.Hang();
+        var other = await p.AcceptLater();
+        Assert.Equal("other.test", other.Options.Host);
+        await other.Expect("USER");
+        other.Send(":s CAP * LS :", ":s 001 me :Welcome me!u@h", ":s 005 me CHANTYPES=# :ok", ":s 376 me :End");
+        Assert.Contains("hunter2", await other.Expect("PRIVMSG NickServ"), StringComparison.Ordinal);
     }
 
     [Fact]

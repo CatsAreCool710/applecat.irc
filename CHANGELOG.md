@@ -6,6 +6,16 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- Channels added with `UpdateSettings` are joined at once, and no more in one line than the server takes.
+- Channels and their keys stay with the network they are for: after the settings change to another server, only the channels in them are joined there. Commands with a new password wait for the connection that they are for, and never go over the old one without encryption.
+- A connection that can't be written to any more is over after 3 seconds, however much still comes.
+- Uploads go by the hosts that are trusted now, and use the login that the server last took.
+- People who come and go while a channel's list of names arrives are in it as they are then. Old messages from the history no longer change our own address, which decides how long a message can be.
+- Older messages: a page with nothing new in it no longer counts as the end, and `IrcEvent.IsAside` marks what was only sent along, such as a later reaction.
+- `/cap off` stays off when the server offers something else, one impossible name means that nothing is asked for, and `sts` is refused.
+- A ban on a domain never fits everyone for a host that is only a number, nor a whole network whose own name is in its hidden hosts.
+- A line in an older encoding keeps its last letters. Lengths of user names and lists of friends are counted in bytes.
+- Direct transfers: a file of unknown size may be exactly as big as allowed, and an answer keeps the way of sending that was offered.
 - soju is only asked to tell about its own settings (metadata). It refused all others, once for each and with an error, on every connection. Such refusals of what we ask by ourselves are quiet on other servers too.
 - A ban on a domain never fits a whole country (`*.com.au`, `*.me.uk`), everyone with a home connection's name (`*.duckdns.org`) or everyone with a hidden host (`*.users.undernet.org`). Hidden IPv6 addresses are banned by their network.
 - A long encrypted message in a network that sends in an old encoding isn't cut any more: its length is counted in UTF-8, which is what is encrypted. A changed encoding for sending counts from the next connection on for all of a message.

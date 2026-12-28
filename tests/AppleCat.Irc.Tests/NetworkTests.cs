@@ -43,8 +43,22 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
     public async ValueTask<byte[]?> ReadLineAsync(CancellationToken cancellation) =>
         await _toClient.Reader.WaitToReadAsync(cancellation) && _toClient.Reader.TryRead(out var line) ? line : null;
 
-    public ValueTask WriteLineAsync(ReadOnlyMemory<byte> line, CancellationToken cancellation) =>
-        _fromClient.Writer.WriteAsync(Encoding.UTF8.GetString(line.Span), cancellation);
+    /// <summary>Everything that was ever sent here, whoever read it meanwhile.</summary>
+    public ConcurrentQueue<string> Transcript { get; } = new();
+
+    /// <summary>What writing fails with, once it does.</summary>
+    public Exception? WritingFails { get; set; }
+
+    public ValueTask WriteLineAsync(ReadOnlyMemory<byte> line, CancellationToken cancellation)
+    {
+        if (WritingFails is { } failure)
+        {
+            throw failure;
+        }
+
+        Transcript.Enqueue(Encoding.UTF8.GetString(line.Span));
+        return _fromClient.Writer.WriteAsync(Encoding.UTF8.GetString(line.Span), cancellation);
+    }
 
     public ValueTask DisposeAsync()
     {
@@ -398,10 +412,10 @@ public sealed class NetworkTests
             await p.Network.SayAsync("#a", "line " + i);
         }
 
-        await p.Settle();
-        var lines = server.Received();
-        Assert.Equal(30, lines.Count(l => l.StartsWith("PRIVMSG", StringComparison.Ordinal)));
-        Assert.DoesNotContain(lines, l => l.StartsWith("JOIN", StringComparison.Ordinal));
+        // The clock stands still, so none of them waited for it.
+        await server.Expect("PRIVMSG #a :line 29");
+        Assert.Equal(30, server.Transcript.Count(l => l.StartsWith("PRIVMSG", StringComparison.Ordinal)));
+        Assert.DoesNotContain(server.Transcript, l => l.StartsWith("JOIN", StringComparison.Ordinal));
     }
 
     [Theory]

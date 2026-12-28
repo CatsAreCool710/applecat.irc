@@ -51,7 +51,10 @@ public sealed partial class ServerRules
     /// The mask for banning someone, or null when it can't be made: the address or account isn't
     /// known, or the server has no bans by account.
     /// </summary>
-    public string? BanMask(UserInfo user, BanKind kind)
+    /// <param name="user">Whom to ban.</param>
+    /// <param name="kind">By what.</param>
+    /// <param name="server">The server's name. A host inside its own domain is one it gave someone, so a ban on the domain would fit many.</param>
+    public string? BanMask(UserInfo user, BanKind kind, string? server = null)
     {
         ArgumentNullException.ThrowIfNull(user);
         return kind switch
@@ -61,7 +64,7 @@ public sealed partial class ServerRules
             _ when user.Host is not { Length: > 0 } => null,
             BanKind.User when user.User?.TrimStart('~') is { Length: > 0 } login => $"*!*{login}@{user.Host}",
             BanKind.User => null,
-            BanKind.Domain => "*!*@" + Domain(user.Host!),
+            BanKind.Domain => "*!*@" + (IsInside(user.Host!, server) ? user.Host : Domain(user.Host!)),
             _ => "*!*@" + user.Host,
         };
     }
@@ -104,7 +107,8 @@ public sealed partial class ServerRules
         {
             if (address.AddressFamily == AddressFamily.InterNetwork)
             {
-                return host[..(host.LastIndexOf('.') + 1)] + "*";
+                // Fewer numbers are an address too, but nobody writes one that way on IRC.
+                return host.Count(c => c == '.') != 3 ? host : host[..(host.LastIndexOf('.') + 1)] + "*";
             }
 
             // Half of it is the network, but servers compare text, so go by how it is written.
@@ -131,6 +135,18 @@ public sealed partial class ServerRules
     /// </summary>
     private static bool IsCloakOfOne(string host, string[] labels) =>
         host.Contains('/', StringComparison.Ordinal) || labels[1].Equals("users", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a host is in the same domain as the server.</summary>
+    private static bool IsInside(string host, string? server)
+    {
+        if (server is null || IPAddress.TryParse(server, out _) || server.Split('.') is not { Length: >= 2 } labels)
+        {
+            return false;
+        }
+
+        var domain = string.Join('.', labels.TakeLast(labels.Length > 2 && IsForEveryone(labels[^2], labels[^1]) ? 3 : 2));
+        return host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Whether anyone can have a name right under this, as with co.uk, com.au and names for home connections.</summary>
     private static bool IsForEveryone(string name, string ending) =>

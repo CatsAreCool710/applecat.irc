@@ -727,12 +727,20 @@ public sealed class BouncerAndDraftTests
             server.Send(":s BATCH +1 chathistory #a", ":s BATCH -1");
             Assert.Equal("CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:04.999Z 100", await server.Expect("CHATHISTORY"));
             server.Send([":s BATCH +2 chathistory #a", .. lines, ":s BATCH -2"]);
+            if (!lines.Any(l => l.EndsWith(":new", StringComparison.Ordinal)))
+            {
+                // Such a page says nothing about what is after it. So many questions have to wait for their turn.
+                await p.Pass(5);
+                Assert.Equal("CHATHISTORY AFTER #a timestamp=2026-12-25T10:00:05.250Z 100", await server.Expect("CHATHISTORY"));
+                server.Send(":s BATCH +3 chathistory #a", ":s BATCH -3");
+            }
+
             return await asked;
         }
 
         const string Older = "@batch=2;msgid=w;time=2026-12-25T10:00:05.100Z :ann!u@h PRIVMSG #a :older";
         const string Same = "@batch=2;msgid=gone;time=2026-12-25T10:00:05.250Z :ann!u@h PRIVMSG #a :same";
-        var page = await Get(Older, Same, "@batch=2;msgid=x;time=2026-12-25T10:00:05.250Z :ann!u@h PRIVMSG #a :new");
+        var page = await Get(Older, Same, "@batch=2;msgid=x;time=2026-12-25T10:00:05.260Z :ann!u@h PRIVMSG #a :new");
         Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(page.Events)).Text);
         Assert.False(page.IsEnd);
 

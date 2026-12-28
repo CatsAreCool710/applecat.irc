@@ -31,6 +31,12 @@ public abstract record IrcEvent
 
     /// <summary>True for something from earlier, replayed. It is only to show: nothing should come of it.</summary>
     public bool IsHistory { get; init; }
+
+    /// <summary>
+    /// Sent along with a page of history, but from another time: a later reaction to a message in
+    /// it, for example. How far the page goes is what the others say.
+    /// </summary>
+    public bool IsAside { get; init; }
 }
 
 /// <summary>A person, as far as the server has told us.</summary>

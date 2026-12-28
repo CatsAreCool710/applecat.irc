@@ -127,6 +127,12 @@ internal sealed partial class IrcSession
             }
 
             channel.Members[user.Nick] = "";
+            if (!isSelf && _listing.TryGet(name, out var listed) && !listed.Contains(user.Nick))
+            {
+                // The list that is on its way was begun before.
+                listed[user.Nick] = "";
+            }
+
             if (!isSelf && CameBack(user, channel, time))
             {
                 continue;
@@ -265,6 +271,10 @@ internal sealed partial class IrcSession
         {
             channel.Members.Remove(source.Name, out var status);
             channel.Members[newNick] = status ?? "";
+            if (_listing.TryGet(channel.Name, out var listed) && listed.Remove(source.Name, out var listedAs))
+            {
+                listed[newNick] = listedAs;
+            }
         }
 
         if (_users.Remove(source.Name, out var user))
@@ -320,7 +330,13 @@ internal sealed partial class IrcSession
             {
                 var symbol = Rules.StatusSymbols[Rules.StatusModes.IndexOf(change.Mode, StringComparison.Ordinal)];
                 var held = status.Where(s => s != symbol).Concat(change.IsAdded ? [symbol] : []);
-                channel.Members[_users.TryGet(nick, out var user) ? user.Nick : nick] = InOrder(held);
+                var now = InOrder(held);
+                channel.Members[_users.TryGet(nick, out var user) ? user.Nick : nick] = now;
+                if (_listing.TryGet(channel.Name, out var listed) && listed.Contains(nick))
+                {
+                    listed[nick] = now;
+                }
+
                 if (!affected.Contains(nick, Rules.CaseMapping))
                 {
                     affected.Add(nick);
@@ -531,6 +547,11 @@ internal sealed partial class IrcSession
         else
         {
             channel.Members.Remove(nick);
+            if (_listing.TryGet(channel.Name, out var listed))
+            {
+                listed.Remove(nick);
+            }
+
             ForgetIfUnseen(nick);
         }
     }

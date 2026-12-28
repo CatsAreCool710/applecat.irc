@@ -77,6 +77,12 @@ internal sealed partial class IrcSession
     private bool _isEnding;
     private string? _account;
     private LoginDetails? _details;
+
+    /// <summary>What the server let us in with last, or null when it hasn't.</summary>
+    public LoginDetails? ProvenLogin { get; private set; }
+
+    /// <summary>What the user told the server to stop using on this connection.</summary>
+    private readonly HashSet<string> _turnedOff = new(StringComparer.OrdinalIgnoreCase);
     private SaslExchange? _login;
 
     /// <summary>When the login last got further.</summary>
@@ -247,10 +253,21 @@ internal sealed partial class IrcSession
     {
         foreach (var name in names)
         {
-            if (name.TrimStart('-').Length == 0 || name.Any(c => c <= ' ' || c == ':'))
+            if (name.TrimStart('-').Length == 0 || name.StartsWith("--", StringComparison.Ordinal) || name.Any(c => c <= ' ' || c == ':'))
             {
                 throw new ArgumentException($"{name} can't be the name of a capability");
             }
+
+            if (name.TrimStart('-').Equals("sts", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("sts can't be asked for: with it the server only says that it wants encryption");
+            }
+        }
+
+        foreach (var name in names)
+        {
+            // What the user turned off stays off, whatever else the server offers later.
+            _ = name.StartsWith('-') ? _turnedOff.Add(name[1..]) : _turnedOff.Remove(name);
 
             // Each alone, or one that is refused takes the others with it.
             Ask([name]);
@@ -355,7 +372,7 @@ internal sealed partial class IrcSession
             wanted.RemoveAll(c => c.StartsWith("znc.in/", StringComparison.Ordinal));
         }
 
-        wanted.RemoveAll(c => _requests.Any(r => r.Contains(c)));
+        wanted.RemoveAll(c => _turnedOff.Contains(c) || _requests.Any(r => r.Contains(c)));
 
         // Short enough for any server's line, with room for its answer's longer start.
         List<string> request = [];
@@ -638,6 +655,7 @@ internal sealed partial class IrcSession
             Raise(new OwnAccountChangedEvent(_account), time);
         }
 
+        ProvenLogin = _details;
         SetOwnAccount(_loggedInAs ?? _details!.Account, time);
         AnswerLogin();
         EndNegotiationIfDone(time);

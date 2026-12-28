@@ -83,6 +83,17 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>The settings it was opened with, with the server that was chosen.</summary>
     public required NetworkSettings Settings { get; init; }
 
+    /// <summary>The channels of the settings were joined, so new ones have to be joined at once.</summary>
+    public bool HasJoined { get; set; }
+
+    /// <summary>Channels we asked to be let into, until we are out of them again.</summary>
+    public List<string> Asked { get; } = [];
+
+    /// <summary>When writing failed, and why. The server may still say goodbye.</summary>
+    public long? BrokenAt { get; set; }
+
+    public string Breakage { get; set; } = "";
+
     /// <summary>The service that joining waits for.</summary>
     public string Service { get; set; } = "";
 
