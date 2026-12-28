@@ -64,6 +64,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     private readonly TimeProvider _clock;
     private readonly Random _random;
     private readonly ReconnectDelay _delay;
+
+    /// <summary>The server ended the last connection because we came back too often.</summary>
+    private bool _cameTooOften;
     private readonly ConnectionTurns? _turns;
     private readonly Channel<Action> _inbox = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<IrcEvent> _events = Channel.CreateUnbounded<IrcEvent>();
@@ -232,12 +235,18 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>
     /// Something changed, such as the computer waking up or finding another network: connects at
-    /// once instead of waiting, or checks that the connection still works.
+    /// once instead of waiting, or checks that the connection still works. After a server said that
+    /// we come back too often, the wait goes on.
     /// </summary>
     public void CheckNow() => Post(() =>
     {
         if (_retryIn is not null)
         {
+            if (_cameTooOften)
+            {
+                return;
+            }
+
             _delay.Reset();
             Open();
         }
@@ -1246,9 +1255,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
-        if (connection.RegisteredAt is { } registeredAt && IsPast(registeredAt, ReconnectDelay.Stable))
+        if (connection.RegisteredAt is { } registeredAt)
         {
-            _delay.Reset();
+            _delay.Lasted(_clock.GetElapsedTime(registeredAt));
         }
 
         // Promises run from the end of the connection, so being connected for long doesn't use them up.
@@ -1266,9 +1275,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         else
         {
             // Coming straight back to a server that says we come back too often makes it worse.
-            var isTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
+            _cameTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
                 || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
-            _retryIn = _delay.Next(_settings.ReconnectDelay, isTooOften);
+            _retryIn = _delay.Next(_settings.ReconnectDelay, _cameTooOften);
             if (connection.RegisteredAt is null && !_settings.OtherServers.IsEmpty)
             {
                 // It never let us in, so try the next one.

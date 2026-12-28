@@ -17,6 +17,7 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text.Json;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Text;
 
@@ -305,9 +306,31 @@ internal sealed partial class IrcSession
                 RelayedBy = NullIfEmpty(message.Tags.GetValueOrDefault("draft/relaymsg") ?? message.Tags.GetValueOrDefault("relaymsg")),
                 IsFromBot = message.Tags.ContainsKey("bot") || message.Tags.ContainsKey("draft/bot"),
                 IsFromServerOperator = message.Tags.ContainsKey("oper") || message.Tags.ContainsKey("draft/oper"),
+                LogEvent = conversation is null ? LogEventOf(message) : null,
             },
             time,
             IsOld(message, time));
+    }
+
+    private const string ServerLog = "unrealircd.org/json-log";
+
+    private static string? LogEventOf(IrcMessage message)
+    {
+        if (!message.Tags.TryGetValue(ServerLog, out var json) || json.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var log = JsonDocument.Parse(json);
+            return log.RootElement.ValueKind == JsonValueKind.Object && log.RootElement.TryGetProperty("event_id", out var id) && id.ValueKind == JsonValueKind.String
+                ? NullIfEmpty(id.GetString()) : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

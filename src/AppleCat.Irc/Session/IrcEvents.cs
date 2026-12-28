@@ -79,6 +79,12 @@ public sealed record RegisteredEvent(string Nick) : IrcEvent;
 /// </summary>
 public sealed record ReadyEvent(BouncerKind Bouncer = BouncerKind.None) : IrcEvent;
 
+/// <summary>
+/// The bouncer reached its network again while we stayed connected to it. The server behind it may be
+/// another one, which knows nothing of what the last was told, such as whom to silence.
+/// </summary>
+public sealed record BouncerReturnedEvent : IrcEvent;
+
 /// <summary>The capabilities now in use.</summary>
 public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled) : IrcEvent
 {
@@ -190,6 +196,12 @@ public sealed record MessageEvent : IrcEvent
 
     /// <summary>The server says that the sender runs it. Few servers do, so false doesn't mean much.</summary>
     public bool IsFromServerOperator { get; init; }
+
+    /// <summary>
+    /// For what a server tells its operators: the name of what happened, such as
+    /// <c>LOCAL_CLIENT_CONNECT</c>. Only UnrealIRCd says, and only to operators.
+    /// </summary>
+    public string? LogEvent { get; init; }
 
     /// <summary>
     /// Who passed it on, when it is from someone in another chat. The sender isn't on this network

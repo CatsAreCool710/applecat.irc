@@ -48,7 +48,7 @@ internal sealed partial class IrcSession
         "draft/chathistory", "draft/event-playback", "draft/read-marker", "draft/message-redaction", Multiline,
         "draft/channel-rename", "draft/relaymsg", Metadata, "draft/account-registration", "draft/persistence",
         "soju.im/bouncer-networks", "soju.im/bouncer-networks-notify", Found, PinnedCertificates,
-        "znc.in/self-message", "znc.in/playback", EarlyRules,
+        "znc.in/self-message", "znc.in/playback", EarlyRules, ServerLog,
     ];
 
     /// <summary>The server tells its rules before it lets us in, when asked.</summary>
@@ -747,6 +747,7 @@ internal sealed partial class IrcSession
                 ChangedNick(new IrcSource(Nick), message[0], time);
             }
 
+            Raise(new BouncerReturnedEvent(), time);
             return;
         }
 

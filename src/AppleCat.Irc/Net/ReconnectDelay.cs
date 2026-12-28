@@ -22,8 +22,14 @@ internal sealed class ReconnectDelay(Random random)
 {
     private static readonly TimeSpan Longest = TimeSpan.FromMinutes(5);
 
-    /// <summary>How long a connection must last to count as a good one.</summary>
-    public static readonly TimeSpan Stable = TimeSpan.FromMinutes(1);
+    /// <summary>How long a connection must last for the failed attempts before it not to matter any more.</summary>
+    private static readonly TimeSpan Settled = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long it must last to count as a good one.</summary>
+    private static readonly TimeSpan Good = TimeSpan.FromMinutes(10);
+
+    /// <summary>Connections in a row that broke soon.</summary>
+    private int _breaks;
 
     public int Attempts { get; private set; }
 
@@ -42,5 +48,21 @@ internal sealed class ReconnectDelay(Random random)
         return (delay < longest ? delay : longest) * (0.8 + (random.NextDouble() * 0.4));
     }
 
-    public void Reset() => Attempts = 0;
+    /// <summary>
+    /// A connection is over. When one after another breaks after a few minutes, the wait grows,
+    /// as everyone in the channels sees each return.
+    /// </summary>
+    public void Lasted(TimeSpan time)
+    {
+        if (time >= Good)
+        {
+            Reset();
+        }
+        else if (time >= Settled)
+        {
+            Attempts = _breaks++;
+        }
+    }
+
+    public void Reset() => (Attempts, _breaks) = (0, 0);
 }

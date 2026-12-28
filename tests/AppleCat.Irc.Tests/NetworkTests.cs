@@ -442,6 +442,77 @@ public sealed class NetworkTests
         server.Send("ERROR :Closing Link: (Throttled: Reconnecting too fast)");
         server.Hang();
         Assert.True((await p.Next<DisconnectedEvent>()).RetryIn > TimeSpan.FromSeconds(60));
+
+        // Another network at this end changes nothing about that. The user can still insist.
+        p.Network.CheckNow();
+        await p.Pass(20);
+        Assert.False(p.HasNewConnection);
+        p.Network.Connect();
+        await p.Accept();
+    }
+
+    [Fact]
+    public async Task Stays_with_a_bouncer_whose_network_banned_it()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive("znc.in/playback");
+        server.Send(":irc.example 465 me :You are banned from this server");
+        var told = await p.Next<ServerReplyEvent>(r => r.Code == "465");
+        Assert.Equal(ReplySeverity.Error, told.Severity);
+        server.Send(":ann!u@h PRIVMSG me :still here?");
+        await p.Next<MessageEvent>();
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+    }
+
+    [Fact]
+    public async Task Tells_when_the_bouncer_is_on_its_network_again()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive("znc.in/playback");
+        server.Send(":other 001 me :Welcome");
+        await p.Next<BouncerReturnedEvent>();
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+    }
+
+    [Fact]
+    public async Task Knows_what_a_notice_to_operators_is_about()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Accept();
+        server.Send(":s CAP * LS :message-tags unrealircd.org/json-log");
+        await server.Expect("CAP REQ");
+        Assert.Contains(server.Transcript, l => l.StartsWith("CAP REQ", StringComparison.Ordinal) && l.Contains("unrealircd.org/json-log", StringComparison.Ordinal));
+        server.Send(
+            ":s CAP * ACK :message-tags unrealircd.org/json-log", ":s 001 me :Welcome me!u@h", ":s 376 me :End",
+            """@unrealircd.org/json-log={"level":"info","event_id":"TKL_ADD","msg":"a\sban"} :s NOTICE me :*** a ban""",
+            "@unrealircd.org/json-log={oops :s NOTICE me :*** broken",
+            """@unrealircd.org/json-log={"event_id":"TKL_ADD"} :ann!u@h NOTICE me :not from the server""");
+        Assert.Equal("TKL_ADD", (await p.Next<MessageEvent>()).LogEvent);
+        Assert.Null((await p.Next<MessageEvent>()).LogEvent);
+        Assert.Null((await p.Next<MessageEvent>()).LogEvent);
+    }
+
+    [Fact]
+    public async Task Waits_longer_each_time_for_a_link_that_keeps_breaking()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var waits = new List<double>();
+        for (var i = 0; i < 5; i++)
+        {
+            await p.Pass(120);
+            server.Hang();
+            waits.Add((await p.Next<DisconnectedEvent>()).RetryIn!.Value.TotalSeconds);
+            await p.Pass(waits[^1] + 1);
+            server = await p.Arrive();
+        }
+
+        Assert.InRange(waits[0], 4, 6);
+        Assert.InRange(waits[4], 64, 96);
     }
 
     [Fact]

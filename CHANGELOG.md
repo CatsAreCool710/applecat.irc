@@ -6,6 +6,9 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- When the network behind a bouncer bans the bouncer, the connection to the bouncer stays.
+- A link that breaks every few minutes is retried more slowly each time, until a connection lasts 10 minutes.
+- `CheckNow` no longer cuts short the wait after a server said that we come back too often.
 - Channels added with `UpdateSettings` are joined at once, and no more in one line than the server takes.
 - Channels and their keys stay with the network they are for: after the settings change to another server, only the channels in them are joined there. Commands with a new password wait for the connection that they are for, and never go over the old one without encryption.
 - A connection that can't be written to any more is over after 3 seconds, however much still comes.
@@ -31,6 +34,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `BouncerReturnedEvent` tells that the bouncer reached its network again, and `MessageEvent.LogEvent` what a notice to server operators is about, where the server says (`unrealircd.org/json-log`).
 - `IrcNetwork.ServerTime` is what time it is for the server, to compare the times of messages with.
 - `IrcNetwork.Traffic`: how many lines and bytes were received and sent.
 - `CapabilitiesChangedEvent` tells all that the server offers, refused and took back, also of what nobody wants, and `IrcNetwork.RequestCapabilitiesAsync` asks for some by hand.

@@ -185,7 +185,9 @@ internal sealed partial class IrcSession
             case "421" when _heldSince is not null && message[1].Equals("CAP", StringComparison.OrdinalIgnoreCase): Introduce(); break;
 
             case "464" when !IsRegistered: EndFor(SessionEnd.ServerPasswordRefused, message, code, time); break;
-            case "465": EndFor(SessionEnd.Banned, message, code, time); break;
+
+            // From behind a bouncer it is the network that banned the bouncer, which is still there for us.
+            case "465" when !(IsRegistered && IsBouncer): EndFor(SessionEnd.Banned, message, code, time); break;
 
             case "900":
                 if (_login is not null)
