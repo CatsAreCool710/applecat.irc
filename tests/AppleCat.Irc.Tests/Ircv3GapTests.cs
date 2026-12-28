@@ -199,6 +199,15 @@ public sealed class Ircv3GapTests
         Assert.Equal("two.test", (await p.AcceptLater()).Options.Host);
     }
 
+    [Fact]
+    public async Task Begins_with_the_server_that_was_asked_for()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { OtherServers = [new("two.test"), new("three.test")] });
+        p.Network.Connect(2);
+        Assert.Equal("three.test", (await p.AcceptLater()).Options.Host);
+        Assert.Equal(2, p.Network.ServerIndex);
+    }
+
     [Theory]
     [InlineData(1, "two.test", null, AddressKind.Any)]
     [InlineData(2, "three.test", "PASS third", AddressKind.IPv4)]

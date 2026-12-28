@@ -176,8 +176,15 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Report every line as a <see cref="RawLineEvent"/>, without passwords.</summary>
     public bool ReportsRawLines { get; set; }
 
+    /// <summary>
+    /// Which server is used now or tried next: 0 for the first, and then
+    /// <see cref="NetworkSettings.OtherServers"/> from 1 on.
+    /// </summary>
+    public int ServerIndex => Volatile.Read(ref _serverIndex);
+
     /// <summary>Connects, and stays connected until <see cref="DisconnectAsync"/>.</summary>
-    public void Connect() => Post(() =>
+    /// <param name="server">The server to begin with, counted as in <see cref="ServerIndex"/>, or null for the one that was used last.</param>
+    public void Connect(int? server = null) => Post(() =>
     {
         if (_connection is { QuitAt: null } || Volatile.Read(ref _disposed) != 0)
         {
@@ -197,6 +204,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         _failures = 0;
         _isWanted = true;
         _upgradePort = null;
+        if (server is { } wanted && wanted >= 0 && wanted <= _settings.OtherServers.Length)
+        {
+            _serverIndex = wanted;
+        }
+
         _delay.Reset();
         if (_connection is { } leaving)
         {

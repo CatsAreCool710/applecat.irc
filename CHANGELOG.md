@@ -36,6 +36,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `IrcNetwork.Connect` takes the server to begin with, and `ServerIndex` tells which one is used.
 - `ServerAddress` can have a password, a kind of address and a local address of its own.
 - `NetworkSettings.SplitMarks` puts a mark where a message too long for one line is broken: at the end of one part, the start of the next, or both.
 - `ServerRules.NetworkIcon` is the address of the picture that a network has for itself.
