@@ -244,6 +244,21 @@ public sealed record NetworkSettings
     /// <summary>Extensions of the server not to use, by the names that it offers them with.</summary>
     public ImmutableArray<string> UnwantedCapabilities { get; init; } = [];
 
+    /// <summary>
+    /// Says which other extensions of the server to use, by the names that it offers them with, or
+    /// null for none. The library asks for those that it understands by itself; what others bring is in
+    /// <see cref="IrcEvent.Tags"/> and <see cref="ServerReplyEvent"/>. Called from the network's own loop, as below.
+    /// </summary>
+    public Func<string, bool>? WantsCapability { get; init; }
+
+    /// <summary>
+    /// Asked before every connection for passwords that were only just made, for a server whose
+    /// passwords don't last. Null, or an answer of null, means those in the settings. When it fails the
+    /// connection does too and is tried again later, except with a <see cref="SignInNeededException"/>.
+    /// It isn't asked for a bouncer, which has a password of its own, and it is called from any thread.
+    /// </summary>
+    public Func<CancellationToken, Task<FreshSecrets?>>? FreshSecrets { get; init; }
+
     /// <summary>How fast to send.</summary>
     public SendPace Pace { get; init; } = SendPace.Usual;
 
@@ -268,6 +283,9 @@ public sealed record NetworkSettings
     /// <summary>The address only: the rest holds secrets.</summary>
     public override string ToString() => $"{Host}:{Port}";
 }
+
+/// <summary>There can be no password before the user signs in again, so there is no use in trying.</summary>
+public sealed class SignInNeededException(string message) : Exception(message);
 
 /// <summary>A server's promise to be reachable encrypted, which we then hold it to.</summary>
 public sealed record SecurePromise(int Port, TimeSpan Duration, DateTimeOffset ExpiresAt);

@@ -55,6 +55,19 @@ public sealed class LoginDetails
     public override string ToString() => Account;
 }
 
+/// <summary>Passwords for one connection, for a server whose passwords don't last, see <see cref="Net.NetworkSettings.FreshSecrets"/>.</summary>
+public sealed class FreshSecrets
+{
+    /// <summary>The password for the server itself, or null for the one in the settings.</summary>
+    public string? ServerPassword { get; init; }
+
+    /// <summary>The password of the account, or null for the one in the settings.</summary>
+    public string? AccountPassword { get; init; }
+
+    /// <summary>Never what they are.</summary>
+    public override string ToString() => nameof(FreshSecrets);
+}
+
 /// <summary>What one connection's session needs to know.</summary>
 internal sealed class SessionOptions
 {
@@ -89,6 +102,8 @@ internal sealed class SessionOptions
     public ImmutableArray<string> MetadataKeys { get; init; } = [];
 
     public ImmutableArray<string> UnwantedCapabilities { get; init; } = [];
+
+    public Func<string, bool>? WantsCapability { get; init; }
 
     /// <summary>Has ZNC's playback module forget what it has played.</summary>
     public bool ClearsPlayback { get; init; }

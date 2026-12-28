@@ -1066,6 +1066,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,
             UnwantedCapabilities = settings.UnwantedCapabilities,
+            WantsCapability = settings.WantsCapability,
             ClearsPlayback = settings.ClearsPlayback,
             AwayReason = _away,
             Encoding = settings.SendEncoding,
@@ -1100,6 +1101,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private async Task OpenAsync(Connection connection, TransportOptions options, TimeSpan wait, CancellationToken cancellation)
     {
         ITransport? transport = null;
+        FreshSecrets? fresh = null;
         try
         {
             using var limit = new CancellationTokenSource(wait + OpenWithin, _clock);
@@ -1109,6 +1111,11 @@ public sealed class IrcNetwork : IAsyncDisposable
                 if (wait > TimeSpan.Zero)
                 {
                     await Task.Delay(wait, _clock, either.Token).ConfigureAwait(false);
+                }
+
+                if (connection.Settings is { Bouncer: null, FreshSecrets: { } ask })
+                {
+                    fresh = await Task.Run(() => ask(either.Token), either.Token).WaitAsync(either.Token).ConfigureAwait(false);
                 }
 
                 // Looking up an address can block, and must not hold up the loop.
@@ -1126,6 +1133,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             Post(() =>
             {
                 OwnAddress = own;
+                if (fresh is not null)
+                {
+                    connection.Session.Use(fresh);
+                }
+
                 Opened(connection, isVouchedFor);
             });
             var writing = WriteAsync(connection, transport, cancellation);
@@ -1157,6 +1169,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         CertificateRefusedException => DisconnectReason.CertificateRefused,
         ProxyException => DisconnectReason.ProxyFailed,
         AuthenticationException => DisconnectReason.EncryptionFailed,
+        SignInNeededException => DisconnectReason.LoginFailed,
         _ => DisconnectReason.Unreachable,
     };
 

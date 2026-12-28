@@ -27,7 +27,7 @@ public sealed class IrcMessage
 {
     private static readonly SearchValues<char> NotInTagNames = SearchValues.Create(" ;=\r\n\0");
 
-    private static readonly ImmutableDictionary<string, string> NoTags =
+    internal static readonly ImmutableDictionary<string, string> NoTags =
         ImmutableDictionary.Create<string, string>(StringComparer.Ordinal);
 
     /// <summary>Makes a message to send.</summary>

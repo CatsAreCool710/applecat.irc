@@ -37,6 +37,12 @@ public abstract record IrcEvent
     /// it, for example. How far the page goes is what the others say.
     /// </summary>
     public bool IsAside { get; init; }
+
+    /// <summary>
+    /// The details that the server sent along with the line that this came from, by their names,
+    /// such as "msgid". Empty for what no line is behind.
+    /// </summary>
+    public ImmutableDictionary<string, string> Tags { get; init; } = IrcMessage.NoTags;
 }
 
 /// <summary>A person, as far as the server has told us.</summary>
@@ -196,6 +202,15 @@ public sealed record MessageEvent : IrcEvent
 
     /// <summary>The server says that the sender runs it. Few servers do, so false doesn't mean much.</summary>
     public bool IsFromServerOperator { get; init; }
+
+    /// <summary>
+    /// What else the sender is there, in words, such as "subscriber". Never set by this library: it
+    /// is for a program that understands more of <see cref="IrcEvent.Tags"/>.
+    /// </summary>
+    public ImmutableArray<string> SenderRoles { get; init; } = [];
+
+    /// <summary>A few words about the message, such as "first message". Never set by this library either.</summary>
+    public string Note { get; init; } = "";
 
     /// <summary>
     /// For what a server tells its operators: the name of what happened, such as
@@ -373,6 +388,9 @@ public sealed record ServerReplyEvent(
 {
     /// <summary>Who sent it, for a command without a number, such as an operator's WALLOPS.</summary>
     public IrcSource? Source { get; init; }
+
+    /// <summary>Everything after the command, as it came.</summary>
+    public ImmutableArray<string> Parameters { get; init; } = [];
 }
 
 /// <summary>A line that made our own code fail. It was skipped.</summary>

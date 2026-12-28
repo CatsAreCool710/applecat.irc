@@ -115,7 +115,7 @@ internal sealed partial class IrcSession
     private void Introduce()
     {
         _heldSince = null;
-        if (_options.ServerPassword is { Length: > 0 } password)
+        if (_serverPassword is { Length: > 0 } password)
         {
             SendNow("PASS", password);
         }
@@ -344,6 +344,12 @@ internal sealed partial class IrcSession
         if (_details is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
         {
             wanted.Add("sasl");
+        }
+
+        if (_options.WantsCapability is { } wants)
+        {
+            // Those two have ways of their own, and nobody wants encryption to begin halfway.
+            wanted.AddRange(_offered.Keys.Where(c => !_enabled.Contains(c) && !wanted.Contains(c) && c is not ("sts" or "sasl" or "tls") && wants(c)));
         }
 
         if (_offered.ContainsKey(OldExtendedMonitor) && !_offered.ContainsKey("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))

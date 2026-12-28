@@ -40,6 +40,7 @@ internal sealed partial class IrcSession
     private readonly NameMap<User> _users = new(CaseMapping.Rfc1459);
     private readonly Dictionary<string, WhoisBuilder> _whois = new(StringComparer.Ordinal);
     private readonly List<string> _motd = [];
+    private string? _serverPassword;
     private string? _user;
     private string? _host;
 
@@ -50,6 +51,7 @@ internal sealed partial class IrcSession
     {
         _options = options;
         _details = options.Login;
+        _serverPassword = options.ServerPassword;
         Nick = options.Nick;
         _wantedNick = options.Nick;
     }
@@ -66,11 +68,28 @@ internal sealed partial class IrcSession
 
     private DateTimeOffset Now => _options.Clock.GetUtcNow();
 
+    /// <summary>Takes passwords that were only just made, in place of those in the options. Call it before <see cref="Start"/>.</summary>
+    public void Use(FreshSecrets secrets)
+    {
+        _serverPassword = secrets.ServerPassword ?? _serverPassword;
+        if (secrets.AccountPassword is { } password)
+        {
+            _details = new LoginDetails
+            {
+                Account = _options.Login?.Account ?? Nick,
+                Password = password,
+                Device = _options.Login?.Device,
+                Method = _options.Login?.Method,
+                IsOptional = _options.Login?.IsOptional ?? false,
+            };
+        }
+    }
+
     /// <summary>What to send as soon as the connection opens.</summary>
     public ImmutableArray<SessionEffect> Start()
     {
         SendNow("CAP", "LS", "302");
-        if (_options.ServerPassword is { Length: > 0 } && !_options.IsPrivate)
+        if (_serverPassword is { Length: > 0 } && !_options.IsPrivate)
         {
             _heldSince = _options.Clock.GetTimestamp();
         }
@@ -141,9 +160,12 @@ internal sealed partial class IrcSession
         return effects;
     }
 
+    /// <summary>What came along with the line that is being handled.</summary>
+    private ImmutableDictionary<string, string> _tags = IrcMessage.NoTags;
+
     private void Raise(IrcEvent happened, DateTimeOffset time, bool isHistory = false)
     {
-        happened = happened with { Time = time, IsHistory = isHistory || _inHistory, IsAside = _isAside };
+        happened = happened with { Time = time, IsHistory = isHistory || _inHistory, IsAside = _isAside, Tags = _tags };
         if (_gathering is not null)
         {
             _gathering.Add(happened);
@@ -263,7 +285,7 @@ internal sealed partial class IrcSession
             default:
                 ImmutableArray<string> about = message.Parameters.IsEmpty ? [] : message.Parameters[..^1];
                 Raise(
-                    new ServerReplyEvent(ReplySeverity.Info, message.Command.ToUpperInvariant(), about, message.Last) { Source = message.Source },
+                    new ServerReplyEvent(ReplySeverity.Info, message.Command.ToUpperInvariant(), about, message.Last) { Source = message.Source, Parameters = message.Parameters },
                     time);
                 break;
         }
@@ -541,6 +563,7 @@ internal sealed partial class IrcSession
         try
         {
             _isAside = _gathering is not null && IsExtra(message);
+            _tags = message.Tags;
             Handle(message, context);
         }
         catch (Exception e)
@@ -550,6 +573,7 @@ internal sealed partial class IrcSession
         finally
         {
             _isAside = false;
+            _tags = IrcMessage.NoTags;
         }
     }
 

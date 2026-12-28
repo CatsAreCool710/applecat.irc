@@ -34,6 +34,11 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `IrcEvent.Tags`: the details that the server sent with a line, for programs that understand more of them.
+- `ServerReplyEvent.Parameters`: a command that the library doesn't know, with everything in it.
+- `NetworkSettings.WantsCapability`: which other extensions of the server to use.
+- `NetworkSettings.FreshSecrets`: a new password before every connection, for servers whose passwords don't last. `SignInNeededException` ends the tries until the user signs in.
+- `MessageEvent.SenderRoles` and `Note`, for a program to fill in.
 - `BouncerReturnedEvent` tells that the bouncer reached its network again, and `MessageEvent.LogEvent` what a notice to server operators is about, where the server says (`unrealircd.org/json-log`).
 - `IrcNetwork.ServerTime` is what time it is for the server, to compare the times of messages with.
 - `IrcNetwork.Traffic`: how many lines and bytes were received and sent.
