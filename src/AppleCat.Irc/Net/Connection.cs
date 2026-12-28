@@ -74,6 +74,12 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>Somebody waits to hear whether this still works, so the answer has less time.</summary>
     public bool IsHurried { get; set; }
 
+    /// <summary>This computer's address on it, unless a proxy is in between.</summary>
+    public System.Net.IPAddress? OwnAddress { get; set; }
+
+    /// <summary>When this computer seemed to have lost that address.</summary>
+    public long? AddressGoneAt { get; set; }
+
     /// <summary>When joining began to wait for a service to let us in, or null when nothing waits.</summary>
     public long? HoldsJoinsSince { get; set; }
 

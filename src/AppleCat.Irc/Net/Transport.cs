@@ -18,6 +18,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -77,6 +78,9 @@ internal sealed record TransportOptions(
     public AddressKind AddressKind { get; init; }
 
     public IPAddress? LocalAddress { get; init; }
+
+    /// <summary>Tries IPv4 first, and the rest only when that fails.</summary>
+    public bool PrefersIPv4 { get; init; }
 }
 
 /// <summary>An open connection that carries lines.</summary>
@@ -184,13 +188,17 @@ internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false, 
 /// <summary>Opens real connections.</summary>
 internal sealed class TcpTransportFactory : ITransportFactory
 {
+    private static readonly TimeSpan IPv4Within = TimeSpan.FromSeconds(10);
+
     public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         var host = ToAscii(options.Host);
         var opened = options.Proxy is null && (options.AddressKind != AddressKind.Any || options.LocalAddress is not null)
             ? new NetworkStream(await OpenFromAsync(host, options, cancellation).ConfigureAwait(false), ownsSocket: true)
-            : await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
+            : (options is { PrefersIPv4: true, Proxy: null } ? await TryIPv4Async(host, options, cancellation).ConfigureAwait(false) : null)
+                ?? await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
         var own = options.Proxy is null ? (opened.Socket.LocalEndPoint as IPEndPoint)?.Address : null;
+        own = own is { IsIPv4MappedToIPv6: true } ? own.MapToIPv4() : own;
         Stream stream = opened;
         try
         {
@@ -226,6 +234,43 @@ internal sealed class TcpTransportFactory : ITransportFactory
         {
             await stream.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Whether an address belongs to a network interface of this computer. True when that can't be told.</summary>
+    internal static bool IsOwn(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        try
+        {
+            // Without the scope, which the two sides can write differently.
+            var bytes = address.GetAddressBytes();
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .SelectMany(i => i.GetIPProperties().UnicastAddresses)
+                .Any(a => a.Address.GetAddressBytes().AsSpan().SequenceEqual(bytes));
+        }
+        catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Connects over IPv4, or gives null when that isn't possible soon.</summary>
+    private static async Task<NetworkStream?> TryIPv4Async(string host, TransportOptions options, CancellationToken cancellation)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(IPv4Within);
+        try
+        {
+            return new NetworkStream(await OpenFromAsync(host, options with { AddressKind = AddressKind.IPv4 }, limit.Token).ConfigureAwait(false), ownsSocket: true);
+        }
+        catch (Exception e) when (e is SocketException or OperationCanceledException && !cancellation.IsCancellationRequested)
+        {
+            return null;
         }
     }
 

@@ -37,6 +37,8 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
 
     public bool IsClosed { get; private set; }
 
+    public System.Net.IPAddress? OwnAddress { get; init; }
+
     /// <summary>What the line last expected was labeled with. It is given without it.</summary>
     public string? LastLabel { get; private set; }
 
@@ -117,6 +119,9 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
 
     public ConcurrentQueue<Exception> Refusals { get; } = new();
 
+    /// <summary>What connections come from.</summary>
+    public System.Net.IPAddress? OwnAddress { get; set; }
+
     public List<IrcEvent> Seen { get; } = [];
 
     public static NetworkSettings Settings(params string[] channels) =>
@@ -129,7 +134,7 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
             throw refusal;
         }
 
-        var connection = new PretendConnection(options);
+        var connection = new PretendConnection(options) { OwnAddress = OwnAddress };
         _connections.Writer.TryWrite(connection);
         return Task.FromResult<ITransport>(connection);
     }

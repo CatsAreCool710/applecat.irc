@@ -53,6 +53,15 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>How long a server may talk without ever answering.</summary>
     private static readonly TimeSpan IgnoresUsWithin = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan HurriedAnswerWithin = TimeSpan.FromSeconds(10);
+
+    // An address can be gone for a moment only, and connections from it live on then.
+    private static readonly TimeSpan AddressBackWithin = TimeSpan.FromSeconds(3);
+
+    /// <summary>Whether this computer has an address. Tests give their own.</summary>
+    internal Func<System.Net.IPAddress, bool> IsOwnAddress { get; set; } = TcpTransportFactory.IsOwn;
+
+    // A connection over IPv6 broke because of this end, so it would again.
+    private bool _prefersIPv4;
     private static readonly TimeSpan LoginWithin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
 
@@ -255,6 +264,10 @@ public sealed class IrcNetwork : IAsyncDisposable
             // A question from before may have gone out on a connection that is long gone.
             Ping(connection);
             connection.IsHurried = true;
+            if (connection is { AddressGoneAt: null, OwnAddress: { } own } && !IsOwnAddress(own))
+            {
+                connection.AddressGoneAt = _clock.GetTimestamp();
+            }
         }
     });
 
@@ -926,6 +939,23 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
+        if (connection.AddressGoneAt is { } goneAt && IsPast(goneAt, AddressBackWithin))
+        {
+            connection.AddressGoneAt = null;
+            if (connection.LastHeardAt <= goneAt && connection.OwnAddress is { } own && !IsOwnAddress(own))
+            {
+                // Nothing can arrive any more, so there is nothing to wait for.
+                Close(connection, DisconnectReason.Lost, "");
+                if (_retryIn is not null && !_cameTooOften)
+                {
+                    _delay.Reset();
+                    Open();
+                }
+
+                return;
+            }
+        }
+
         if (!connection.Session.IsReady && IsPast(registeredAt, GreetWithin))
         {
             Apply(connection, connection.Session.StopWaitingForGreeting());
@@ -998,6 +1028,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             else
             {
                 Due(connection.LastTickAt, TickEvery);
+                if (connection.AddressGoneAt is { } goneAt)
+                {
+                    Due(goneAt, AddressBackWithin);
+                }
+
                 if (connection.ArrivesSince is { } since)
                 {
                     Due(since, _settings.ArrivalDelay);
@@ -1093,6 +1128,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             AddressKind = settings.AddressKind,
             LocalAddress = settings.LocalAddress,
+            PrefersIPv4 = _prefersIPv4,
         };
         var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, _turn, _clock.GetUtcNow());
         _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
@@ -1132,7 +1168,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             var own = transport.OwnAddress;
             Post(() =>
             {
-                OwnAddress = own;
+                OwnAddress = connection.OwnAddress = own;
                 if (fresh is not null)
                 {
                     connection.Session.Use(fresh);
@@ -1257,6 +1293,12 @@ public sealed class IrcNetwork : IAsyncDisposable
         else if (reason == DisconnectReason.Lost && connection.Farewell.Length > 0)
         {
             detail = connection.Farewell;
+        }
+
+        if (connection.OwnAddress is { AddressFamily: System.Net.Sockets.AddressFamily.InterNetworkV6 } own && !System.Net.IPAddress.IsLoopback(own)
+            && (reason == DisconnectReason.TimedOut || (reason == DisconnectReason.Lost && !IsOwnAddress(own))))
+        {
+            _prefersIPv4 = true;
         }
 
         Apply(connection, connection.Session.ConnectionLost(reason == DisconnectReason.Requested));
