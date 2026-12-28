@@ -34,6 +34,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `IrcNetwork.SimulateAsync` takes a line as if the server had sent it, for trying things out.
 - `IrcEvent.Tags`: the details that the server sent with a line, for programs that understand more of them.
 - `ServerReplyEvent.Parameters`: a command that the library doesn't know, with everything in it.
 - `NetworkSettings.WantsCapability`: which other extensions of the server to use.

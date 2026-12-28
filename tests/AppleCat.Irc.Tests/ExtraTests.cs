@@ -40,6 +40,21 @@ public sealed class ExtraTests
     }
 
     [Fact]
+    public async Task A_line_can_be_taken_as_if_the_server_had_sent_it()
+    {
+        await using var t = new Pretend();
+        await Assert.ThrowsAsync<NotConnectedException>(() => t.Network.SimulateAsync("PING x"));
+        t.Network.Connect();
+        var server = await t.Arrive();
+        Assert.True(await t.Network.SimulateAsync(":ann!a@h PRIVMSG me :hi"));
+        Assert.Equal("hi", (await t.Next<MessageEvent>()).Text);
+        Assert.False(await t.Network.SimulateAsync(""));
+        Assert.False(await t.Network.SimulateAsync("PING x\r\nPING y"));
+        Assert.True(await t.Network.SimulateAsync("PING :there"));
+        await server.Expect("PONG");
+    }
+
+    [Fact]
     public async Task An_unknown_command_is_told_whole()
     {
         await using var t = new Pretend();

@@ -1320,7 +1320,30 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         // The end of the line was taken off already.
         Interlocked.Add(ref _bytesReceived, bytes.Length + 2);
-        var line = TextEncodings.Decode(bytes, _settings.FallbackEncoding);
+        Hear(connection, TextEncodings.Decode(bytes, _settings.FallbackEncoding));
+    }
+
+    /// <summary>
+    /// Takes a line as if the server had sent it, for trying out what happens then. What answers
+    /// it goes to the server as usual. False when it isn't a line of IRC.
+    /// </summary>
+    public Task<bool> SimulateAsync(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return WithConnection(connection =>
+        {
+            if (line.AsSpan().ContainsAny('\r', '\n', '\0') || !IrcMessage.TryParse(line, out _))
+            {
+                return false;
+            }
+
+            Hear(connection, line);
+            return true;
+        });
+    }
+
+    private void Hear(Connection connection, string line)
+    {
         if (ReportsRawLines)
         {
             Raise(new RawLineEvent(LineRedactor.Redact(line), IsFromServer: true));
