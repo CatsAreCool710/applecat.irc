@@ -69,7 +69,7 @@ public static partial class LineRedactor
 
         // Some networks want it with the server's name: NickServ@services.dal.net.
         var nick = name.Split('@')[0];
-        return nick.EndsWith("serv", StringComparison.OrdinalIgnoreCase) || nick.StartsWith('*') || nick is "Q" or "X" or "q" or "x";
+        return nick.EndsWith("serv", StringComparison.OrdinalIgnoreCase) || nick.StartsWith('*') || nick is "Q" or "X" or "q" or "x" || nick.Equals("X3", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -81,7 +81,7 @@ public static partial class LineRedactor
         ArgumentNullException.ThrowIfNull(name);
         var nick = name.Split('@')[0];
         return nick.StartsWith('*') || Services.Contains(nick)
-            || (nick is "Q" or "X" or "L" or "q" or "x" or "l" && (name.Contains('@', StringComparison.Ordinal) || (host is not null && (host.EndsWith(".quakenet.org", StringComparison.OrdinalIgnoreCase) || host.EndsWith("undernet.org", StringComparison.OrdinalIgnoreCase)))));
+            || (nick is "Q" or "X" or "L" or "q" or "x" or "l" or "X3" or "x3" && (name.Contains('@', StringComparison.Ordinal) || (host is not null && (host.EndsWith(".quakenet.org", StringComparison.OrdinalIgnoreCase) || host.EndsWith("undernet.org", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".afternet.org", StringComparison.OrdinalIgnoreCase)))));
     }
 
     private static readonly FrozenSet<string> Services = new[]

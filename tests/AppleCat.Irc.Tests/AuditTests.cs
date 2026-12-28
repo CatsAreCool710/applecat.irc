@@ -889,6 +889,7 @@ public sealed class AuditTests
     [InlineData("q", "newpass old hunter2 hunter2", "newpass [hidden]")]
     [InlineData("NickServ", "GROUP ann hunter2", "GROUP [hidden]")]
     [InlineData("NickServ", "HELP", "HELP")]
+    [InlineData("X3", "auth me secret", "auth [hidden]")]
     [InlineData("ann", "identify hunter2", "identify hunter2")]
     public void Shows_what_was_said_to_a_service_without_its_password(string target, string text, string shown)
     {
