@@ -124,8 +124,8 @@ public sealed class IrcNetwork : IAsyncDisposable
     private string? _away;
 
     /// <summary>Makes a network. Nothing happens until <see cref="Connect"/>.</summary>
-    public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null)
-        : this(settings, promises, new TcpTransportFactory(), TimeProvider.System, Random.Shared, turns)
+    public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null, TimeProvider? clock = null)
+        : this(settings, promises, new TcpTransportFactory(), clock ?? TimeProvider.System, Random.Shared, turns)
     {
     }
 
@@ -176,10 +176,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// What time it is for the server, which can be minutes from this computer's clock. Messages
     /// carry the server's time, so this is what to compare them with.
     /// </summary>
-    public DateTimeOffset ServerTime => _clock.GetUtcNow() + ServerIsAhead;
-
-    /// <summary>How far the server's clock is ahead of ours, or behind it when this is less than zero.</summary>
-    public TimeSpan ServerIsAhead => TimeSpan.FromTicks(Interlocked.Read(ref _ticksAhead));
+    public DateTimeOffset ServerTime => _clock.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _ticksAhead));
 
     /// <summary>What went over the connections of this network since it was made, without what encryption adds.</summary>
     public IrcTraffic Traffic => new(
