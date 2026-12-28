@@ -115,6 +115,7 @@ internal sealed partial class IrcSession
                 continue;
             }
 
+            var isNew = !_users.Contains(source.Name);
             var user = Meet(source);
             if (Has("extended-join") && message.Parameters.Length >= 3)
             {
@@ -139,6 +140,11 @@ internal sealed partial class IrcSession
             }
 
             Raise(new JoinedEvent(channel.Name, user.Info, isSelf) { IsNetjoin = inNetjoin }, time);
+            if (!isSelf && isNew && !inNetjoin && user.Account is null)
+            {
+                AskAccount(user.Nick);
+            }
+
             if (isSelf)
             {
                 if (NoListOnJoin.Any(Has))
@@ -586,6 +592,8 @@ internal sealed partial class IrcSession
         _online.Use(rules.CaseMapping);
         _notWatched.Use(rules.CaseMapping);
         _askedWho.Use(rules.CaseMapping);
+        _askedAccount.Use(rules.CaseMapping);
+        _askedAbout.Use(rules.CaseMapping);
         _friends.Use(rules.CaseMapping);
         _registering.Use(rules.CaseMapping);
         _leftAt.Use(rules.CaseMapping);

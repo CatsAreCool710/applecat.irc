@@ -122,6 +122,7 @@ internal sealed partial class IrcSession
         GiveUpOnLogin();
         GiveUpOnNetworks();
         PollIfDue();
+        AskAboutFriendsIfDue();
         SyncMetadataIfDue();
         LetGoOfRegistering();
         return Take();

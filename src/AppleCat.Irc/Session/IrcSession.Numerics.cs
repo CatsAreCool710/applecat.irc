@@ -137,10 +137,14 @@ internal sealed partial class IrcSession
             case "602" or "603" or "606" or "607": break;
             case "734" when WatchRefused(message[2]): break;
             case "512" when Rules.HasWatch && WatchRefused(message[1]): break;
-            case "352" or "354" when ToldWho(message, code): break;
+            case "352" or "354" when ToldWho(message, code, time): break;
 
             // Asked too often. The details aren't worth asking again for.
-            case "263" when message[1].Equals("WHO", StringComparison.OrdinalIgnoreCase) && _askedWho.Count > 0: _askedWho.Clear(); break;
+            case "263" when _asking is not null && message[1].Equals("WHOIS", StringComparison.OrdinalIgnoreCase): _asking = null; break;
+            case "263" when message[1].Equals("WHO", StringComparison.OrdinalIgnoreCase) && _askedWho.Count + _askedAccount.Count > 0:
+                _askedWho.Clear();
+                _askedAccount.Clear();
+                break;
 
             // The list never comes, so whoever waits for its end would wait forever.
             case "263" when message[1].Equals("LIST", StringComparison.OrdinalIgnoreCase):
@@ -218,6 +222,9 @@ internal sealed partial class IrcSession
                 _methodsNamed = [.. message[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
                 break;
 
+            // A friend left before we asked about them. The end comes after it.
+            case "401" when IsAsking(message[1]): break;
+
             // Before failed joins: some of these mean either, and a message we just sent there is the likelier cause.
             case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"
                 or "439" or "477" or "486" or "489" or "492" or "531" or "707" or "716"
@@ -236,6 +243,9 @@ internal sealed partial class IrcSession
 
             // Any other refusal that carries a message's label is about that message.
             case ['4' or '5', ..] when LabelOf(message, context) is { } label && Undelivered(label, "", message.Last, time): break;
+
+            // Something that only this server has in its answers.
+            case not "318" when code[0] == '3' && IsAsking(message[1]) && IsWhois(message): break;
 
             default:
                 var subject = message.Parameters.Length > 2 ? message.Parameters[1..^1] : [];
@@ -410,7 +420,19 @@ internal sealed partial class IrcSession
 
     private void WhoisEnded(string nick, DateTimeOffset time)
     {
-        if (_whois.Remove(Rules.CaseMapping.Fold(nick), out var whois))
+        var isKnown = _whois.Remove(Rules.CaseMapping.Fold(nick), out var whois);
+        if (IsAsking(nick))
+        {
+            if (isKnown)
+            {
+                ToldOfFriend(whois!.AwayReason, time);
+            }
+
+            _asking = null;
+            return;
+        }
+
+        if (isKnown && whois is not null)
         {
             Raise(
                 new WhoisEvent

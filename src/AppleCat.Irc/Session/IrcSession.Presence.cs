@@ -25,8 +25,9 @@ namespace AppleCat.Irc.Session;
 internal sealed partial class IrcSession
 {
     private const string WhoToken = "717";
+    private const string AccountToken = "718";
     private const int MostWatched = 1000;
-    private static readonly TimeSpan PollEvery = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan WhoisTimeout = TimeSpan.FromMinutes(1);
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
     private readonly Queue<string[]> _polled = new();
@@ -39,6 +40,17 @@ internal sealed partial class IrcSession
     /// <summary>What we were told about friends who share no channel with us.</summary>
     private readonly NameMap<User> _friends = new(CaseMapping.Rfc1459);
     private long _polledAt;
+
+    /// <summary>When we last asked about a friend whom the server doesn't keep us told of.</summary>
+    private readonly NameMap<long> _askedAbout = new(CaseMapping.Rfc1459);
+
+    /// <summary>Whom we are asking about by ourselves, so the user hears only of what changed.</summary>
+    private (string Nick, bool IsFirst)? _asking;
+    private long _askingSince;
+
+    /// <summary>Those who joined and whose account we are asking for.</summary>
+    private readonly NameMap<bool> _askedAccount = new(CaseMapping.Rfc1459);
+    private long _askedAccountAt;
     private bool _watchingIsStale;
 
     /// <summary>Sets whose coming and going to report, in place of any set before.</summary>
@@ -51,13 +63,14 @@ internal sealed partial class IrcSession
 
         _watchedFor = nicks;
         _friends.Clear();
+        _askedAbout.Clear();
         UpdateWatching();
         return Take();
     }
 
     /// <summary>
     /// Tells the server whom to watch. Servers have one of two ways of doing it, or neither, and
-    /// then we ask every minute.
+    /// then we ask now and then.
     /// </summary>
     private void UpdateWatching()
     {
@@ -138,11 +151,66 @@ internal sealed partial class IrcSession
     private void PollIfDue()
     {
         if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
-            && _options.Clock.GetElapsedTime(_polledAt) >= PollEvery)
+            && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery())
         {
             // Answers that never came mustn't shift the ones that do.
             _polled.Clear();
             Poll();
+        }
+    }
+
+    /// <summary>
+    /// Asks whether friends are away, where the server doesn't say so by itself. One at a time, as
+    /// servers slow down those who ask a lot. ZNC gives the answers to the user's other programs too.
+    /// </summary>
+    private void AskAboutFriendsIfDue()
+    {
+        var every = _options.AskAboutFriendsEvery();
+        if (_asking is not null && _options.Clock.GetElapsedTime(_askingSince) >= WhoisTimeout)
+        {
+            _asking = null;
+        }
+
+        if (!IsReady || every <= TimeSpan.Zero || _asking is not null || Bouncer == BouncerKind.Znc)
+        {
+            return;
+        }
+
+        foreach (var nick in _watchedFor)
+        {
+            var wasAsked = _askedAbout.TryGet(nick, out var at);
+            if (_online.TryGet(nick, out var isOnline) && isOnline == true && !TellsAway(nick) && (!wasAsked || _options.Clock.GetElapsedTime(at) >= every))
+            {
+                _askedAbout[nick] = _askingSince = _options.Clock.GetTimestamp();
+                _asking = (nick, !wasAsked);
+                Send(SendPriority.Background, "WHOIS", nick);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Whether the server tells us when this friend goes away.</summary>
+    private bool TellsAway(string nick) => (Has("away-notify") && _users.Contains(nick))
+        || (Rules.HasMonitor && !_notWatched.Contains(nick) && (Has("extended-monitor") || Has(OldExtendedMonitor)));
+
+    private bool IsAsking(string nick) => _asking is { } its && Same(its.Nick, nick);
+
+    /// <summary>What we asked about a friend by ourselves is there.</summary>
+    private void ToldOfFriend(string? awayReason, DateTimeOffset time)
+    {
+        var (nick, isFirst) = _asking!.Value;
+        _asking = null;
+        if (!_users.TryGet(nick, out var user) && !_friends.TryGet(nick, out user))
+        {
+            return;
+        }
+
+        var before = user.Info;
+        user.Away = awayReason is null ? null
+            : user.Away is { } away ? away with { Reason = awayReason } : new AwayInfo(awayReason, time, IsExact: !isFirst);
+        if (user.Info != before)
+        {
+            Raise(new UserChangedEvent(before, user.Info, awayReason), time);
         }
     }
 
@@ -197,6 +265,7 @@ internal sealed partial class IrcSession
         if (!isOnline)
         {
             _friends.Remove(nick);
+            _askedAbout.Remove(nick);
             NickIsFree(nick);
         }
     }
@@ -230,9 +299,44 @@ internal sealed partial class IrcSession
         }
     }
 
-    /// <summary>One person from a WHO. Returns false when we didn't ask.</summary>
-    private bool ToldWho(IrcMessage message, string code)
+    /// <summary>
+    /// Asks for the account of someone who joined, where the server doesn't say it. When many come
+    /// at once, only so many are asked about.
+    /// </summary>
+    private void AskAccount(string nick)
     {
+        if (_askedAccount.Count > 0 && _options.Clock.GetElapsedTime(_askedAccountAt) >= WhoisTimeout)
+        {
+            _askedAccount.Clear();
+        }
+
+        if (Rules.HasWhox && !Has("extended-join") && Bouncer != BouncerKind.Znc && _askedAccount.Count < _options.MostAccountsToAsk() && !_askedAccount.Contains(nick))
+        {
+            _askedAccount[nick] = true;
+            _askedAccountAt = _options.Clock.GetTimestamp();
+            Send(SendPriority.Background, "WHO", nick, "%tna," + AccountToken);
+        }
+    }
+
+    private void ToldAccount(string nick, string account, DateTimeOffset time)
+    {
+        if (_askedAccount.Contains(nick) && account is not ("0" or "*" or "") && _users.TryGet(nick, out var user) && user.Account != account)
+        {
+            var before = user.Info;
+            user.Account = account;
+            Raise(new UserChangedEvent(before, user.Info, null) { IsLookedUp = true }, time);
+        }
+    }
+
+    /// <summary>One person from a WHO. Returns false when we didn't ask.</summary>
+    private bool ToldWho(IrcMessage message, string code, DateTimeOffset time)
+    {
+        if (code == "354" && message[1] == AccountToken)
+        {
+            ToldAccount(message[2], message[3], time);
+            return true;
+        }
+
         // 354 me token channel user host nick flags account :real name
         // 352 me channel user host server nick flags :hops real name
         var isOurs = code == "354" ? message[1] == WhoToken : _askedWho.Contains(message[1]);
@@ -258,6 +362,11 @@ internal sealed partial class IrcSession
 
     private bool WhoEnded(string name, DateTimeOffset time)
     {
+        if (_askedAccount.Remove(name))
+        {
+            return true;
+        }
+
         if (!_askedWho.Remove(name))
         {
             return false;

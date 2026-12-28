@@ -36,6 +36,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- Friends who go away or come back are noticed on servers that don't tell of it: whoever is online is asked about with WHOIS, one at a time (`NetworkSettings.AskAboutFriendsEvery`). `CheckFriendsEvery` is how often to ask who is online where the server can't tell.
+- The account of someone who joins is asked for on servers with WHOX that don't say it (`MostAccountsToAsk`). `UserChangedEvent.IsLookedUp` marks what came of that.
 - `BanKind.Normal` bans a user name at a provider, and `BanKind.Custom` any `BanParts` together.
 - `NetworkSettings.MostToAskAbout` is how large a channel can be for the details of its people to be asked for, 1000 at first in place of 300.
 - `IrcNetwork.Connect` takes the server to begin with, and `ServerIndex` tells which one is used.

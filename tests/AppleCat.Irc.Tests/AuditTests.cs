@@ -299,7 +299,9 @@ public sealed class AuditTests
         t.Clear();
         t.Clock.Advance(TimeSpan.FromMinutes(2));
         t.Do(t.Session.Tick());
-        Assert.Equal(["ISON :bob cat"], t.Sent);
+
+        // Bob is there, and only asking tells whether they are away.
+        Assert.Equal(["ISON :bob cat", "WHOIS bob"], t.Sent);
         Assert.Empty(t.Events);
 
         // One that the user asked for themself is theirs to hear of.
@@ -310,6 +312,81 @@ public sealed class AuditTests
         t.Do(t.Session.WatchFor(["ann"]));
         t.Server(":s 512 me ann :Maximum size for WATCH-list is 5 entries");
         Assert.Equal("ISON ann", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Friends_are_asked_about_where_the_server_does_not_tell_who_is_away()
+    {
+        var t = Tester.Ready("", "MONITOR=50");
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        t.Server(":s 730 me :ann!u@h,bob!u@h");
+        t.Clear();
+        t.Do(t.Session.Tick());
+        t.Do(t.Session.Tick());
+        Assert.Equal(["WHOIS ann"], t.Sent);
+
+        // Away before we asked, which is no news. Nothing of the answer itself is told.
+        t.Server(":s 311 me ann u h * :Ann", ":s 301 me ann :lunch", ":s 399 me ann :something odd", ":s 318 me ann :End");
+        var first = Assert.IsType<UserChangedEvent>(Assert.Single(t.Events, e => e is not PresenceEvent));
+        Assert.Equal(("lunch", false), (first.After.Away!.Reason, first.After.Away.IsExact));
+        t.Clear();
+        t.Do(t.Session.Tick());
+        Assert.Equal(["WHOIS bob"], t.Sent);
+        t.Server(":s 401 me bob :No such nick", ":s 318 me bob :End");
+        Assert.Empty(t.Events);
+
+        // Five minutes later one is back, and then away again.
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(4));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Clock.Advance(TimeSpan.FromMinutes(1));
+        t.Do(t.Session.Tick());
+        t.Server(":s 311 me ann u h * :Ann", ":s 318 me ann :End");
+        Assert.Null(Assert.Single(t.Events.OfType<UserChangedEvent>()).After.Away);
+
+        // What the user asks for is told.
+        t.Clear();
+        t.Server(":s 311 me ann u h * :Ann", ":s 318 me ann :End");
+        t.One<WhoisEvent>();
+    }
+
+    [Theory]
+    [InlineData("extended-monitor", "MONITOR=50")]
+    [InlineData("draft/extended-monitor", "MONITOR=50")]
+    public void Friends_are_not_asked_about_where_the_server_tells(string capabilities, string rules)
+    {
+        var t = Tester.Ready(capabilities, rules);
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 730 me :ann!u@h");
+        t.Clear();
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void The_account_of_someone_who_joins_is_looked_up()
+    {
+        var t = Tester.Ready("", "WHOX");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me", ":s 366 me #a :End");
+        t.Clear();
+        t.Server(":ann!u@h JOIN #a");
+        Assert.Equal(["WHO ann %tna,718"], t.Sent);
+        t.Clear();
+        t.Server(":s 354 me 718 ann annie", ":s 315 me ann :End");
+        var changed = t.One<UserChangedEvent>();
+        Assert.Equal((null, "annie", true), (changed.Before.Account, changed.After.Account, changed.IsLookedUp));
+        Assert.DoesNotContain(t.Events, e => e is ServerReplyEvent);
+
+        // Not for more than ten at once, and not where the server says it.
+        t.Clear();
+        t.Server([.. Enumerable.Range(0, 15).Select(i => $":n{i}!u@h JOIN #a")]);
+        Assert.Equal(10, t.Sent.Count(l => l.StartsWith("WHO ", StringComparison.Ordinal)));
+        t = Tester.Ready("extended-join", "WHOX");
+        t.Server(":me!u@h JOIN #a * :Me", ":s 366 me #a :End");
+        t.Clear();
+        t.Server(":ann!u@h JOIN #a annie :Ann");
+        Assert.Empty(t.Sent);
     }
 
     [Fact]

@@ -78,6 +78,15 @@ internal sealed class SessionOptions
     /// <summary>See <see cref="Net.NetworkSettings.MostToAskAbout"/>.</summary>
     public Func<int> MostToAskAbout { get; init; } = () => 1000;
 
+    /// <summary>See <see cref="Net.NetworkSettings.MostAccountsToAsk"/>.</summary>
+    public Func<int> MostAccountsToAsk { get; init; } = () => 10;
+
+    /// <summary>See <see cref="Net.NetworkSettings.CheckFriendsEvery"/>.</summary>
+    public Func<TimeSpan> CheckFriendsEvery { get; init; } = () => TimeSpan.FromMinutes(1);
+
+    /// <summary>See <see cref="Net.NetworkSettings.AskAboutFriendsEvery"/>.</summary>
+    public Func<TimeSpan> AskAboutFriendsEvery { get; init; } = () => TimeSpan.FromMinutes(5);
+
     public string? UserName { get; init; }
 
     public string? RealName { get; init; }

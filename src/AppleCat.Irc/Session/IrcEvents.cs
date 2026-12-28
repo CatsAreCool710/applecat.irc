@@ -286,7 +286,11 @@ public sealed record ChannelCreatedEvent(string Channel, DateTimeOffset CreatedA
 public sealed record MembersEvent(string Channel, ImmutableArray<ChannelMember> Members) : IrcEvent;
 
 /// <summary>Someone's details changed: their account, host, real name or being away.</summary>
-public sealed record UserChangedEvent(UserInfo Before, UserInfo After, string? AwayReason) : IrcEvent;
+public sealed record UserChangedEvent(UserInfo Before, UserInfo After, string? AwayReason) : IrcEvent
+{
+    /// <summary>Nothing happened just now. We asked for the account of someone who joined, and they had it already.</summary>
+    public bool IsLookedUp { get; init; }
+}
 
 /// <summary>We became away, or came back.</summary>
 public sealed record OwnAwayChangedEvent(bool IsAway) : IrcEvent;

@@ -286,6 +286,22 @@ public sealed record NetworkSettings
     public int MostToAskAbout { get; init; } = 1000;
 
     /// <summary>
+    /// Where the server has WHOX but doesn't say the account of someone who joins, the account is
+    /// asked for. This is for how many people at once at most, so that many joins in a row don't
+    /// slow down everything else. 0 never asks.
+    /// </summary>
+    public int MostAccountsToAsk { get; init; } = 10;
+
+    /// <summary>How often to ask which of the people watched for are online, where the server can't tell by itself.</summary>
+    public TimeSpan CheckFriendsEvery { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How often to ask whether each of them who is online is away, with WHOIS, where the server
+    /// doesn't tell. Zero never asks. Nobody is asked about through ZNC.
+    /// </summary>
+    public TimeSpan AskAboutFriendsEvery { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// After a connection over IPv6 broke because of this end, prefers IPv4 for as long as this
     /// network is there. It changes nothing for <see cref="AddressKind.IPv6"/>.
     /// </summary>
