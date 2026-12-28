@@ -75,7 +75,12 @@ internal sealed record TransportOptions(
     ImmutableArray<string> AcceptedCertificates,
     bool MustBeVouchedFor)
 {
+    internal static readonly TimeSpan LongestPreferred = TimeSpan.FromSeconds(10);
+
     public AddressKind AddressKind { get; init; }
+
+    /// <summary>How long the preferred kind of address is tried before the other one.</summary>
+    public TimeSpan PreferredWithin { get; init; } = LongestPreferred;
 
     public IPAddress? LocalAddress { get; init; }
 }
@@ -185,8 +190,6 @@ internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false, 
 /// <summary>Opens real connections.</summary>
 internal sealed class TcpTransportFactory : ITransportFactory
 {
-    private static readonly TimeSpan PreferredWithin = TimeSpan.FromSeconds(10);
-
     public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         var host = ToAscii(options.Host);
@@ -260,7 +263,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
     private static async Task<NetworkStream?> TryPreferredAsync(string host, TransportOptions options, CancellationToken cancellation)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        limit.CancelAfter(PreferredWithin);
+        limit.CancelAfter(options.PreferredWithin);
         try
         {
             return new NetworkStream(await OpenFromAsync(host, options with { AddressKind = options.AddressKind == AddressKind.PreferIPv4 ? AddressKind.IPv4 : AddressKind.IPv6 }, limit.Token).ConfigureAwait(false), ownsSocket: true);

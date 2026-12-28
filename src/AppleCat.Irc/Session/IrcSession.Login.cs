@@ -186,7 +186,7 @@ internal sealed partial class IrcSession
                         _offered.Remove(name);
                         _enabled.Remove(name);
                         _refused.Remove(name);
-                        if (_seen.Remove(name))
+                        if (_seen.Remove(name) && _withdrawn.Count < MostOffered)
                         {
                             _withdrawn.Add(name);
                         }

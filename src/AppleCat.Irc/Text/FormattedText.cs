@@ -21,7 +21,7 @@ using System.Text;
 
 namespace AppleCat.Irc.Text;
 
-/// <summary>A colour in a message: one of the numbered ones (0 to 98), or an exact one.</summary>
+/// <summary>A color in a message: one of the numbered ones (0 to 98), or an exact one.</summary>
 public readonly record struct TextColor
 {
     private TextColor(int value, bool isExact)
@@ -30,16 +30,16 @@ public readonly record struct TextColor
         IsExact = isExact;
     }
 
-    /// <summary>The colour's number, or red, green and blue as 0xRRGGBB when <see cref="IsExact"/>.</summary>
+    /// <summary>The color's number, or red, green and blue as 0xRRGGBB when <see cref="IsExact"/>.</summary>
     public int Value { get; }
 
     /// <summary>True for red, green and blue; false for a number.</summary>
     public bool IsExact { get; }
 
-    /// <summary>A numbered colour.</summary>
+    /// <summary>A numbered color.</summary>
     public static TextColor Numbered(int number) => new(number, false);
 
-    /// <summary>An exact colour.</summary>
+    /// <summary>An exact color.</summary>
     public static TextColor Exact(int rgb) => new(rgb, true);
 }
 
@@ -300,7 +300,7 @@ public static class FormattedText
         }
     }
 
-    // Colour 99 means the reader's normal colour.
+    // Color 99 means the reader's normal color.
     private static TextColor? ReadColor(ReadOnlySpan<char> digits, bool exact)
     {
         if (exact)

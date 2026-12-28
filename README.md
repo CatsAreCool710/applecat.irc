@@ -2,7 +2,7 @@
 
 An IRC client library for .NET 11. It has no interface code, no Windows code and no packages it depends on. AppleCat is built on it, by way of AppleCat.Core, but it knows nothing about AppleCat.
 
-Status: written, with automatic tests passing on Windows, some of them against a real Ergo server. Not yet tried with ZNC or soju, or on Mac or Linux.
+Status: used by AppleCat every day. Automatic tests run on Windows, Linux and Mac, some of them against a real Ergo server.
 
 ## Using it
 

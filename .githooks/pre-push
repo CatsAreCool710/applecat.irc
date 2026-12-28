@@ -24,7 +24,14 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 none=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
 pushes=no
 while read -r _ new remote_ref old; do
-    [ "$new" = "$none" ] || pushes=yes
+    if [ "$new" != "$none" ]; then
+        pushes=yes
+        # The checks look at the folder, so it has to be what goes out.
+        if [ "$(git rev-parse "$new^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "pre-push: $remote_ref would get a commit that isn't the one checked out here. Switch to it first, so that what goes out is what gets tested." >&2
+            exit 1
+        fi
+    fi
     case "$remote_ref" in
         refs/heads/main | refs/heads/dev) ;;
         *) continue ;;
@@ -47,5 +54,9 @@ done
 
 # Git tells hooks where its files are, which would mislead git commands in the tests.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: there are changes that aren't committed, so the tests would test something else than what goes out. Commit or stash them first." >&2
+    exit 1
+fi
 echo "pre-push: running scripts/check.sh" >&2
 exec scripts/check.sh

@@ -53,6 +53,12 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
 
     public required int Port { get; init; }
 
+    /// <summary>It has no encryption, though the network's first server does. What is secret doesn't go over it.</summary>
+    public bool IsLessPrivate { get; init; }
+
+    /// <summary>The network's password isn't for this server, so a fresh one isn't either.</summary>
+    public bool KeepsServerPassword { get; init; }
+
     public bool IsOpen { get; set; }
 
     /// <summary>An authority, not only an earlier decision of the user's, vouches for the server.</summary>

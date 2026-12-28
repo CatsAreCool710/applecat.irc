@@ -222,8 +222,10 @@ internal sealed partial class IrcSession
                 _methodsNamed = [.. message[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
                 break;
 
-            // A friend left before we asked about them. The end comes after it.
-            case "401" when IsAsking(message[1]): break;
+            // A friend left before we asked about them. The end comes after it. What the user just said to them didn't arrive either.
+            case "401" when IsAsking(message[1]):
+                _ = Undelivered(LabelOf(message, context), message[1], message.Last, time);
+                break;
 
             // Before failed joins: some of these mean either, and a message we just sent there is the likelier cause.
             case "401" or "402" or "403" or "404" or "407" or "408" or "411" or "412" or "413" or "414" or "415"

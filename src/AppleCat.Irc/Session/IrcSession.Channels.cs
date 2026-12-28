@@ -166,12 +166,20 @@ internal sealed partial class IrcSession
                 var user = InfoOf(source);
                 if (IsMe(source.Name))
                 {
-                    _leftAt[channel.Name] = time;
+                    RememberLeaving(channel.Name, time);
                 }
 
                 Leave(channel, source.Name);
                 Raise(new PartedEvent(channel.Name, user, reason, IsMe(source.Name)), time);
             }
+        }
+    }
+
+    private void RememberLeaving(string channel, DateTimeOffset time)
+    {
+        if (_leftAt.Count < MostChannels || _leftAt.Contains(channel))
+        {
+            _leftAt[channel] = time;
         }
     }
 
@@ -181,7 +189,7 @@ internal sealed partial class IrcSession
         {
             if (IsMe(message[1]))
             {
-                _leftAt[channel.Name] = time;
+                RememberLeaving(channel.Name, time);
             }
 
             Leave(channel, message[1]);
@@ -196,6 +204,12 @@ internal sealed partial class IrcSession
         foreach (var channel in shared)
         {
             channel.Members.Remove(source.Name);
+        }
+
+        // Lists that are still arriving have people who aren't members for us yet.
+        foreach (var listed in _listing.Values)
+        {
+            listed.Remove(source.Name);
         }
 
         _users.Remove(source.Name);
@@ -277,7 +291,11 @@ internal sealed partial class IrcSession
         {
             channel.Members.Remove(source.Name, out var status);
             channel.Members[newNick] = status ?? "";
-            if (_listing.TryGet(channel.Name, out var listed) && listed.Remove(source.Name, out var listedAs))
+        }
+
+        foreach (var listed in _listing.Values)
+        {
+            if (listed.Remove(source.Name, out var listedAs))
             {
                 listed[newNick] = listedAs;
             }
@@ -332,16 +350,25 @@ internal sealed partial class IrcSession
         var affected = new List<string>();
         foreach (var change in changes)
         {
-            if (change is { Kind: ModeKind.Status, Value: { } nick } && channel.Members.TryGet(nick, out var status))
+            if (change is not { Kind: ModeKind.Status, Value: { } nick })
+            {
+                continue;
+            }
+
+            string Changed(string status)
             {
                 var symbol = Rules.StatusSymbols[Rules.StatusModes.IndexOf(change.Mode, StringComparison.Ordinal)];
-                var held = status.Where(s => s != symbol).Concat(change.IsAdded ? [symbol] : []);
-                var now = InOrder(held);
-                channel.Members[_users.TryGet(nick, out var user) ? user.Nick : nick] = now;
-                if (_listing.TryGet(channel.Name, out var listed) && listed.Contains(nick))
-                {
-                    listed[nick] = now;
-                }
+                return InOrder(status.Where(s => s != symbol).Concat(change.IsAdded ? [symbol] : []));
+            }
+
+            if (_listing.TryGet(channel.Name, out var listed) && listed.TryGet(nick, out var listedAs))
+            {
+                listed[nick] = Changed(listedAs);
+            }
+
+            if (channel.Members.TryGet(nick, out var status))
+            {
+                channel.Members[_users.TryGet(nick, out var user) ? user.Nick : nick] = Changed(status);
 
                 if (!affected.Contains(nick, Rules.CaseMapping))
                 {

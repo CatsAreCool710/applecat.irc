@@ -98,6 +98,9 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>Which of the servers is next: 0 for the first.</summary>
     private int _serverIndex;
+
+    // Servers that don't want us, or whose certificate isn't trusted, counted as in ServerIndex. Another one may let us in.
+    private readonly HashSet<int> _refusedBy = [];
     private long _retrySetAt;
     private TimeSpan? _retryIn;
     private DateTimeOffset? _seenUpTo;
@@ -204,6 +207,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         _failures = 0;
         _isWanted = true;
         _upgradePort = null;
+        _refusedBy.Clear();
         if (server is { } wanted && wanted >= 0 && wanted <= _settings.OtherServers.Length)
         {
             _serverIndex = wanted;
@@ -314,6 +318,8 @@ public sealed class IrcNetwork : IAsyncDisposable
                 _serverIndex = 0;
             }
 
+            // A password or a certificate may be right now.
+            _refusedBy.Clear();
             if (!settings.Nick.Equals(_settings.Nick, StringComparison.Ordinal))
             {
                 _chosenNick = null;
@@ -1083,15 +1089,19 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         _retryIn = null;
         var settings = _settings;
+        var isLessPrivate = false;
+        var hasOwnPassword = false;
         if (_serverIndex > 0 && _serverIndex <= settings.OtherServers.Length)
         {
             var server = settings.OtherServers[_serverIndex - 1];
+            isLessPrivate = settings.UseTls && !server.UseTls;
+            hasOwnPassword = server.Password is not null;
             settings = settings with
             {
                 Host = server.Host,
                 Port = server.Port,
                 UseTls = server.UseTls,
-                ServerPassword = server.Password ?? (server.UseTls || !settings.UseTls ? settings.ServerPassword : null),
+                ServerPassword = server.Password ?? (isLessPrivate ? null : settings.ServerPassword),
                 AddressKind = server.AddressKind ?? settings.AddressKind,
                 LocalAddress = server.LocalAddress ?? settings.LocalAddress,
             };
@@ -1146,6 +1156,8 @@ public sealed class IrcNetwork : IAsyncDisposable
             Host = settings.Host,
             Port = port,
             Settings = settings,
+            IsLessPrivate = isLessPrivate && !useTls,
+            KeepsServerPassword = isLessPrivate || hasOwnPassword,
         };
         Server = settings.Host;
         SetState(ConnectionState.Connecting);
@@ -1160,6 +1172,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             AddressKind = _prefersIPv4 && settings is { FallsBackToIPv4: true, AddressKind: AddressKind.Any or AddressKind.PreferIPv6 } ? AddressKind.PreferIPv4 : settings.AddressKind,
             LocalAddress = settings.LocalAddress,
+
+            // The other kind of address needs time too.
+            PreferredWithin = settings.ConnectTimeout / 2 < TransportOptions.LongestPreferred ? settings.ConnectTimeout / 2 : TransportOptions.LongestPreferred,
         };
         var wait = _turns is null || IsThisComputer(settings.Host) ? TimeSpan.Zero : _turns.Take(settings.Host, _turn, _clock.GetUtcNow());
         _ = OpenAsync(connection, options, wait, connection.Cancellation.Token);
@@ -1202,7 +1217,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 OwnAddress = connection.OwnAddress = own;
                 if (fresh is not null)
                 {
-                    connection.Session.Use(fresh);
+                    connection.Session.Use(connection.KeepsServerPassword ? new FreshSecrets { AccountPassword = fresh.AccountPassword } : fresh);
                 }
 
                 Opened(connection, isVouchedFor);
@@ -1357,8 +1372,27 @@ public sealed class IrcNetwork : IAsyncDisposable
             _promises.Keep(connection.Host, promise with { ExpiresAt = _clock.GetUtcNow() + promise.Duration });
         }
 
-        var isFinal = reason is DisconnectReason.Requested or DisconnectReason.CertificateRefused or DisconnectReason.LoginFailed
+        var isRefused = reason is DisconnectReason.CertificateRefused or DisconnectReason.LoginFailed
             or DisconnectReason.ServerPasswordRefused or DisconnectReason.Banned or DisconnectReason.NoNickAccepted;
+        var isFinal = reason == DisconnectReason.Requested;
+        if (isRefused)
+        {
+            // What is missing before a server was even asked is missing for all of them.
+            _refusedBy.Add(_serverIndex);
+            isFinal = _refusedBy.Count > _settings.OtherServers.Length || (reason == DisconnectReason.LoginFailed && !connection.IsOpen);
+        }
+
+        if (reason != DisconnectReason.Requested && !_settings.OtherServers.IsEmpty && (isRefused || connection.RegisteredAt is null))
+        {
+            // It never let us in, so try the next one. The user may be the one to do that.
+            do
+            {
+                _serverIndex = isFinal ? 0 : (_serverIndex + 1) % (_settings.OtherServers.Length + 1);
+            }
+            while (!isFinal && _refusedBy.Contains(_serverIndex));
+            _upgradePort = null;
+        }
+
         if (isFinal || !_settings.ReconnectsAutomatically || (_settings.ReconnectTries > 0 && _failures >= _settings.ReconnectTries))
         {
             _isWanted = false;
@@ -1369,13 +1403,6 @@ public sealed class IrcNetwork : IAsyncDisposable
             _cameTooOften = detail.Contains("throttl", StringComparison.OrdinalIgnoreCase)
                 || detail.Contains("too fast", StringComparison.OrdinalIgnoreCase);
             _retryIn = _delay.Next(_settings.ReconnectDelay, _settings.LongestReconnectDelay, _cameTooOften);
-            if (connection.RegisteredAt is null && !_settings.OtherServers.IsEmpty)
-            {
-                // It never let us in, so try the next one.
-                _serverIndex = (_serverIndex + 1) % (_settings.OtherServers.Length + 1);
-                _upgradePort = null;
-            }
-
             _retrySetAt = _clock.GetTimestamp();
         }
 
@@ -1622,6 +1649,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             case RegisteredEvent:
                 connection.RegisteredAt = connection.LastTickAt = _clock.GetTimestamp();
+                _refusedBy.Clear();
                 connection.Queue.StartCounting();
                 SetState(ConnectionState.Connected);
                 break;
@@ -1738,6 +1766,13 @@ public sealed class IrcNetwork : IAsyncDisposable
         // server, or for a connection with encryption.
         foreach (var line in connection.Settings.CommandsOnConnect)
         {
+            if (connection.IsLessPrivate && LineRedactor.HasSecret(line))
+            {
+                // Everyone on the way could read it, and the user chose encryption for this network.
+                Raise(new LineSkippedEvent(line.Split(' ')[0], "it has a password in it, and this server has no encryption") { IsOurs = true });
+                continue;
+            }
+
             if (IrcMessage.TryParse(line, out var command))
             {
                 try
@@ -1747,7 +1782,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 catch (FormatException e)
                 {
                     // One that can't be sent mustn't keep us from connecting.
-                    Raise(new LineSkippedEvent(command.Command, e.Message));
+                    Raise(new LineSkippedEvent(command.Command, e.Message) { IsOurs = true });
                     continue;
                 }
 

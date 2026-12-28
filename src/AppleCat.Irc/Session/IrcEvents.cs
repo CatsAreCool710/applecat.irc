@@ -397,5 +397,9 @@ public sealed record ServerReplyEvent(
     public ImmutableArray<string> Parameters { get; init; } = [];
 }
 
-/// <summary>A line that made our own code fail. It was skipped.</summary>
-public sealed record LineSkippedEvent(string Command, string Detail) : IrcEvent;
+/// <summary>A line that made our own code fail, or one of ours that couldn't be sent. It was skipped.</summary>
+public sealed record LineSkippedEvent(string Command, string Detail) : IrcEvent
+{
+    /// <summary>It is one that the program wanted to send, and not one from the server.</summary>
+    public bool IsOurs { get; init; }
+}
