@@ -136,7 +136,23 @@ public sealed class BouncerLogin
 }
 
 /// <summary>Where a server is.</summary>
-public sealed record ServerAddress(string Host, int Port = 6697, bool UseTls = true);
+public sealed record ServerAddress(string Host, int Port = 6697, bool UseTls = true)
+{
+    /// <summary>
+    /// The password of this server, or null for that of the network. A server without encryption
+    /// doesn't get the network's when the first server has encryption.
+    /// </summary>
+    public string? Password { get; init; }
+
+    /// <summary>Which kind of address to connect to there, or null for that of the network.</summary>
+    public AddressKind? AddressKind { get; init; }
+
+    /// <summary>Which address of this computer to connect from, or null for that of the network.</summary>
+    public System.Net.IPAddress? LocalAddress { get; init; }
+
+    /// <summary>The place only: never the password.</summary>
+    public override string ToString() => $"{Host} {(UseTls ? "+" : "")}{Port}";
+}
 
 /// <summary>Which kind of internet address to connect to.</summary>
 public enum AddressKind

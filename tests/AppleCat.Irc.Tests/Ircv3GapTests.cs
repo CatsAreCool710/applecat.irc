@@ -199,6 +199,39 @@ public sealed class Ircv3GapTests
         Assert.Equal("two.test", (await p.AcceptLater()).Options.Host);
     }
 
+    [Theory]
+    [InlineData(1, "two.test", null, AddressKind.Any)]
+    [InlineData(2, "three.test", "PASS third", AddressKind.IPv4)]
+    public async Task Each_server_has_its_own_password(int refusals, string host, string? password, AddressKind kind)
+    {
+        await using var p = new Pretend(Pretend.Settings() with
+        {
+            UseTls = true,
+            ServerPassword = "first",
+            OtherServers = [new("two.test", 6667, UseTls: false), new("three.test") { Password = "third", AddressKind = AddressKind.IPv4 }],
+        });
+        for (var i = 0; i < refusals; i++)
+        {
+            p.Refusals.Enqueue(new IOException("no"));
+        }
+
+        p.Network.Connect();
+        var server = await p.AcceptLater();
+        Assert.Equal((host, kind), (server.Options.Host, server.Options.AddressKind));
+        Assert.Equal(password, (await Lines(server)).Find(l => l.StartsWith("PASS", StringComparison.Ordinal)));
+
+        static async Task<List<string>> Lines(PretendConnection server)
+        {
+            List<string> all = [];
+            while (all.Count == 0 || !all[^1].StartsWith("USER", StringComparison.Ordinal))
+            {
+                all.Add(await server.Expect(""));
+            }
+
+            return all;
+        }
+    }
+
     [Fact]
     public async Task Waits_before_it_joins()
     {

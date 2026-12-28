@@ -1074,7 +1074,15 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (_serverIndex > 0 && _serverIndex <= settings.OtherServers.Length)
         {
             var server = settings.OtherServers[_serverIndex - 1];
-            settings = settings with { Host = server.Host, Port = server.Port, UseTls = server.UseTls };
+            settings = settings with
+            {
+                Host = server.Host,
+                Port = server.Port,
+                UseTls = server.UseTls,
+                ServerPassword = server.Password ?? (server.UseTls || !settings.UseTls ? settings.ServerPassword : null),
+                AddressKind = server.AddressKind ?? settings.AddressKind,
+                LocalAddress = server.LocalAddress ?? settings.LocalAddress,
+            };
         }
 
         // The nick the user took since is the one to come back with.
