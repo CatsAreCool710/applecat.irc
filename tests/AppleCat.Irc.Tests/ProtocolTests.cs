@@ -107,6 +107,26 @@ public sealed class ProtocolTests
     }
 
     [Fact]
+    public void Marks_show_that_a_message_goes_on()
+    {
+        var marks = new SplitMarks(" ->", "<- ");
+        var text = string.Join(' ', Enumerable.Range(100, 60));
+        var pieces = MessageSplitter.Split(text + "\nshort", 70, null, marks);
+        Assert.All(pieces, p => Assert.InRange(p.Length, 1, 70));
+        Assert.Equal("short", pieces[^1]);
+        Assert.StartsWith("100 101", pieces[0], StringComparison.Ordinal);
+        Assert.EndsWith(" 159", pieces[^2], StringComparison.Ordinal);
+        Assert.All(pieces.SkipLast(2), p => Assert.EndsWith(" ->", p, StringComparison.Ordinal));
+        Assert.All(pieces.Skip(1).SkipLast(1), p => Assert.StartsWith("<- ", p, StringComparison.Ordinal));
+        Assert.Equal(text, string.Concat(pieces.SkipLast(1)).Replace(" -><- ", "", StringComparison.Ordinal));
+
+        // Nothing where it fits, and none that take the room of the text.
+        Assert.Equal([new string('a', 70)], MessageSplitter.Split(new string('a', 70), 70, null, marks));
+        Assert.Equal(new string('a', 70), MessageSplitter.Split(new string('a', 90), 70, null, new(new string('.', 40), ""))[0]);
+        Assert.Equal(["\x02" + new string('a', 66) + " ->", "<- \x02" + "aaaa"], MessageSplitter.Split("\x02" + new string('a', 70), 70, null, marks));
+    }
+
+    [Fact]
     public void Text_that_is_not_utf8_uses_the_fallback()
     {
         Assert.Equal("é", TextEncodings.Decode([0xE9], TextEncodings.Western));

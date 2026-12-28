@@ -95,6 +95,8 @@ internal sealed class SessionOptions
 
     public Func<CtcpQuestion, string?>? CtcpReply { get; init; }
 
+    public Func<Text.SplitMarks>? SplitMarks { get; init; }
+
     public Func<IrcSource, bool>? MayAnswer { get; init; }
 
     public IMessageCipher? Cipher { get; init; }

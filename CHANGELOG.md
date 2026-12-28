@@ -36,6 +36,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `NetworkSettings.SplitMarks` puts a mark where a message too long for one line is broken: at the end of one part, the start of the next, or both.
 - `ServerRules.NetworkIcon` is the address of the picture that a network has for itself.
 - `AddressKind.PreferIPv4` and `PreferIPv6` take the other kind when that one doesn't work.
 - `FallsBackToIPv4` can be turned off, and `DisconnectedEvent.LeavesIPv6` tells when a network goes over to IPv4.

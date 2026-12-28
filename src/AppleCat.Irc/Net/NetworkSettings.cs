@@ -311,6 +311,9 @@ public sealed record NetworkSettings
     /// <summary>What to write in. UTF-8 is right nearly everywhere.</summary>
     public Encoding SendEncoding { get; init; } = Text.TextEncodings.Utf8;
 
+    /// <summary>What shows others that a message too long for one line goes on. Servers that keep long messages whole don't need it.</summary>
+    public Text.SplitMarks SplitMarks { get; init; } = Text.SplitMarks.None;
+
     /// <summary>
     /// Replies to other programs' CTCP requests, or null to say nothing. <see cref="CtcpReplies"/>
     /// does it from texts that a user has set. Called from the network's own loop, as below.

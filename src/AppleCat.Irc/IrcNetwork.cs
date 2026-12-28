@@ -1105,6 +1105,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
             CtcpReply = question => _settings.CtcpReply?.Invoke(question),
             MayAnswer = source => _settings.MayAnswer?.Invoke(source) != false,
+            SplitMarks = () => _settings.SplitMarks,
             Cipher = settings.Cipher,
             MetadataKeys = settings.MetadataKeys,
             UnwantedCapabilities = settings.UnwantedCapabilities,

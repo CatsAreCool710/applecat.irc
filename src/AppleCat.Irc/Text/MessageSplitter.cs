@@ -21,6 +21,13 @@ using System.Text;
 
 namespace AppleCat.Irc.Text;
 
+/// <summary>What to put at the end of a piece of a line that goes on in the next message, and at the start of that one.</summary>
+public sealed record SplitMarks(string AtEnd, string AtStart)
+{
+    /// <summary>No marks.</summary>
+    public static SplitMarks None { get; } = new("", "");
+}
+
 /// <summary>
 /// Breaks text into pieces that fit an IRC line. It breaks at line ends and otherwise between
 /// words where it can, never inside a character or a colour code, and carries formatting over.
@@ -28,20 +35,27 @@ namespace AppleCat.Irc.Text;
 public static class MessageSplitter
 {
     /// <summary>Splits text into pieces of at most so many bytes. Blank lines are left out.</summary>
-    public static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding = null) =>
-        Split(text, maxBytes, encoding, repeatsFormatting: true);
+    public static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding = null, SplitMarks? marks = null) =>
+        Split(text, maxBytes, encoding, repeatsFormatting: true, marks);
 
-    internal static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding, bool repeatsFormatting)
+    internal static ImmutableArray<string> Split(string text, int maxBytes, Encoding? encoding, bool repeatsFormatting, SplitMarks? marks = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 64);
         encoding ??= Encoding.UTF8;
+        marks ??= SplitMarks.None;
+        if (encoding.GetByteCount(marks.AtStart) + encoding.GetByteCount(marks.AtEnd) > maxBytes / 4)
+        {
+            // Too long to leave enough room for the text.
+            marks = SplitMarks.None;
+        }
+
         var pieces = ImmutableArray.CreateBuilder<string>();
         foreach (var line in text.Replace("\0", "", StringComparison.Ordinal).Split(["\r\n", "\r", "\n"], StringSplitOptions.None))
         {
             if (!string.IsNullOrWhiteSpace(FormattedText.Strip(line)))
             {
-                SplitLine(line, maxBytes, encoding, repeatsFormatting, pieces);
+                SplitLine(line, maxBytes, encoding, repeatsFormatting, marks, pieces);
             }
         }
 
@@ -49,14 +63,15 @@ public static class MessageSplitter
     }
 
     private static void SplitLine(
-        string line, int maxBytes, Encoding encoding, bool repeatsFormatting, ImmutableArray<string>.Builder pieces)
+        string line, int maxBytes, Encoding encoding, bool repeatsFormatting, SplitMarks marks, ImmutableArray<string>.Builder pieces)
     {
         var style = default(TextStyle);
         var start = 0;
         while (start < line.Length)
         {
-            var opening = repeatsFormatting ? Opening(style, line[start]) : "";
+            var opening = (start > 0 ? marks.AtStart : "") + (repeatsFormatting ? Opening(style, line[start]) : "");
             var used = encoding.GetByteCount(opening);
+            var most = used + encoding.GetByteCount(line.AsSpan(start)) <= maxBytes ? maxBytes : maxBytes - encoding.GetByteCount(marks.AtEnd);
             var end = start;
             var endStyle = style;
             int spaceEnd = 0;
@@ -66,12 +81,12 @@ public static class MessageSplitter
                 var code = FormattedText.CodeLength(line, end);
                 var length = code > 0 ? code : StringInfo.GetNextTextElementLength(line, end);
                 var bytes = encoding.GetByteCount(line.AsSpan(end, length));
-                if (used + bytes > maxBytes)
+                if (used + bytes > most)
                 {
                     if (end == start)
                     {
                         // One "character" piled so high with marks that it can't fit whole.
-                        while (used + (bytes = encoding.GetByteCount(line.AsSpan(end, RuneLength(line, end)))) <= maxBytes)
+                        while (used + (bytes = encoding.GetByteCount(line.AsSpan(end, RuneLength(line, end)))) <= most)
                         {
                             used += bytes;
                             end += RuneLength(line, end);
@@ -102,7 +117,7 @@ public static class MessageSplitter
                 endStyle = spaceStyle;
             }
 
-            pieces.Add(opening + line[start..end]);
+            pieces.Add(opening + line[start..end] + (end < line.Length ? marks.AtEnd : ""));
             start = end;
             style = endStyle;
         }
