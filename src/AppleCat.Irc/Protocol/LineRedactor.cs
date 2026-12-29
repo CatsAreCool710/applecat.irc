@@ -30,9 +30,12 @@ public static partial class LineRedactor
     public static string Redact(string line) => Redact(line, null);
 
     /// <summary>The same, where one more service has passwords told to it, whatever its name.</summary>
-    public static string Redact(string line, string? service)
+    public static string Redact(string line, string? service) => Redact(line, service, false);
+
+    /// <summary>The same, on BitlBee when <paramref name="isBitlBee"/> is true, where passwords are told to root.</summary>
+    public static string Redact(string line, string? service, bool isBitlBee)
     {
-        if (service is not null && TellsTo(line, service, out var message))
+        if (TellsAService(line, service, isBitlBee, out var message))
         {
             var start = $"{message.Command} {message[0]} ";
             var at = line.IndexOf(start, StringComparison.Ordinal);
@@ -54,36 +57,79 @@ public static partial class LineRedactor
     /// The text of a message to a service or bouncer, without the password that it holds. Anything
     /// else comes back as it is. This keeps more than <see cref="Redact(string)"/>, for showing people what they sent.
     /// </summary>
-    public static string RedactMessage(string target, string text)
+    public static string RedactMessage(string target, string text) => RedactMessage(target, text, false);
+
+    /// <summary>The same, on BitlBee when <paramref name="isBitlBee"/> is true, where passwords are told to root.</summary>
+    public static string RedactMessage(string target, string text, bool isBitlBee)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(text);
-        return IsService(target) && Told().Match(text) is { Success: true } match ? match.Groups[1].Value + " " + Hidden : text;
+        if (isBitlBee && target.Split(',').Any(IsRoot) && ShownOfRoot(text) is { } shown)
+        {
+            return shown + " " + Hidden;
+        }
+
+        return target.Split(',').Any(IsService) && Told().Match(text) is { Success: true } match ? match.Groups[1].Value + " " + Hidden : text;
     }
 
     /// <summary>Whether a line holds a password or a channel's key, so that it shouldn't be kept or shown.</summary>
     public static bool HasSecret(string line) => HasSecret(line, null);
 
     /// <summary>The same, where one more service has passwords told to it, whatever its name.</summary>
-    public static bool HasSecret(string line, string? service)
+    public static bool HasSecret(string line, string? service) => HasSecret(line, service, false);
+
+    /// <summary>The same, on BitlBee when <paramref name="isBitlBee"/> is true, where passwords are told to root.</summary>
+    public static bool HasSecret(string line, string? service, bool isBitlBee)
     {
         ArgumentNullException.ThrowIfNull(line);
-        if (service is not null && TellsTo(line, service, out var told))
+        if (TellsAService(line, service, isBitlBee, out var told))
         {
-            return Told().IsMatch(told.Last);
+            // Without a colon, each word is a parameter of its own.
+            var text = string.Join(' ', told.Parameters.Skip(1));
+            return RedactMessage(told[0], text, isBitlBee) != text || (told[0].Split(',').Any(to => IsNamed(to, service)) && Told().IsMatch(text));
         }
 
-        return IrcMessage.TryParse(line, out var message) && message switch
+        return IrcMessage.TryParse(line, out var message) && message.Command.ToUpperInvariant() switch
         {
-            { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 } => RedactMessage(message[0], message.Last) != message.Last,
-            { Command: "NS" or "NICKSERV" or "AUTHSERV" } => Told().IsMatch(string.Join(' ', message.Parameters)),
+            "NS" or "NICKSERV" or "AUTHSERV" => Told().IsMatch(string.Join(' ', message.Parameters)),
+            "BITLBEE" => ShownOfRoot(string.Join(' ', message.Parameters)) is not null,
             _ => Redact(line) != line,
         };
     }
 
-    private static bool TellsTo(string line, string service, [NotNullWhen(true)] out IrcMessage? message) =>
+    /// <summary>Whether a line says something to a service, alone or among others.</summary>
+    private static bool TellsAService(string line, string? service, bool isBitlBee, [NotNullWhen(true)] out IrcMessage? message) =>
         IrcMessage.TryParse(line, out message) && message.Command.ToUpperInvariant() is "PRIVMSG" or "NOTICE" or "SQUERY" && message.Parameters.Length > 1
-        && message[0].Split(',').Any(to => to.Split('@')[0].Equals(service.Split('@')[0], StringComparison.OrdinalIgnoreCase));
+        && message[0].Split(',').Any(to => IsService(to) || (isBitlBee && IsRoot(to)) || IsNamed(to, service));
+
+    private static bool IsNamed(string to, string? service) =>
+        service is not null && to.Split('@')[0].Equals(service.Split('@')[0], StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether what is said there goes to the one who runs BitlBee: root itself, or a channel for talking to it.</summary>
+    private static bool IsRoot(string name) => name.StartsWith('&') || name.Split('@')[0].Equals("root", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What can be shown of a command for BitlBee that has a password after it, or null when it has none.</summary>
+    private static string? ShownOfRoot(string text)
+    {
+        // It takes any beginning of a word that is clear, and quotes around it.
+        static bool Is(string word, string command, int least) => word.Length >= least && command.StartsWith(word, StringComparison.OrdinalIgnoreCase);
+        var start = Addressed().Match(text).Length;
+        var words = Word().Matches(text, start).ToList();
+        string At(int index) => index < words.Count ? words[index].Value.Trim('"', '\'') : "";
+        var isAccount = Is(At(0), "account", 2);
+        var last = Is(At(0), "identify", 2) || Is(At(0), "register", 3) || Is(At(0), "drop", 2) ? 0
+            : isAccount && Is(At(1), "add", 1) ? 1
+            : isAccount || Is(At(0), "set", 2) || Is(At(0), "channel", 3) ? words.FindIndex(w => w.Value.Contains("pass", StringComparison.OrdinalIgnoreCase))
+            : -1;
+        return last >= 0 && last < words.Count - 1 ? text[..(words[last].Index + words[last].Length)] : null;
+    }
+
+    // Someone's nick in front, as in "root: help".
+    [GeneratedRegex(@"^\s*(?:[^\s:,]+[:,])?\s*", RegexOptions.CultureInvariant)]
+    private static partial Regex Addressed();
+
+    [GeneratedRegex(@"\S+", RegexOptions.CultureInvariant)]
+    private static partial Regex Word();
 
     /// <summary>Whether a name is that of a service or of a bouncer's module, such as NickServ, Q or *status.</summary>
     public static bool IsService(string name)
@@ -159,11 +205,11 @@ public static partial class LineRedactor
 
     // Commands whose whole content is secret. A mechanism's name or a lone + says nothing, but is
     // hidden too: guessing which is which isn't worth getting wrong.
-    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:PASS|AUTHENTICATE|OPER|REGISTER|VERIFY) +).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:PASS|AUTHENTICATE|AUTH|OPER|VHOST|REGISTER|VERIFY) +).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ServerSecret();
 
     // What people tell the services: NickServ, NS, a bouncer's *status and so on.
-    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:PRIVMSG|NOTICE|SQUERY) +(?:\S*Serv(?:@\S+)?|(?:X3|[QX])(?:@\S+)?|\*\S+|BouncerServ) +|ZNC +\*\S+ +|(?:NS|CS|NICKSERV|CHANSERV|AUTHSERV|IDENTIFY|LOGIN) +)).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^((?:@\S+ +)?(?::\S+ +)?(?:(?:PRIVMSG|NOTICE|SQUERY) +(?:\S*Serv(?:@\S+)?|(?:X3|[QX])(?:@\S+)?|\*\S+|BouncerServ) +|ZNC +\*\S+ +|(?:NS|CS|NICKSERV|CHANSERV|AUTHSERV|OPERSERV|BITLBEE|IDENTIFY|LOGIN) +)).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ServiceSecret();
 
     // The password a bouncer uses, among a network's other attributes.

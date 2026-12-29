@@ -66,7 +66,9 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>BitlBee, which takes people on other chat networks into IRC, knows no tags, and tells of typing in its own way.</summary>
-    private bool IsBitlBee => "BitlBee".Equals(Rules.NetworkName, StringComparison.OrdinalIgnoreCase);
+    private bool IsBitlBee => IsBitlBeeBy(Rules);
+
+    internal static bool IsBitlBeeBy(ServerRules rules) => "BitlBee".Equals(rules.NetworkName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Sends a tag of the user's program to others, on a message without text.</summary>
     public ImmutableArray<SessionEffect> Tag(string target, string name, string value)

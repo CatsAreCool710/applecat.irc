@@ -192,6 +192,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Nobody reads the events, so nothing more is read from the server until someone does. For tests.</summary>
     internal bool IsHeldBack => Volatile.Read(ref _connection) is { IsHeldBack: true };
 
+    /// <summary>It is BitlBee, where passwords are told to root. See <see cref="LineRedactor.Redact(string, string?, bool)"/>.</summary>
+    public bool IsBitlBee => IrcSession.IsBitlBeeBy(Rules);
+
     /// <summary>What went over the connections of this network since it was made, without what encryption adds.</summary>
     public IrcTraffic Traffic => new(
         Interlocked.Read(ref _linesReceived), Interlocked.Read(ref _bytesReceived), Interlocked.Read(ref _linesSent), Interlocked.Read(ref _bytesSent));
@@ -1530,7 +1533,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         if (ReportsRawLines)
         {
-            Raise(new RawLineEvent(LineRedactor.Redact(line, connection.Settings.LoginService), IsFromServer: true));
+            Raise(new RawLineEvent(LineRedactor.Redact(line, connection.Settings.LoginService, IrcSession.IsBitlBeeBy(connection.Session.Rules)), IsFromServer: true));
         }
 
         if (!IrcMessage.TryParse(line, out var message))
@@ -1564,7 +1567,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         {
             foreach (var message in line.Lines)
             {
-                Raise(new RawLineEvent(LineRedactor.Redact(message.ToLine(), connection.Settings.LoginService), IsFromServer: false));
+                Raise(new RawLineEvent(LineRedactor.Redact(message.ToLine(), connection.Settings.LoginService, IrcSession.IsBitlBeeBy(connection.Session.Rules)), IsFromServer: false));
             }
         }
 
@@ -1874,7 +1877,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         // server, or for a connection with encryption.
         foreach (var line in connection.Settings.CommandsOnConnect)
         {
-            if (connection.IsLessPrivate && LineRedactor.HasSecret(line, connection.Settings.LoginService))
+            if (connection.IsLessPrivate && LineRedactor.HasSecret(line, connection.Settings.LoginService, isBitlBee: true))
             {
                 // Everyone on the way could read it, and the user chose encryption for this network.
                 Raise(new LineSkippedEvent(line.Split(' ')[0], "it has a password in it, and this server has no encryption") { IsOurs = true });

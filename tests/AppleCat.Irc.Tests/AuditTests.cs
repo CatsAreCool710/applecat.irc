@@ -982,6 +982,16 @@ public sealed class AuditTests
     [InlineData("MODE #a -k :hunter2")]
     [InlineData(":s 324 me #a +ntk hunter2")]
     [InlineData(":ann!u@h MODE #a +k hunter2")]
+    [InlineData("VHOST ann hunter2")]
+    [InlineData("AUTH ann hunter2")]
+    [InlineData("auth ann:hunter2")]
+    [InlineData("OPERSERV LOGIN hunter2")]
+    [InlineData("PRIVMSG NickServ,bob :identify hunter2")]
+    [InlineData("PRIVMSG bob,NickServ :identify hunter2")]
+    [InlineData("privmsg bob,Q@CServe.quakenet.org,ann :auth me hunter2")]
+    [InlineData("@label=1;+x=y :me!u@h PRIVMSG NickServ,bob :identify hunter2")]
+    [InlineData("PRIVMSG  NickServ,bob  :identify hunter2")]
+    [InlineData("PRIVMSG NickServ identify hunter2")]
     public void Keys_stay_out_of_logs(string line)
     {
         Assert.DoesNotContain("hunter2", LineRedactor.Redact(line));
@@ -995,6 +1005,8 @@ public sealed class AuditTests
     [InlineData("MODE me +ik")]
     [InlineData(":s 324 me #a +nt")]
     [InlineData("PRIVMSG #a :mode +k is for keys")]
+    [InlineData("PRIVMSG bob,ann :identify yourself")]
+    [InlineData(":s NOTICE AUTH :*** Looking up your hostname")]
     public void Other_modes_can_be_read_in_logs(string line)
     {
         Assert.Equal(line, LineRedactor.Redact(line));
@@ -1016,6 +1028,72 @@ public sealed class AuditTests
     {
         Assert.Equal(shown, LineRedactor.RedactMessage(target, text));
         Assert.Equal(shown != text, LineRedactor.HasSecret($"PRIVMSG {target} :{text}"));
+    }
+
+    [Theory]
+    [InlineData("identify hunter2", "identify")]
+    [InlineData("ident -force hunter2", "ident")]
+    [InlineData("\"identify\" hunter2", "\"identify\"")]
+    [InlineData("REGISTER hunter2", "REGISTER")]
+    [InlineData("drop hunter2", "drop")]
+    [InlineData("account add jabber ann@example.org hunter2", "account add")]
+    [InlineData("acc a jabber ann@example.org hunter2", "acc a")]
+    [InlineData("account 0 set password hunter2", "account 0 set password")]
+    [InlineData("account \"my work\" set password hunter2", "account \"my work\" set password")]
+    [InlineData("account set 0/password hunter2", "account set 0/password")]
+    [InlineData("account 0 password hunter2", "account 0 password")]
+    [InlineData("channel 2 set password hunter2", "channel 2 set password")]
+    [InlineData("set password hunter2", "set password")]
+    public void What_BitlBee_is_told_is_shown_without_its_password(string text, string shown)
+    {
+        foreach (var to in new[] { "root", "ROOT", "&bitlbee", "root,ann" })
+        {
+            Assert.Equal(shown + " [hidden]", LineRedactor.RedactMessage(to, text, true));
+            Assert.Equal(text, LineRedactor.RedactMessage(to, text));
+            Assert.DoesNotContain("hunter2", LineRedactor.Redact($"PRIVMSG {to} :{text}", null, true), StringComparison.Ordinal);
+            Assert.Equal($"PRIVMSG {to} :{text}", LineRedactor.Redact($"PRIVMSG {to} :{text}"));
+            Assert.True(LineRedactor.HasSecret($"PRIVMSG {to} :{text}", null, true));
+            Assert.False(LineRedactor.HasSecret($"PRIVMSG {to} :{text}", null));
+        }
+
+        Assert.Equal($"root: {shown} [hidden]", LineRedactor.RedactMessage("&bitlbee", $"root: {text}", true));
+        Assert.Equal($"Root,{shown} [hidden]", LineRedactor.RedactMessage("&bitlbee", $"Root,{text}", true));
+        Assert.DoesNotContain("hunter2", LineRedactor.Redact("BITLBEE " + text), StringComparison.Ordinal);
+        Assert.True(LineRedactor.HasSecret("BITLBEE " + text));
+    }
+
+    [Theory]
+    [InlineData("root", "help identify")]
+    [InlineData("root", "account list")]
+    [InlineData("root", "account 0 set password")]
+    [InlineData("root", "set charset utf-8")]
+    [InlineData("root", "blist all")]
+    [InlineData("&bitlbee", "ann: idk my password was wrong")]
+    [InlineData("ann", "identify hunter2")]
+    [InlineData("#friends", "set password hunter2")]
+    public void The_rest_that_BitlBee_is_told_stays_as_it_is(string to, string text)
+    {
+        Assert.Equal(text, LineRedactor.RedactMessage(to, text, true));
+        Assert.False(LineRedactor.HasSecret($"PRIVMSG {to} :{text}", null, true));
+    }
+
+    [Fact]
+    public async Task Raw_lines_hide_what_BitlBee_is_told()
+    {
+        await using var p = new Pretend(Pretend.Settings());
+        p.Network.ReportsRawLines = true;
+        p.Network.Connect();
+        var server = await p.Arrive();
+        Assert.False(p.Network.IsBitlBee);
+        server.Send(":s 005 me NETWORK=BitlBee :are supported");
+        await p.Next<ServerSupportEvent>(s => s.Tokens.Contains("NETWORK=BitlBee"));
+        await p.Settle();
+        Assert.True(p.Network.IsBitlBee);
+        await p.Network.SayAsync("root", "account add jabber ann@example.org hunter2");
+        await server.Expect("PRIVMSG root");
+        Assert.Equal("PRIVMSG root [hidden]", (await p.Next<RawLineEvent>(l => l.Line.StartsWith("PRIVMSG", StringComparison.Ordinal))).Line);
+        server.Send(":me!u@h PRIVMSG &bitlbee :identify hunter2");
+        Assert.Equal(":me!u@h PRIVMSG &bitlbee [hidden]", (await p.Next<RawLineEvent>(l => l.Line.Contains("&bitlbee", StringComparison.Ordinal))).Line);
     }
 
     private static ServerRules Rules(params string[] tokens) => ServerRules.Default.With(tokens);
