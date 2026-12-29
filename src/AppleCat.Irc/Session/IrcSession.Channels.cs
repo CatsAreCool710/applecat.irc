@@ -641,6 +641,7 @@ internal sealed partial class IrcSession
 
     private void UseRules(ServerRules rules, DateTimeOffset time)
     {
+        var watchChanged = Rules.HasMonitor != rules.HasMonitor || Rules.HasWatch != rules.HasWatch || Rules.WatchLimit != rules.WatchLimit;
         Rules = rules;
         _channels.Use(rules.CaseMapping);
         _users.Use(rules.CaseMapping);
@@ -657,6 +658,12 @@ internal sealed partial class IrcSession
         foreach (var channel in _channels.Values)
         {
             channel.Members.Use(rules.CaseMapping);
+        }
+
+        if (IsReady && (watchChanged || _monitorRefused))
+        {
+            ResetPolling();
+            UpdateWatching(again: true);
         }
 
         Raise(new ServerRulesChangedEvent(rules), time);

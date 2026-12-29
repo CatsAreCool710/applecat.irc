@@ -60,7 +60,16 @@ internal sealed partial class IrcSession
     private readonly NameMap<bool> _askedAccount = new(CaseMapping.Rfc1459);
     private long _askedAccountAt;
     private int _accountsToSend;
-    private bool _watchingIsStale;
+    private bool _monitorRefused;
+    private long? _secondGreetingAt;
+
+    private void ResetPolling()
+    {
+        _monitorRefused = false;
+        _notWatched.Clear();
+        _polledIn.Clear();
+        _polled.Clear();
+    }
 
     /// <summary>Sets whose coming and going to report, in place of any set before.</summary>
     public ImmutableArray<SessionEffect> WatchFor(ImmutableArray<string> nicks)
@@ -86,9 +95,9 @@ internal sealed partial class IrcSession
     /// Tells the server whom to watch. Servers have one of two ways of doing it, or neither, and
     /// then we ask now and then.
     /// </summary>
-    private void UpdateWatching()
+    private void UpdateWatching(bool again = false)
     {
-        if (!IsReady || _watchingIsStale)
+        if (!IsReady || _secondGreetingAt is not null)
         {
             return;
         }
@@ -97,7 +106,7 @@ internal sealed partial class IrcSession
         var isWatching = Rules.HasMonitor || Rules.HasWatch;
         var wanted = all.Distinct(Rules.CaseMapping).Take(MostWatched).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
-        var added = wanted.Where(n => !_online.Contains(n)).ToList();
+        var added = wanted.Where(n => again || !_online.Contains(n)).ToList();
         gone.ForEach(n =>
         {
             _online.Remove(n);
@@ -106,11 +115,21 @@ internal sealed partial class IrcSession
         });
 
         // Those the server has no room for are asked about instead.
-        var room = Rules.WatchLimit - (_online.Count - _notWatched.Count);
+        var room = _monitorRefused ? 0 : Rules.WatchLimit - (again ? 0 : _online.Count - _notWatched.Count);
         var late = isWatching ? added.Skip(Math.Max(room, 0)).ToList() : [];
-        added.ForEach(n => _online[n] = null);
+        foreach (var nick in added.Where(n => !_online.Contains(n)))
+        {
+            _online[nick] = null;
+        }
+
         late.ForEach(n => _notWatched[n] = true);
         added.RemoveRange(added.Count - late.Count, late.Count);
+        if (_monitorRefused)
+        {
+            Poll();
+            return;
+        }
+
         if (Rules.HasMonitor)
         {
             SendInGroups(gone, ",", g => Send(SendPriority.Background, "MONITOR", "-", g));
@@ -181,6 +200,12 @@ internal sealed partial class IrcSession
 
     private void PollIfDue()
     {
+        // A bouncer may repeat the greeting without ever sending its end.
+        if (IsReady && _secondGreetingAt is { } at && _options.Clock.GetElapsedTime(at) >= TimeSpan.FromSeconds(10))
+        {
+            BecomeReady(Now);
+        }
+
         if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
             && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery())
         {
@@ -263,6 +288,19 @@ internal sealed partial class IrcSession
         {
             Raise(new UserChangedEvent(before, user.Info, awayReason), time);
         }
+    }
+
+    // A bouncer without an upstream connection may refuse MONITOR until its next line of rules.
+    private bool MonitorRefused()
+    {
+        if (!Rules.HasMonitor || _online.Count == 0 || _monitorRefused)
+        {
+            return false;
+        }
+
+        _monitorRefused = true;
+        UpdateWatching(again: true);
+        return true;
     }
 
     /// <summary>The server's list is full. Returns false when it was the user who asked.</summary>

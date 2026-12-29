@@ -141,6 +141,7 @@ internal sealed partial class IrcSession
             case "600" or "604": SetOnline(message[1], isOnline: true, time); break;
             case "601" or "605": SetOnline(message[1], isOnline: false, time); break;
             case "602" or "603" or "606" or "607": break;
+            case "421" when message[1].Equals("MONITOR", StringComparison.OrdinalIgnoreCase) && MonitorRefused(): break;
             case "734" when WatchRefused(message[2]): break;
             case "512" when Rules.HasWatch && WatchRefused(message[1]): break;
             case "352" or "354" when ToldWho(message, code, time): break;

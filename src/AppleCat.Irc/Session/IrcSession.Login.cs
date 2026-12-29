@@ -869,10 +869,10 @@ internal sealed partial class IrcSession
         {
             // A bouncer says this again when its own connection comes back: the server behind it
             // may be another one, but our channels follow on their own.
-            _rulesAreStale = _watchingIsStale = true;
+            _rulesAreStale = true;
+            _secondGreetingAt = _options.Clock.GetTimestamp();
             _online.Clear();
-            _notWatched.Clear();
-            _polledIn.Clear();
+            ResetPolling();
             if (message[0].Length > 0 && !IsMe(message[0]))
             {
                 ChangedNick(new IrcSource(Nick), message[0], time);
@@ -925,13 +925,14 @@ internal sealed partial class IrcSession
             }
 
             FollowMetadata();
-            UpdateWatching();
         }
-        else if (_watchingIsStale)
+        else if (_secondGreetingAt is null)
         {
-            _watchingIsStale = false;
-            UpdateWatching();
+            return;
         }
+
+        _secondGreetingAt = null;
+        UpdateWatching();
     }
 
     // ---- Nicks.

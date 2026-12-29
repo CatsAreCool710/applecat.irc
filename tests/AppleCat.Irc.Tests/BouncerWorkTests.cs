@@ -180,6 +180,94 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData("MONITOR=100", "MONITOR + ann", ":s 730 me :ann!u@h", ":s 731 me :ann")]
+    [InlineData("WATCH=100", "WATCH +ann", ":s 604 me ann u h 1 :online", ":s 601 me ann u h 1 :offline")]
+    public void A_server_can_start_watching_friends_after_its_greeting(string rules, string request, string here, string gone)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Server($":s 005 me {rules} :ok", $":s 005 me {rules} :ok", here);
+        Assert.Equal([request], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Server(gone);
+        Assert.False(t.One<PresenceEvent>().IsOnline);
+    }
+
+    [Fact]
+    public void Watching_adjusts_to_a_new_limit_and_stops_when_withdrawn()
+    {
+        var t = Tester.Ready("", "MONITOR=1");
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        t.Server(":s 730 me :ann!u@h", ":s 303 me :bob");
+        t.Clear();
+        t.Server(":s 005 me MONITOR=2 :ok", ":s 730 me :ann!u@h,bob!u@h");
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Clear();
+        t.Server(":s 005 me MONITOR=1 :ok", ":s 303 me :bob");
+        Assert.Contains("MONITOR + ann", t.Sent);
+        Assert.Contains("ISON bob", t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Clear();
+        t.Server(":s 005 me -MONITOR :ok", ":s 303 me :bob");
+        Assert.Equal(["ISON :ann bob"], t.Sent);
+        var change = t.One<PresenceEvent>();
+        Assert.Equal(("ann", false), (change.Nick, change.IsOnline));
+    }
+
+    [Fact]
+    public void A_refused_monitor_is_tried_again_at_the_next_rules()
+    {
+        var t = Tester.Ready("", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Clear();
+        t.Server(":s 421 me monitor :Unknown command");
+        Assert.Equal(["ISON ann"], t.Sent);
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        Assert.Equal(["ISON :ann bob"], t.Sent);
+        t.Server(":s 303 me :ann bob");
+        Assert.Equal("bob", t.One<PresenceEvent>().Nick);
+        t.Clear();
+        t.Server(":s 005 me MONITOR=100 :ok", ":s 730 me :ann!u@h,bob!u@h");
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_second_greeting_can_end_late_or_never(bool late)
+    {
+        var t = Tester.Ready("", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Clear();
+        t.Server(":s 001 me :Welcome", ":s 005 me MONITOR=100 :ok");
+        Assert.Empty(t.Sent);
+        if (late)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(9));
+            t.Do(t.Session.Tick());
+            Assert.Empty(t.Sent);
+            t.Clock.Advance(TimeSpan.FromSeconds(2));
+            t.Do(t.Session.Tick());
+            Assert.Equal(["MONITOR + ann"], t.Sent);
+        }
+
+        t.Server(":s 376 me :End");
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(11));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+        Assert.Empty(t.Events.OfType<ReadyEvent>());
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)
