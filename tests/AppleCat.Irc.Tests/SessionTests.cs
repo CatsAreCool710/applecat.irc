@@ -399,6 +399,38 @@ public sealed class SessionTests
         Assert.Equal(["NICK me"], t.Sent);
     }
 
+    [Theory]
+    [InlineData(":me!u@h PART #a")]
+    [InlineData(":op!u@h KICK #a me")]
+    [InlineData(":me!u@h JOIN #a")]
+    public void A_list_we_stop_reading_does_not_keep_people_away(string stop)
+    {
+        var t = Tester.Ready("away-notify");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":ann!u@h AWAY :Out");
+        Assert.Contains("ann", t.Session.WhoIsAway().People.Keys);
+        t.Server(stop);
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Fact]
+    public void A_member_of_an_unfinished_list_stays_known_when_another_channel_closes()
+    {
+        var t = Tester.Ready("away-notify account-notify");
+        t.Server(":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h ACCOUNT abc", ":ann!u@h AWAY :Out",
+            ":me!u@h JOIN #b", ":s 353 me = #b :me ann", ":me!u@h PART #a", ":s 366 me #b :End");
+        var ann = t.Session.Snapshot("#b")!.Members.Single(m => m.User.Nick == "ann").User;
+        Assert.Equal(("abc", "Out"), (ann.Account, ann.Away?.Reason));
+    }
+
+    [Fact]
+    public void A_new_case_mapping_applies_to_names_already_on_the_way()
+    {
+        var t = Tester.Ready();
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me a[", ":s 005 me CASEMAPPING=ascii :ok",
+            ":s 353 me = #a :a{", ":s 366 me #a :End");
+        Assert.Equal(["a[", "a{", "me"], t.Session.Snapshot("#a")!.Members.Select(m => m.User.Nick).Order(StringComparer.Ordinal));
+    }
+
     // ---- Channels.
 
     [Fact]

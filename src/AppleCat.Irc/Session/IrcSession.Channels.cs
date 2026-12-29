@@ -83,7 +83,7 @@ internal sealed partial class IrcSession
             if (isSelf)
             {
                 (_user, _host) = (source.User ?? _user, source.Host ?? _host);
-                _listing.Remove(name);
+                DropListing(name);
                 if (_channels.TryGet(name, out var known))
                 {
                     // A bouncer that got its own connection back joins us to where we are.
@@ -602,7 +602,7 @@ internal sealed partial class IrcSession
         if (IsMe(nick))
         {
             _channels.Remove(channel.Name);
-            _listing.Remove(channel.Name);
+            DropListing(channel.Name);
             foreach (var (member, _) in channel.Members)
             {
                 ForgetIfUnseen(member);
@@ -620,10 +620,27 @@ internal sealed partial class IrcSession
         }
     }
 
+    private void DropListing(string channel)
+    {
+        if (_listing.Remove(channel, out var list))
+        {
+            foreach (var (nick, _) in list)
+            {
+                ForgetIfUnseen(nick);
+            }
+        }
+    }
+
     // After the last shared channel we only keep hearing about friends.
     private void ForgetIfUnseen(string nick)
     {
-        if (!_channels.Values.Any(c => c.Members.Contains(nick)) && _users.Remove(nick, out var user)
+        if (_channels.Values.Any(c => c.Members.Contains(nick))
+            || _listing.Any(l => _channels.Contains(l.Key) && l.Value.Contains(nick)))
+        {
+            return;
+        }
+
+        if (_users.Remove(nick, out var user)
             && _online.TryGet(nick, out var online) && online == true && _watchedFor.Contains(nick, Rules.CaseMapping))
         {
             _friends[nick] = user;
@@ -661,6 +678,11 @@ internal sealed partial class IrcSession
         foreach (var channel in _channels.Values)
         {
             channel.Members.Use(rules.CaseMapping);
+        }
+
+        foreach (var names in _listing.Values)
+        {
+            names.Use(rules.CaseMapping);
         }
 
         if (IsReady && (watchChanged || _monitorRefused))
