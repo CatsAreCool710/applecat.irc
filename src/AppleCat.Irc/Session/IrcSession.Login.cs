@@ -238,13 +238,13 @@ internal sealed partial class IrcSession
                 break;
 
             case "NAK":
-                Refused(names);
+                var rejected = Refused(names);
                 if (_loginAsked is not null && !_offered.ContainsKey("sasl"))
                 {
                     LoginFailed(LoginFailure.NotOffered, "", time);
                 }
 
-                RaiseCapabilities(time);
+                RaiseCapabilities(time, rejected);
                 EndNegotiationIfDone(time);
                 break;
         }
@@ -505,12 +505,12 @@ internal sealed partial class IrcSession
 
     // Servers refuse a whole request for one capability in it, so ask for each alone. They may
     // also cut the refused list short, so go by order too: answers come in the order we asked.
-    private void Refused(string[] names)
+    private string? Refused(string[] names)
     {
         var pending = _requests.Find(r => names.Length > 0 && r.Names.Contains(names[0])) ?? _requests.FirstOrDefault();
         if (pending is null)
         {
-            return;
+            return null;
         }
 
         _requests.Remove(pending);
@@ -535,14 +535,17 @@ internal sealed partial class IrcSession
                 Request();
             }
         }
+
+        return request.Count == 1 ? request[0] : null;
     }
 
-    private void RaiseCapabilities(DateTimeOffset time) =>
+    private void RaiseCapabilities(DateTimeOffset time, string? rejected = null) =>
         Raise(new CapabilitiesChangedEvent(_enabled.ToImmutableSortedSet(StringComparer.Ordinal))
         {
             KeepsProfiles = KeepsProfiles,
             Offered = _seen.ToImmutableSortedDictionary(StringComparer.Ordinal),
             Refused = _refused.ToImmutableSortedSet(StringComparer.Ordinal),
+            Rejected = rejected is null ? [] : [rejected],
             Withdrawn = _withdrawn.ToImmutableSortedSet(StringComparer.Ordinal),
         }, time);
 

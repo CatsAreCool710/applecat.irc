@@ -106,6 +106,9 @@ public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled
     /// <summary>Those that the server offered and then refused.</summary>
     public ImmutableSortedSet<string> Refused { get; init; } = [];
 
+    /// <summary>Changes the server just refused, with a minus for one it wouldn't turn off.</summary>
+    public ImmutableArray<string> Rejected { get; init; } = [];
+
     /// <summary>Those that the server took back since we connected.</summary>
     public ImmutableSortedSet<string> Withdrawn { get; init; } = [];
 }

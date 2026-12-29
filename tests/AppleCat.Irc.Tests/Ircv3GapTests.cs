@@ -106,6 +106,27 @@ public sealed class Ircv3GapTests
         Assert.Contains("More information", whois.Other);
     }
 
+    [Theory]
+    [InlineData("echo-message")]
+    [InlineData("-server-time")]
+    public void A_refusal_to_change_a_capability_is_told_each_time(string request)
+    {
+        var t = Tester.Ready("server-time");
+        for (var i = 0; i < 2; i++)
+        {
+            t.Do(t.Session.RequestCapabilities([request]));
+            Assert.Contains("CAP REQ " + request, t.Sent);
+            t.Server(":s CAP me NAK :" + request);
+            var answer = t.One<CapabilitiesChangedEvent>();
+            Assert.Equal([request], answer.Rejected);
+            Assert.Contains("server-time", answer.Enabled);
+            t.Clear();
+            t.Server(":s CAP me DEL :another");
+            Assert.Empty(t.One<CapabilitiesChangedEvent>().Rejected);
+            t.Clear();
+        }
+    }
+
     [Fact]
     public void Learns_the_rules_before_it_is_let_in()
     {
