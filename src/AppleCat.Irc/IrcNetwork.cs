@@ -378,7 +378,12 @@ public sealed class IrcNetwork : IAsyncDisposable
                 rekeyed.ForEach(c => Rekey(c.Name, c.Key));
             }
 
-            added.ForEach(Want);
+            foreach (var channel in added)
+            {
+                _joinedBefore = _joinedBefore.Remove(channel.Name, Rules.CaseMapping);
+                Want(channel);
+            }
+
             _connection?.Session.DoWithout(settings.UnwantedCapabilities);
             if (_connection is { QuitAt: null } connection && IsStillFor(connection))
             {
@@ -464,6 +469,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     public void Forget(string channel) => Post(() =>
     {
         _wanted.RemoveAll(c => SameName(c.Name, channel));
+        _joinedBefore = _joinedBefore.Remove(channel, Rules.CaseMapping);
         DropRetry(_connection, channel);
         if (_connection is { } connection && connection.Asked.Exists(c => SameName(c, channel))
             && !connection.Unwanted.Exists(c => SameName(c, channel)) && connection.Session.Snapshot(channel) is null)
@@ -1439,7 +1445,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         _awayBefore = connection.RegisteredAt is not null && IsSameNetwork(connection) ? connection.Session.WhoIsAway() : _awayBefore;
         if (connection.HasJoined && IsSameNetwork(connection))
         {
-            _joinedBefore = connection.Session.ChannelNames;
+            _joinedBefore = [.. connection.Session.ChannelNames.Where(c => !_leaving.Exists(l => SameName(l, c)))];
         }
 
         _wanted.RemoveAll(c => _leaving.Any(l => SameName(l, c.Name)));
@@ -2054,7 +2060,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
 
         var earlier = _joinedBefore.ToHashSet(Rules.CaseMapping);
-        bool WasJoined(ChannelToJoin channel) => channel.WasJoined || earlier.Contains(channel.Name);
+        var settings = IsStillFor(connection) ? _settings : connection.Settings;
+        earlier.UnionWith(settings.Channels.Where(c => c.WasJoined).Select(c => c.Name));
+        bool WasJoined(ChannelToJoin channel) => earlier.Contains(channel.Name);
 
         var gone = missing.Where(WasJoined).Select(c => c.Name).ToImmutableArray();
         if (!gone.IsEmpty && IsStillFor(connection))

@@ -493,6 +493,50 @@ public sealed class NetworkTests
         Assert.Equal(["JOIN #a", "JOIN #new"], server.Transcript.Where(l => l.StartsWith("JOIN ", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("forget")]
+    [InlineData("part")]
+    [InlineData("settings")]
+    public async Task A_channel_added_back_offline_is_joined_even_if_the_server_left_it_out(string how)
+    {
+        var settings = Pretend.Settings() with
+        {
+            Channels = [new("#Cats[1]") { WasJoined = true }, new("#dogs") { WasJoined = true }],
+            Pace = SendPace.None,
+        };
+        await using var p = new Pretend(settings);
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        server.Send(":me!u@h JOIN #Cats[1]", ":me!u@h JOIN #dogs");
+        await p.Next<JoinedEvent>(e => e.Channel == "#dogs");
+        if (how == "part")
+        {
+            await p.Network.PartAsync("#cats{1}");
+            await server.Expect("PART");
+        }
+
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        if (how == "forget")
+        {
+            p.Network.Forget("#cats{1}");
+        }
+
+        p.Network.UpdateSettings(settings with { Channels = [new("#dogs") { WasJoined = true }] });
+        p.Network.UpdateSettings(settings with { Channels = [new("#dogs") { WasJoined = true }, new("#cats{1}"), new("#new")] });
+        await p.Pass(7);
+        server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :", ":s 001 me :Hi", ":s PERSISTENCE STATUS DEFAULT ON", ":s 376 me :End");
+        var ping = await server.Expect("PING ");
+        server.Send(":me!u@h JOIN #dogs", ":s PONG :" + ping[5..]);
+        var channels = (await server.Expect("JOIN"))[5..].Split(',');
+        Assert.Equal(2, channels.Length);
+        Assert.Contains("#new", channels);
+        Assert.Contains(channels, c => p.Network.Rules.CaseMapping.Equals(c, "#cats{1}"));
+    }
+
     [Fact]
     public async Task Comes_back_to_where_it_was()
     {
