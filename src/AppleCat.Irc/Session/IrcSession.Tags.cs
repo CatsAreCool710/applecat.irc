@@ -141,7 +141,7 @@ internal sealed partial class IrcSession
             return null;
         }
 
-        var limits = Limits(_offered.GetValueOrDefault(Multiline, ""));
+        var limits = Limits(_seen.GetValueOrDefault(Multiline, ""));
         var mostBytes = limits.GetValueOrDefault("max-bytes", 0);
         var mostLines = limits.GetValueOrDefault("max-lines", 100);
         room = Math.Min(room, mostBytes);

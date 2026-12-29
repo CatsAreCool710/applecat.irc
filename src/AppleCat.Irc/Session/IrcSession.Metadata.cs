@@ -47,8 +47,8 @@ internal sealed partial class IrcSession
     /// Whether people can say something about themselves here. soju only keeps its users' own
     /// settings, and tells so by leaving room for no fact at all.
     /// </summary>
-    public bool KeepsProfiles => Has(Metadata) && !_offered.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
-        && !_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase));
+    public bool KeepsProfiles => Has(Metadata) && !_seen.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
+        && !_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase));
 
     private const string SojuPrefix = "soju.im/";
 

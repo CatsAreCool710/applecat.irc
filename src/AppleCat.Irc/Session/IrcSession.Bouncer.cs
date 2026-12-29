@@ -33,11 +33,11 @@ internal sealed partial class IrcSession
     /// </summary>
     public BouncerKind Bouncer =>
         _options.Bouncer != BouncerKind.None ? _options.Bouncer
-        : _offered.ContainsKey("soju.im/bouncer-networks") ? BouncerKind.Soju
+        : _seen.ContainsKey("soju.im/bouncer-networks") ? BouncerKind.Soju
 
         // Ergo, a server, offers some of ZNC's capabilities too, but ZNC none of these.
-        : _offered.Keys.Any(c => c.StartsWith("znc.in/", StringComparison.OrdinalIgnoreCase))
-            && !_offered.ContainsKey("draft/chathistory") && !_offered.ContainsKey("labeled-response") ? BouncerKind.Znc
+        : _seen.Keys.Any(c => c.StartsWith("znc.in/", StringComparison.OrdinalIgnoreCase))
+            && !_seen.ContainsKey("draft/chathistory") && !_seen.ContainsKey("labeled-response") ? BouncerKind.Znc
         : BouncerKind.None;
 
     public bool IsBouncer => Bouncer != BouncerKind.None;

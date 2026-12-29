@@ -64,7 +64,7 @@ internal sealed partial class IrcSession
     private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>What the server said of each, whether we want it or not, for people to look at.</summary>
+    /// <summary>What the server said of each, also for those we never ask for.</summary>
     private readonly SortedDictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedSet<string> _refused = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedSet<string> _withdrawn = new(StringComparer.OrdinalIgnoreCase);
@@ -378,7 +378,7 @@ internal sealed partial class IrcSession
             wanted.Add(OldReadMarker);
         }
 
-        if (_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase)) && NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
+        if (_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase)) && NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
         {
             wanted.Add(noList);
         }

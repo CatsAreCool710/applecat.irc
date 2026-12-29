@@ -44,6 +44,45 @@ public sealed class BouncerAndDraftTests
     }
 
     [Theory]
+    [InlineData("znc.in/playback draft/chathistory labeled-response", BouncerKind.None)]
+    [InlineData("soju.im/bouncer-networks", BouncerKind.Soju)]
+    public void Knows_the_server_even_when_its_capabilities_are_unwanted(string offered, BouncerKind kind)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            UnwantedCapabilities = ["draft/chathistory", "labeled-response", "soju.im/bouncer-networks"],
+        }));
+        t.Server(":s CAP * LS :" + offered);
+        Assert.Equal(kind, t.Session.Bouncer);
+    }
+
+    [Fact]
+    public void Uses_the_limits_it_heard_before_multiline_was_wanted()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["draft/multiline"] }));
+        t.Server(":s CAP * LS :batch message-tags draft/multiline=max-bytes=4096,max-lines=3",
+            ":s CAP * ACK :message-tags batch", ":s 001 me :Hi", ":s 376 me :End");
+        t.Session.DoWithout([]);
+        t.Do(t.Session.RequestCapabilities(["draft/multiline"]));
+        t.Server(":s CAP me ACK :draft/multiline");
+        t.Clear();
+        Assert.Single(t.Say("#a", new string('x', 700)));
+        Assert.Equal("BATCH +m1 draft/multiline #a", t.Sent[0]);
+        Assert.Equal("BATCH -m1", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void An_unwanted_soju_list_still_tells_us_about_profiles_and_names()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["soju.im/bouncer-networks"] }));
+        t.Server(":s CAP * LS :batch soju.im/bouncer-networks draft/metadata-2 no-implicit-names");
+        Assert.Contains("CAP REQ :batch draft/metadata-2 no-implicit-names", t.Sent);
+        t.Server(":s CAP * ACK :batch draft/metadata-2 no-implicit-names");
+        Assert.False(t.Session.KeepsProfiles);
+    }
+
+    [Theory]
     [InlineData("connected", null)]
     [InlineData("disconnected", "operation was canceled")]
     public void A_connected_network_has_no_error(string state, string? error)
