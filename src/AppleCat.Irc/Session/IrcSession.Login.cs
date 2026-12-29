@@ -61,14 +61,14 @@ internal sealed partial class IrcSession
     /// </summary>
     private static readonly ImmutableArray<string> NoListOnJoin = ["no-implicit-names", "draft/no-implicit-names", "soju.im/no-implicit-names"];
 
-    private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _offered = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _enabled = new(StringComparer.Ordinal);
 
     /// <summary>What the server said of each, also for those we never ask for.</summary>
-    private readonly SortedDictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SortedSet<string> _refused = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SortedSet<string> _withdrawn = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<List<string>> _requests = [];
+    private readonly SortedDictionary<string, string> _seen = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _refused = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _withdrawn = new(StringComparer.Ordinal);
+    private readonly List<CapabilityRequest> _requests = [];
     private readonly HashSet<string> _methodsTried = new(StringComparer.Ordinal);
     private ImmutableArray<string> _methodsNamed = [];
     private bool _listed;
@@ -93,7 +93,7 @@ internal sealed partial class IrcSession
     private ImmutableArray<string> _unwanted;
 
     /// <summary>What the user told the server to stop using on this connection.</summary>
-    private readonly HashSet<string> _turnedOff = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _turnedOff = new(StringComparer.Ordinal);
     private SaslExchange? _login;
 
     /// <summary>When the login last got further.</summary>
@@ -197,6 +197,12 @@ internal sealed partial class IrcSession
                         _offered.Remove(name);
                         _enabled.Remove(name);
                         _refused.Remove(name);
+                        foreach (var request in _requests)
+                        {
+                            request.Forget(name);
+                            request.Forget("-" + name);
+                        }
+
                         if (_seen.Remove(name) && _withdrawn.Count < MostOffered)
                         {
                             _withdrawn.Add(name);
@@ -210,61 +216,25 @@ internal sealed partial class IrcSession
                     }
                 }
 
-                CheckBatches();
-                RaiseCapabilities(time);
+                FinishRequests(time);
                 break;
 
             case "ACK":
-                var started = new List<string>();
-                foreach (var name in names)
+                foreach (var answer in names)
                 {
-                    if (name.StartsWith('-'))
+                    // Some servers repeat the value they offered with the name.
+                    var name = answer.Split('=', 2)[0];
+                    if (_requests.Find(r => r.Waiting.Contains(name)) is { } request)
+                    {
+                        request.Waiting.Remove(name);
+                    }
+                    else if (name.StartsWith('-'))
                     {
                         _enabled.Remove(name[1..]);
                     }
-                    else if (_requests.Exists(r => r.Contains(name, StringComparer.OrdinalIgnoreCase)) && _enabled.Add(name))
-                    {
-                        started.Add(name);
-                    }
-
-                    foreach (var request in _requests)
-                    {
-                        request.RemoveAll(r => r.Equals(name, StringComparison.OrdinalIgnoreCase));
-                    }
                 }
 
-                _requests.RemoveAll(r => r.Count == 0);
-                CheckBatches();
-                RaiseCapabilities(time);
-                if (started.Contains("batch"))
-                {
-                    Request();
-                }
-
-                if (IsReady && (started.Contains(Metadata) || started.Contains("batch")))
-                {
-                    FollowMetadata();
-                }
-
-                if (IsReady && (started.Contains("away-notify") || started.Contains("account-notify")))
-                {
-                    foreach (var channel in _channels.Values)
-                    {
-                        AskWho(channel);
-                    }
-                }
-
-                if (names.Contains(EarlyRules) && !IsRegistered)
-                {
-                    SendNow("ISUPPORT");
-                }
-
-                if (names.Contains("sasl"))
-                {
-                    StartLogin(time);
-                }
-
-                EndNegotiationIfDone(time);
+                FinishRequests(time);
                 break;
 
             case "NAK":
@@ -279,6 +249,75 @@ internal sealed partial class IrcSession
                 break;
         }
     }
+
+    /// <summary>The server can answer in parts. None of it counts until we have the whole answer.</summary>
+    private sealed class CapabilityRequest(List<string> names)
+    {
+        public List<string> Names { get; } = names;
+        public HashSet<string> Waiting { get; } = new(names, StringComparer.Ordinal);
+
+        public void Forget(string name)
+        {
+            Waiting.Remove(name);
+            Names.RemoveAll(n => n == name);
+        }
+    }
+
+    private void FinishRequests(DateTimeOffset time)
+    {
+        List<string> started = [];
+        foreach (var request in _requests.Where(r => r.Waiting.Count == 0))
+        {
+            foreach (var name in request.Names)
+            {
+                if (name.StartsWith('-'))
+                {
+                    _enabled.Remove(name[1..]);
+                }
+                else if (_enabled.Add(name))
+                {
+                    started.Add(name);
+                }
+            }
+        }
+
+        _requests.RemoveAll(r => r.Waiting.Count == 0);
+        CheckBatches();
+        RaiseCapabilities(time);
+        if (started.Contains("batch"))
+        {
+            Request();
+        }
+
+        if (IsReady && (started.Contains(Metadata) || started.Contains("batch")))
+        {
+            FollowMetadata();
+        }
+
+        if (IsReady && (started.Contains("away-notify") || started.Contains("account-notify")))
+        {
+            foreach (var channel in _channels.Values)
+            {
+                AskWho(channel);
+            }
+        }
+
+        if (started.Contains(EarlyRules) && !IsRegistered)
+        {
+            SendNow("ISUPPORT");
+        }
+
+        if (started.Contains("sasl"))
+        {
+            StartLogin(time);
+        }
+
+        EndNegotiationIfDone(time);
+    }
+
+    /// <summary>Only people can leave out the capitals, and the exact name comes first.</summary>
+    private string AsOffered(string name) => _seen.ContainsKey(name) ? name
+        : _seen.Keys.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name;
 
     /// <summary>Asks for capabilities, or with a - before the name for the server to stop using one.</summary>
     public ImmutableArray<SessionEffect> RequestCapabilities(IReadOnlyList<string> names)
@@ -296,8 +335,10 @@ internal sealed partial class IrcSession
             }
         }
 
-        foreach (var name in names)
+        foreach (var typed in names)
         {
+            var name = typed.StartsWith('-') ? "-" + AsOffered(typed[1..]) : AsOffered(typed);
+
             // What the user turned off stays off, whatever else the server offers later.
             _ = name.StartsWith('-') ? _turnedOff.Add(name[1..]) : _turnedOff.Remove(name);
 
@@ -328,11 +369,6 @@ internal sealed partial class IrcSession
                 _seen[name] = value;
                 _withdrawn.Remove(name);
                 _refused.Remove(name);
-            }
-
-            if (name is not ("sts" or "sasl") && !NeededForBinding(name) && _unwanted.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                continue;
             }
 
             _offered[name] = value;
@@ -371,7 +407,7 @@ internal sealed partial class IrcSession
     private static bool NeedsBatch(string name) =>
         name is "draft/chathistory" or "draft/event-playback" or Found or Multiline or "labeled-response" or Metadata;
 
-    private bool AskingFor(string name) => _requests.Exists(r => r.Contains(name));
+    private bool AskingFor(string name) => _requests.Exists(r => r.Names.Contains(name));
 
     private void CheckBatches()
     {
@@ -395,7 +431,10 @@ internal sealed partial class IrcSession
             return;
         }
 
-        var wanted = Understood.Where(c => _offered.ContainsKey(c) && !_enabled.Contains(c)).ToList();
+        var unwanted = _unwanted.Select(AsOffered).ToHashSet(StringComparer.Ordinal);
+        bool Offered(string name) => _offered.ContainsKey(name) && (NeededForBinding(name) || !unwanted.Contains(name));
+
+        var wanted = Understood.Where(c => Offered(c) && !_enabled.Contains(c)).ToList();
         if (_details is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
         {
             wanted.Add("sasl");
@@ -404,31 +443,30 @@ internal sealed partial class IrcSession
         if (_options.WantsCapability is { } wants)
         {
             // Those two have ways of their own, and nobody wants encryption to begin halfway.
-            wanted.AddRange(_offered.Keys.Where(c => !_enabled.Contains(c) && !wanted.Contains(c) && c is not ("sts" or "sasl" or "tls") && wants(c)));
+            wanted.AddRange(_offered.Keys.Where(c => Offered(c) && !_enabled.Contains(c) && !wanted.Contains(c) && c is not ("sts" or "sasl" or "tls") && wants(c)));
         }
 
-        if (_offered.ContainsKey(OldExtendedMonitor) && !_offered.ContainsKey("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
+        if (Offered(OldExtendedMonitor) && !Offered("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
         {
             wanted.Add(OldExtendedMonitor);
         }
 
-        if (_offered.ContainsKey(OldServerTime) && !_offered.ContainsKey("server-time") && !_enabled.Contains(OldServerTime))
+        if (Offered(OldServerTime) && !Offered("server-time") && !_enabled.Contains(OldServerTime))
         {
             wanted.Add(OldServerTime);
         }
 
-        if (_offered.ContainsKey(OldReadMarker) && !_offered.ContainsKey(ReadMarker) && !_enabled.Contains(OldReadMarker))
+        if (Offered(OldReadMarker) && !Offered(ReadMarker) && !_enabled.Contains(OldReadMarker))
         {
             wanted.Add(OldReadMarker);
         }
 
-        if (_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase)) && NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
+        if (_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.Ordinal)) && NoListOnJoin.FirstOrDefault(Offered) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
         {
             wanted.Add(noList);
         }
 
-        wanted.RemoveAll(c => AskingFor(c) || (!NeededForBinding(c)
-            && (_turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)))));
+        wanted.RemoveAll(c => AskingFor(c) || (!NeededForBinding(c) && _turnedOff.Contains(c)));
         if (!Has("batch") && !wanted.Contains("batch"))
         {
             wanted.RemoveAll(NeedsBatch);
@@ -461,7 +499,7 @@ internal sealed partial class IrcSession
 
     private void Ask(List<string> request)
     {
-        _requests.Add(request);
+        _requests.Add(new CapabilityRequest(request));
         SendNow("CAP", "REQ", string.Join(' ', request));
     }
 
@@ -469,13 +507,14 @@ internal sealed partial class IrcSession
     // also cut the refused list short, so go by order too: answers come in the order we asked.
     private void Refused(string[] names)
     {
-        var request = _requests.Find(r => names.Length > 0 && r.Contains(names[0])) ?? _requests.FirstOrDefault();
-        if (request is null)
+        var pending = _requests.Find(r => names.Length > 0 && r.Names.Contains(names[0])) ?? _requests.FirstOrDefault();
+        if (pending is null)
         {
             return;
         }
 
-        _requests.Remove(request);
+        _requests.Remove(pending);
+        var request = pending.Names;
         if (request.Count > 1)
         {
             foreach (var name in request)
@@ -499,12 +538,12 @@ internal sealed partial class IrcSession
     }
 
     private void RaiseCapabilities(DateTimeOffset time) =>
-        Raise(new CapabilitiesChangedEvent([.. _enabled])
+        Raise(new CapabilitiesChangedEvent(_enabled.ToImmutableSortedSet(StringComparer.Ordinal))
         {
             KeepsProfiles = KeepsProfiles,
-            Offered = _seen.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
-            Refused = [.. _refused],
-            Withdrawn = [.. _withdrawn],
+            Offered = _seen.ToImmutableSortedDictionary(StringComparer.Ordinal),
+            Refused = _refused.ToImmutableSortedSet(StringComparer.Ordinal),
+            Withdrawn = _withdrawn.ToImmutableSortedSet(StringComparer.Ordinal),
         }, time);
 
     private void CannotBind(DateTimeOffset time)

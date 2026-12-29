@@ -48,7 +48,7 @@ internal sealed partial class IrcSession
     /// settings, and tells so by leaving room for no fact at all.
     /// </summary>
     public bool KeepsProfiles => Has(Metadata) && !_seen.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
-        && !_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase));
+        && !_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.Ordinal));
 
     private const string SojuPrefix = "soju.im/";
 

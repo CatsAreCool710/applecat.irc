@@ -36,7 +36,7 @@ internal sealed partial class IrcSession
         : _seen.ContainsKey("soju.im/bouncer-networks") ? BouncerKind.Soju
 
         // Ergo, a server, offers some of ZNC's capabilities too, but ZNC none of these.
-        : _seen.Keys.Any(c => c.StartsWith("znc.in/", StringComparison.OrdinalIgnoreCase))
+        : _seen.Keys.Any(c => c.StartsWith("znc.in/", StringComparison.Ordinal))
             && !_seen.ContainsKey("draft/chathistory") && !_seen.ContainsKey("labeled-response") ? BouncerKind.Znc
         : BouncerKind.None;
 

@@ -169,6 +169,63 @@ public sealed class BouncerAndDraftTests
         Assert.False(t.Session.IsRegistered);
     }
 
+    [Fact]
+    public void Waits_for_the_whole_answer_before_starting_the_login()
+    {
+        var t = new Tester(new LoginDetails { Account = "ann", Password = "pw" });
+        t.Server(":s CAP * LS :batch sasl=PLAIN");
+        Assert.Contains("CAP REQ :batch sasl", t.Sent);
+        t.Server(":s CAP * ACK :sasl");
+        Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+        Assert.False(t.Session.Has("sasl"));
+        t.Server(":s CAP * ACK :batch");
+        Assert.True(t.Session.Has("sasl"));
+        Assert.True(t.Session.Has("batch"));
+        Assert.Single(t.Sent, "AUTHENTICATE PLAIN");
+    }
+
+    [Fact]
+    public void A_feature_taken_back_halfway_through_an_answer_stays_off()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/extended-isupport", ":s CAP * ACK :draft/extended-isupport");
+        Assert.DoesNotContain("ISUPPORT", t.Sent);
+        t.Server(":s CAP * DEL :draft/extended-isupport", ":s CAP * ACK :batch");
+        Assert.False(t.Session.Has("draft/extended-isupport"));
+        Assert.DoesNotContain("ISUPPORT", t.Sent);
+        Assert.Single(t.Sent, "CAP END");
+    }
+
+    [Fact]
+    public void Keeps_capital_letters_in_the_servers_names_and_matches_what_people_type()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            UnwantedCapabilities = ["ECHO-MESSAGE", "example.org/Test"],
+            WantsCapability = _ => true,
+        }));
+        t.Server(":s CAP * LS :echo-message example.org/test example.org/Test");
+        Assert.Equal("CAP REQ example.org/test", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+        t.Server(":s CAP * ACK :example.org/test", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.True(t.Session.Has("example.org/test"));
+        Assert.False(t.Session.Has("example.org/Test"));
+        t.Session.DoWithout([]);
+        t.Do(t.Session.RequestCapabilities(["ECHO-MESSAGE", "example.org/Test"]));
+        Assert.Contains("CAP REQ echo-message", t.Sent);
+        Assert.Contains("CAP REQ example.org/Test", t.Sent);
+        t.Server(":s CAP me ACK :echo-message example.org/Test");
+        var enabled = t.Events.OfType<CapabilitiesChangedEvent>().Last();
+        Assert.Contains("example.org/Test", enabled.Enabled);
+        Assert.Contains("example.org/test", enabled.Enabled);
+        t.Server(":s CAP me DEL :example.org/Test");
+        var now = t.Events.OfType<CapabilitiesChangedEvent>().Last();
+        Assert.True(now.Offered.ContainsKey("example.org/test"));
+        Assert.False(now.Offered.ContainsKey("example.org/Test"));
+        Assert.Equal(["example.org/Test"], now.Withdrawn);
+        Assert.True(t.Session.Has("example.org/test"));
+    }
+
     [Theory]
     [InlineData("connected", null)]
     [InlineData("disconnected", "operation was canceled")]
