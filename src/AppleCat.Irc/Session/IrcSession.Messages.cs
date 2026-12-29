@@ -375,7 +375,8 @@ internal sealed partial class IrcSession
 
     /// <summary>A server, even one on this computer whose name has no dot.</summary>
     private bool IsServer(IrcSource source) =>
-        source.IsServer || (source.User is null && source.Name.Length > 0 && source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase));
+        source.IsServer || (source.User is null && source.Name.Length > 0
+            && ((!IsRegistered && source.Host is null) || source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>The channel in a name such as @#channel, and the status that limits it to.</summary>
     private string WithoutStatus(string target, out string onlyFor)

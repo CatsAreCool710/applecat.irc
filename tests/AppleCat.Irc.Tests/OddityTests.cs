@@ -88,6 +88,14 @@ public sealed class OddityTests
     }
 
     [Fact]
+    public void A_greeting_before_the_server_gives_its_name_is_no_private_chat()
+    {
+        var t = new Tester();
+        t.Server(":myhost NOTICE * :Looking up", ":ann!user@host NOTICE me :hello");
+        Assert.Equal([null, "ann"], t.Events.OfType<MessageEvent>().Select(m => m.Conversation));
+    }
+
+    [Fact]
     public void A_server_without_a_dot_in_its_name_is_no_person()
     {
         var t = new Tester();
