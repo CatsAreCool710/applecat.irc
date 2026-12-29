@@ -126,4 +126,65 @@ public sealed class FourthAuditTests
         server.Hang();
         Assert.Equal("NICK Ann", await (await p.AcceptLater()).Expect("NICK"));
     }
+
+    // ---- ZNC's playback.
+
+    private const string Znc = "batch znc.in/playback";
+
+    private static Tester OnZnc(bool clears, string password = "ann@phone/net:pw", string capabilities = Znc)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, IsPrivate = true, ServerPassword = password, ClearsPlayback = clears }));
+        t.Server($":s CAP * LS :{capabilities}", $":s CAP * ACK :{capabilities}", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        return t;
+    }
+
+    [Theory]
+    [InlineData("phone buffer limit: -", true)]
+    [InlineData("phone buffer limit: 1", false)]
+    [InlineData(null, false)]
+    public void Znc_forgets_only_when_it_played_without_a_limit(string? answer, bool isCleared)
+    {
+        var t = OnZnc(clears: true);
+        t.Do(t.Session.AskPlayback(null));
+        Assert.Equal(["ZNC *playback PLAY * 0", "ZNC *playback LIMIT phone", "PING applecat-played"], t.Sent);
+        t.Clear();
+        t.Server(":s BATCH +1 znc.in/playback #a", "@batch=1 :bob!u@h PRIVMSG #a :newest", ":s BATCH -1");
+        if (answer is not null)
+        {
+            t.Server(":*playback!playback@znc.in PRIVMSG me :" + answer);
+        }
+
+        t.Server(":s PONG s applecat-played");
+        Assert.Equal(isCleared ? ["ZNC *playback CLEAR #a"] : [], t.Sent);
+
+        // The user didn't ask for it, so they don't see it. What they ask for themself they do.
+        Assert.Equal("newest", t.One<MessageEvent>().Text);
+        t.Server(":*playback!playback@znc.in PRIVMSG me :phone buffer limit: 1");
+        Assert.Equal(2, t.Events.OfType<MessageEvent>().Count());
+    }
+
+    [Theory]
+    [InlineData("ann/net:pw@home")]
+    [InlineData("ann@example.org/net:pw")]
+    [InlineData("pw")]
+    public void A_device_without_a_name_has_no_limit_on_znc(string password)
+    {
+        var t = OnZnc(clears: true, password);
+        t.Do(t.Session.AskPlayback(null));
+        t.Server(":bob!u@h PRIVMSG #a :hi", ":s PONG s applecat-played");
+        Assert.Equal(["ZNC *playback PLAY * 0", "PING applecat-played", "ZNC *playback CLEAR #a"], t.Sent);
+    }
+
+    [Fact]
+    public void Names_are_kept_only_while_znc_plays()
+    {
+        // Nothing was asked for, so what is said by then isn't something that was played.
+        var t = OnZnc(clears: true, "pw");
+        t.Server(":bob!u@h PRIVMSG #before :hi");
+        t.Do(t.Session.AskPlayback(null));
+        t.Clear();
+        t.Server(":bob!u@h PRIVMSG #played :hi", ":s PONG s applecat-played");
+        Assert.Equal(["ZNC *playback CLEAR #played"], t.Sent);
+    }
 }

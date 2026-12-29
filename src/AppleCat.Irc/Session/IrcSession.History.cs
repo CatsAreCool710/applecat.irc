@@ -34,8 +34,14 @@ internal sealed partial class IrcSession
     private readonly NameMap<DateTimeOffset> _leftAt = new(CaseMapping.Rfc1459);
     private bool _isPlayed;
 
+    /// <summary>ZNC was asked for what it kept, and hasn't said yet that this was all.</summary>
+    private bool _isPlaying;
+
     /// <summary>Where something was said that ZNC played after we connected.</summary>
     private readonly HashSet<string> _played = new(StringComparer.Ordinal);
+
+    /// <summary>The name of this device on ZNC, until ZNC says that it plays without a limit for it.</summary>
+    private string? _limitOf;
     private long _lastQuestionId;
     private bool _inHistory;
     private ImmutableArray<IrcEvent>.Builder? _gathering;
@@ -115,6 +121,11 @@ internal sealed partial class IrcSession
             // from the very end of that millisecond, or what we have would come again.
             var from = since is { } time ? Seconds(time) + "999" : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
+            _isPlaying = true;
+            if (_options.ClearsPlayback && (_limitOf = DeviceOnZnc()) is { } device)
+            {
+                Send(SendPriority.Automatic, "ZNC", "*playback", "LIMIT", device);
+            }
 
             // ZNC answers this itself, and in order, so the answer means the playing is over.
             Send(SendPriority.Automatic, "PING", PlaybackMark);
@@ -131,11 +142,53 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ForgetPlayback(string conversation) => TellPlayback("CLEAR", conversation);
 
     /// <summary>
+    /// The name of this device in what we logged in to ZNC with: user@device/network. Null when it
+    /// has none, and then ZNC can't have a limit for it.
+    /// </summary>
+    private string? DeviceOnZnc()
+    {
+        foreach (var login in new[] { _serverPassword?.Split(':') is [var name, _, ..] ? name : "", _details?.Account ?? "" })
+        {
+            var slash = login.LastIndexOf('/');
+            var user = slash < 0 ? login : login[..slash];
+            var device = user[(user.LastIndexOf('@') + 1)..];
+
+            // With any other letter in it, ZNC takes all of it for the user's name.
+            if (device.Length > 0 && device.Length < user.Length && device.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            {
+                return device;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Takes ZNC's answer about the limit, a number or a dash. Returns false for anything else that is said.</summary>
+    private bool TakeLimit(string sender, string text)
+    {
+        var start = _limitOf + " buffer limit: ";
+        if (!_isPlaying || _limitOf is null || !sender.Equals("*playback", StringComparison.OrdinalIgnoreCase) || !text.StartsWith(start, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _limitOf = text[start.Length..] == "-" ? null : _limitOf;
+        return true;
+    }
+
+    /// <summary>
     /// Has ZNC forget what it has played, and no more than that. It doesn't play what was said in
-    /// detached channels, but would forget that too if told to forget everything.
+    /// detached channels, but would forget that too if told to forget everything. With a limit for
+    /// this device it leaves out the oldest and doesn't say so, and then it keeps everything.
     /// </summary>
     private void ForgetPlayed()
     {
+        if (_limitOf is not null)
+        {
+            _played.Clear();
+            return;
+        }
+
         // It takes * and ? for any letters.
         SendInGroups(_played.Where(p => !p.AsSpan().ContainsAny('*', '?', ',')).Distinct(Rules.CaseMapping), ",",
             g => Send(SendPriority.Automatic, "ZNC", "*playback", "CLEAR", g));

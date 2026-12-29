@@ -257,7 +257,7 @@ internal sealed partial class IrcSession
                 }
                 else if (message.Last == PlaybackMark)
                 {
-                    _isPlayed = true;
+                    (_isPlayed, _isPlaying) = (true, false);
                     Raise(new PlaybackEndedEvent(), time);
                     if (_options.ClearsPlayback)
                     {

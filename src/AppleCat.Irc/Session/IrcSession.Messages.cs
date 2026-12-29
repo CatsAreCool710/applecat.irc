@@ -232,7 +232,7 @@ internal sealed partial class IrcSession
         }
 
         var isOwn = source.Name.Length > 0 && IsMe(source.Name);
-        if (TakeNetworkRow(source.Name, text) || (isOwn && TakeOwnQuestion(target, text)))
+        if (TakeNetworkRow(source.Name, text) || TakeLimit(source.Name, text) || (isOwn && TakeOwnQuestion(target, text)))
         {
             return;
         }
@@ -285,7 +285,7 @@ internal sealed partial class IrcSession
             (text, isEncrypted) = (said, true);
         }
 
-        if (conversation is not null && !_isPlayed && _options.ClearsPlayback)
+        if (conversation is not null && _isPlaying && _options.ClearsPlayback)
         {
             _played.Add(conversation);
         }
