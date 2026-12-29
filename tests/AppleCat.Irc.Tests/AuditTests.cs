@@ -669,6 +669,9 @@ public sealed class AuditTests
         Assert.InRange(t.One<ChannelListEvent>().Entries.Length, 0, 20_000);
     }
 
+    /// <summary>Only for what would never come. A slow computer may take its time.</summary>
+    private static readonly TimeSpan NeverWithin = TimeSpan.FromMinutes(5);
+
     [Fact]
     public async Task A_flood_has_to_wait_for_whoever_reads()
     {
@@ -677,25 +680,28 @@ public sealed class AuditTests
         var server = await p.Arrive();
         const int Lines = 60_000;
         server.Send([.. Enumerable.Range(0, Lines).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
-        for (var i = 0; i < 6000 && p.Network.Events.Count < 50_000; i++)
+
+        // Until it holds the rest back, and leaves it with the server. From then on it takes nothing
+        // more, as nobody reads, but some of what it took may still be on its way to the events.
+        using (var never = CancellationTokenSource.CreateLinkedTokenSource(Stop))
         {
-            await Task.Delay(10, Stop);
+            never.CancelAfter(NeverWithin);
+            while (!p.Network.IsHeldBack)
+            {
+                await Task.Delay(10, never.Token);
+            }
         }
 
-        // Until it holds the rest back, and leaves it with the server.
-        for (int before = -1, i = 0; i < 100 && before != server.Unread; i++)
-        {
-            before = server.Unread;
-            await Task.Delay(100, Stop);
-        }
-
+        var left = server.Unread;
+        Assert.InRange(left, 5000, 10_000);
+        await p.Settle();
+        Assert.Equal(left, server.Unread);
         Assert.InRange(p.Network.Events.Count, 50_000, 53_000);
-        Assert.InRange(server.Unread, 5000, 10_000);
 
         // Waiting is no reason to think that the server is gone.
         await p.Pass(200);
         Assert.Equal(ConnectionState.Connected, p.Network.State);
-        await p.Next<MessageEvent>(m => m.Text == "59999");
+        await p.Next<MessageEvent>(m => m.Text == "59999", NeverWithin);
         Assert.Equal(Lines, p.Seen.OfType<MessageEvent>().Count());
     }
 
@@ -708,9 +714,9 @@ public sealed class AuditTests
         server.Send([.. Enumerable.Range(0, 60_000).Select(i => $":ann!u@h PRIVMSG me :{i}")]);
 
         // Some of it has arrived, and nobody reads it, so the flood is still going on.
-        await p.Next<MessageEvent>();
+        await p.Next<MessageEvent>(within: NeverWithin);
         Assert.NotEqual(0, server.Unread);
-        await p.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Stop);
+        await p.DisposeAsync().AsTask().WaitAsync(NeverWithin, Stop);
     }
 
     [Fact]

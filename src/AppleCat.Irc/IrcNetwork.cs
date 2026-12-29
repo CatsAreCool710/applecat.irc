@@ -181,6 +181,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// </summary>
     public DateTimeOffset ServerTime => _clock.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _ticksAhead));
 
+    /// <summary>Nobody reads the events, so nothing more is read from the server until someone does. For tests.</summary>
+    internal bool IsHeldBack => Volatile.Read(ref _connection) is { IsHeldBack: true };
+
     /// <summary>What went over the connections of this network since it was made, without what encryption adds.</summary>
     public IrcTraffic Traffic => new(
         Interlocked.Read(ref _linesReceived), Interlocked.Read(ref _bytesReceived), Interlocked.Read(ref _linesSent), Interlocked.Read(ref _bytesSent));

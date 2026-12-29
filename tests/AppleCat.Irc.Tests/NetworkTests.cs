@@ -168,9 +168,9 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
         return connection;
     }
 
-    public async Task<T> Next<T>(Func<T, bool>? where = null) where T : IrcEvent
+    public async Task<T> Next<T>(Func<T, bool>? where = null, TimeSpan? within = null) where T : IrcEvent
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var limit = new CancellationTokenSource(within ?? TimeSpan.FromSeconds(10));
         while (true)
         {
             var happened = await Network.Events.ReadAsync(limit.Token);
