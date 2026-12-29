@@ -204,7 +204,7 @@ internal sealed partial class IrcSession
         if (nick != Nick || _nicksAskedFor.Count > 0)
         {
             // Asked for the one we have, servers say nothing.
-            _nicksAskedFor.Add(nick);
+            _nicksAskedFor.Add((nick, _options.Clock.GetTimestamp()));
         }
 
         Send(SendPriority.User, "NICK", nick);

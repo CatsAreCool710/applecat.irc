@@ -287,6 +287,56 @@ public sealed class SessionTests
         Assert.Empty(t.Sent);
     }
 
+    [Theory]
+    [InlineData(":s 400 me NICK :Not allowed", "Nick")]
+    [InlineData(":s FAIL NICK RESERVED :Not allowed", "Reserved")]
+    public void A_command_or_a_reason_is_not_the_refused_nick(string line, string second)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Do(t.Session.ChangeNick(second));
+        t.Server(line);
+        Assert.Equal("Ann", t.One<NickRefusedEvent>().Nick);
+        t.Server($":me!u@h NICK {second}");
+        Assert.Equal(second, t.Session.GrantedNick);
+    }
+
+    [Theory]
+    [InlineData(":s 433 me Ann :In use", false)]
+    [InlineData(":s 484 me :Restricted", true)]
+    public void A_refused_nick_and_the_one_we_already_have_do_not_linger(string line, bool wait)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Do(t.Session.ChangeNick("me"));
+        t.Server(line);
+        if (wait)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(61));
+            t.Do(t.Session.Tick());
+        }
+
+        t.Clear();
+        t.Server(":me!u@h NICK Guest", ":me!x@y QUIT :bye");
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void Each_nick_has_a_minute_to_be_answered()
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Clock.Advance(TimeSpan.FromSeconds(45));
+        t.Do(t.Session.ChangeNick("Bob"));
+        t.Clock.Advance(TimeSpan.FromSeconds(16));
+        t.Do(t.Session.Tick());
+        t.Server(":s 447 me :No nick changes");
+        Assert.Equal("Bob", t.One<NickRefusedEvent>().Nick);
+        t.Clear();
+        t.Server(":me!u@h NICK Guest");
+        Assert.Empty(t.Sent);
+    }
+
     // ---- Channels.
 
     [Fact]

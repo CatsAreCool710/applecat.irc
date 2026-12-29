@@ -943,8 +943,9 @@ internal sealed partial class IrcSession
         if (IsRegistered || _isEnding)
         {
             // Where the nick is among the rest depends on the reply, and some don't have it.
-            ImmutableArray<string> about = message.Parameters.Length > 2 ? message.Parameters[1..^1] : [];
-            var at = _nicksAskedFor.FindIndex(n => about.Any(a => IsAnswerTo(a, n)));
+            var start = message.Command == "400" || message.Command.Equals("FAIL", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            ImmutableArray<string> about = message.Parameters.Length > start + 1 ? message.Parameters[start..^1] : [];
+            var at = _nicksAskedFor.FindIndex(n => about.Any(a => IsAnswerTo(a, n.Nick)));
             if (at < 0 && (_nicksAskedFor.Count == 0 || (_regaining is { } ours && about.Any(a => IsAnswerTo(a, ours)))))
             {
                 // Quiet when only we wanted it, or when it is an old answer from before we got in.
@@ -954,14 +955,8 @@ internal sealed partial class IrcSession
 
             // Servers answer in order, so without a name it is about the first.
             at = Math.Max(at, 0);
-            var asked = _nicksAskedFor[at];
-            _nicksAskedFor.RemoveRange(0, at + 1);
-            if (_nicksAskedFor.Count == 0)
-            {
-                // The user knows that it didn't work. Getting it an hour later would be a surprise.
-                _wantedNick = _nickWantedBefore;
-            }
-
+            var asked = _nicksAskedFor[at].Nick;
+            FinishNicks(at, Nick);
             Raise(new NickRefusedEvent(asked, null, message.Last), time);
             return;
         }
@@ -999,7 +994,7 @@ internal sealed partial class IrcSession
     private string? _regaining;
 
     /// <summary>The nicks that the user asked for and the server hasn't answered yet, in order.</summary>
-    private readonly List<string> _nicksAskedFor = [];
+    private readonly List<(string Nick, long At)> _nicksAskedFor = [];
 
     /// <summary>The nick to get back again when the server refuses those asked for.</summary>
     private string _nickWantedBefore = "";
@@ -1013,15 +1008,39 @@ internal sealed partial class IrcSession
     private bool IsAnswerTo(string nick, string asked) =>
         Same(nick, asked) || (nick.Length == Rules.NickLength && asked.StartsWith(nick, StringComparison.OrdinalIgnoreCase));
 
+    private void GiveUpOnNicks()
+    {
+        var at = _nicksAskedFor.FindLastIndex(n => _options.Clock.GetElapsedTime(n.At) > AnswerQuestionWithin);
+        if (at >= 0)
+        {
+            FinishNicks(at, Nick);
+        }
+    }
+
+    private void FinishNicks(int at, string current)
+    {
+        // Asking for the nick we have gets no answer, even when another request came before it.
+        while (at + 1 < _nicksAskedFor.Count && _nicksAskedFor[at + 1].Nick == current)
+        {
+            at++;
+        }
+
+        _nicksAskedFor.RemoveRange(0, at + 1);
+        if (_nicksAskedFor.Count == 0)
+        {
+            _wantedNick = _nickWantedBefore;
+        }
+    }
+
     /// <summary>We have another nick now. Returns false when nobody here asked for it.</summary>
     private bool NickGranted(string nick)
     {
-        var at = _nicksAskedFor.FindIndex(n => IsAnswerTo(nick, n));
+        var at = _nicksAskedFor.FindIndex(n => IsAnswerTo(nick, n.Nick));
         if (at >= 0)
         {
             // If the server refuses the next one, this is the one to keep.
-            GrantedNick = _nickWantedBefore = _nicksAskedFor[at];
-            _nicksAskedFor.RemoveRange(0, at + 1);
+            GrantedNick = _nickWantedBefore = _nicksAskedFor[at].Nick;
+            FinishNicks(at, nick);
             return true;
         }
 

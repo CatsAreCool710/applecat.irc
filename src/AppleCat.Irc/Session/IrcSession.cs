@@ -129,6 +129,7 @@ internal sealed partial class IrcSession
         GiveUpOnUnconfirmedSends();
         GiveUpOnQuestions();
         GiveUpOnLogin();
+        GiveUpOnNicks();
         GiveUpOnNetworks();
         PollIfDue();
         AskAboutFriendsIfDue();
