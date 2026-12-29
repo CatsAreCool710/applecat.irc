@@ -461,6 +461,18 @@ public sealed class IrcNetwork : IAsyncDisposable
         });
     }
 
+    /// <summary>Joins several channels together, as many as the server takes at a time.</summary>
+    public Task JoinAsync(IReadOnlyList<ChannelToJoin> channels)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        var wanted = channels.ToArray();
+        return WithConnection(connection =>
+        {
+            Join(connection, wanted, SendPriority.User);
+            return true;
+        });
+    }
+
     /// <summary>Leaves a channel.</summary>
     public Task PartAsync(string channel, string reason = "") =>
         SendAsync(reason.Length == 0 ? new IrcMessage("PART", channel) : new IrcMessage("PART", channel, reason));
@@ -2100,7 +2112,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     }
 
-    private void Join(Connection connection, IEnumerable<ChannelToJoin> channels)
+    private void Join(Connection connection, IEnumerable<ChannelToJoin> channels, SendPriority priority = SendPriority.Automatic)
     {
         // Keys go by position, so channels with one have to come first.
         var ordered = channels.OrderBy(c => c.Key is null).ToList();
@@ -2139,7 +2151,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             try
             {
                 Enqueue(connection, keys.Length > 0 ? new IrcMessage("JOIN", names, keys) : new IrcMessage("JOIN", names),
-                    SendPriority.Automatic, null);
+                    priority, null);
                 AskedToJoin(connection, names);
             }
             catch (FormatException e)

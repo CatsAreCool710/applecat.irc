@@ -537,6 +537,43 @@ public sealed class NetworkTests
         Assert.Contains(channels, c => p.Network.Rules.CaseMapping.Equals(c, "#cats{1}"));
     }
 
+    [Theory]
+    [InlineData(20, 4)]
+    [InlineData(5, 8)]
+    public async Task Joins_a_list_in_groups_the_server_accepts(int limit, int count)
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Send($":s 005 me TARGMAX=JOIN:{limit} :ok", "PING :ready");
+        await server.Expect("PONG ready");
+        var channels = Enumerable.Range(0, 40).Select(i => new ChannelToJoin($"#x{i}", i is 1 or 20 or 33 ? $"k{i}" : null)).ToArray();
+        await p.Network.JoinAsync(channels);
+        p.Network.UpdateSettings(Pretend.Settings("#last") with { Pace = SendPace.None });
+        await server.Expect("JOIN #last");
+        var joins = server.Transcript.Where(l => l.StartsWith("JOIN #x", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(count, joins.Length);
+        var names = joins.SelectMany(l => l.Split(' ')[1].Split(','));
+        Assert.Equal(channels.OrderBy(c => c.Key is null).Select(c => c.Name), names);
+        Assert.Equal("k1,k20,k33", joins[0].Split(' ')[2]);
+        Assert.All(joins.Skip(1), l => Assert.Equal(2, l.Split(' ').Length));
+    }
+
+    [Fact]
+    public async Task A_list_of_long_channel_names_fits_the_servers_lines()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var names = Enumerable.Range(0, 10).Select(i => $"#x{i}" + new string('ä', 35)).ToArray();
+        await p.Network.JoinAsync([.. names.Select(name => new ChannelToJoin(name))]);
+        await p.Network.SayAsync("#x", "done");
+        await server.Expect("PRIVMSG #x");
+        var joins = server.Transcript.Where(l => l.StartsWith("JOIN ", StringComparison.Ordinal)).ToArray();
+        Assert.All(joins, line => Assert.True(Encoding.UTF8.GetByteCount(line) <= 510));
+        Assert.Equal(names, joins.SelectMany(l => l[5..].Split(',')));
+    }
+
     [Fact]
     public async Task Comes_back_to_where_it_was()
     {

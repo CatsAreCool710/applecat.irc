@@ -55,6 +55,12 @@ internal sealed class SendQueue(TimeProvider clock)
             return null;
         }
 
+        if (Pace == SendPace.None)
+        {
+            // Even the highest byte rate would charge a tick for a long line.
+            return queue.Dequeue();
+        }
+
         var ahead = _paidUntil - now;
         var line = queue.Peek();
         var cost = Pace.PerLine + TimeSpan.FromSeconds((double)line.Bytes.Length / Pace.BytesPerSecond);
