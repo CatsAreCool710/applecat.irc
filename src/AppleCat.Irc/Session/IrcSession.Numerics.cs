@@ -414,7 +414,13 @@ internal sealed partial class IrcSession
                 whois.User = whois.User with { Nick = message[1], User = message[2], Host = message[3], RealName = message.Last };
                 break;
             case "312": whois.Server = message[2]; break;
-            case "313": whois.IsOperator = true; break;
+            case "313":
+                whois.IsOperator = true;
+                whois.User = whois.User with { IsServerOperator = true };
+                break;
+            case "335" when Rules.BotMode is not null:
+                whois.User = whois.User with { IsBot = true };
+                goto default;
             case "317":
                 if (long.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var idle) && idle < int.MaxValue)
                 {

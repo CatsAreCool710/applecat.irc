@@ -92,6 +92,20 @@ public sealed class Ircv3GapTests
         Assert.Equal(expected, t.One<JoinFailedEvent>().Detail);
     }
 
+    [Theory]
+    [InlineData("BOT=B", true)]
+    [InlineData("", false)]
+    public void Whois_includes_a_persons_roles_in_their_details(string rules, bool bot)
+    {
+        var t = Tester.Ready(rules: rules);
+        t.Server(":s 311 me ann user host * :Ann", ":s 313 me ann :An operator", ":s 335 me ann :More information", ":s 318 me ann :End");
+        var whois = t.One<WhoisEvent>();
+        Assert.True(whois.IsOperator);
+        Assert.True(whois.User.IsServerOperator);
+        Assert.Equal(bot, whois.User.IsBot);
+        Assert.Contains("More information", whois.Other);
+    }
+
     [Fact]
     public void Learns_the_rules_before_it_is_let_in()
     {
