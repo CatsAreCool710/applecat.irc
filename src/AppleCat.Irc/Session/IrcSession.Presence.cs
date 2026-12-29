@@ -31,7 +31,11 @@ internal sealed partial class IrcSession
     private static readonly TimeSpan WhoisTimeout = TimeSpan.FromMinutes(1);
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
-    private readonly Queue<string[]> _polled = new();
+
+    // Any ISON can come first, including one typed by hand. Only the order at the wire counts.
+    private readonly Dictionary<IrcMessage, long> _queuedPolls = new(ReferenceEqualityComparer.Instance);
+    private readonly Queue<(string[] Nicks, long? Version, long At)> _polled = new();
+    private long _watchVersion;
 
     /// <summary>Those the server had no room to watch for, so we ask about them.</summary>
     private readonly NameMap<bool> _notWatched = new(CaseMapping.Rfc1459);
@@ -68,7 +72,8 @@ internal sealed partial class IrcSession
         _monitorRefused = false;
         _notWatched.Clear();
         _polledIn.Clear();
-        _polled.Clear();
+        // The old answers still have their turn, but no longer say who is online.
+        _watchVersion++;
     }
 
     /// <summary>Sets whose coming and going to report, in place of any set before.</summary>
@@ -193,8 +198,9 @@ internal sealed partial class IrcSession
 
         SendInGroups(asked, " ", g =>
         {
-            _polled.Enqueue(g.Split(' '));
-            Send(SendPriority.Background, "ISON", g);
+            var line = new IrcMessage("ISON", g);
+            _queuedPolls.Add(line, _watchVersion);
+            _effects.Add(new SendEffect(line, SendPriority.Background));
         });
     }
 
@@ -206,11 +212,15 @@ internal sealed partial class IrcSession
             BecomeReady(Now);
         }
 
-        if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
-            && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery())
+        while (_polled.TryPeek(out var first) && _options.Clock.GetElapsedTime(first.At) >= TimeSpan.FromMinutes(2))
         {
-            // Answers that never came mustn't shift the ones that do.
-            _polled.Clear();
+            _polled.Dequeue();
+        }
+
+        if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
+            && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery()
+            && !_queuedPolls.ContainsValue(_watchVersion) && !_polled.Any(p => p.Version == _watchVersion))
+        {
             Poll();
         }
     }
@@ -249,6 +259,15 @@ internal sealed partial class IrcSession
     /// <summary>What we asked by ourselves goes to the server now, after waiting its turn.</summary>
     private void LeavingToAsk(ImmutableArray<IrcMessage> lines)
     {
+        foreach (var line in lines)
+        {
+            if (line.Command.Equals("ISON", StringComparison.OrdinalIgnoreCase))
+            {
+                var ours = _queuedPolls.Remove(line, out var version);
+                _polled.Enqueue((ours ? line.Last.Split(' ') : [], ours ? version : null, _options.Clock.GetTimestamp()));
+            }
+        }
+
         if (_askingLine is not null && lines.Any(l => ReferenceEquals(l, _askingLine)))
         {
             (_askingLine, _askingSince) = (null, _options.Clock.GetTimestamp());
@@ -319,16 +338,30 @@ internal sealed partial class IrcSession
     /// <summary>Who is there of those we asked for. Returns false when the user asked.</summary>
     private bool Polled(string online, DateTimeOffset time)
     {
+        if (!_polled.TryPeek(out var asked))
+        {
+            return false;
+        }
+
+        if (asked.Version is null)
+        {
+            _polled.Dequeue();
+            return false;
+        }
+
         var here = online.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (!_polled.TryPeek(out var asked) || here.Except(asked, Rules.CaseMapping).Any())
+        if (here.Except(asked.Nicks, Rules.CaseMapping).Any())
         {
             return false;
         }
 
         _polled.Dequeue();
-        foreach (var nick in asked)
+        if (asked.Version == _watchVersion)
         {
-            SetOnline(nick, here.Contains(nick, Rules.CaseMapping), time);
+            foreach (var nick in asked.Nicks)
+            {
+                SetOnline(nick, here.Contains(nick, Rules.CaseMapping), time);
+            }
         }
 
         return true;

@@ -268,6 +268,67 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_users_ison_can_go_before_a_check_for_friends(bool overtakes)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 303 me :ann");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        var due = overtakes ? t.Session.Tick() : [];
+        t.Session.Leaving([new IrcMessage("ison", "bob")], null);
+        t.Do(overtakes ? due : t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Server(":s 303 me :", ":s 303 me :ann");
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        var reply = t.One<ServerReplyEvent>();
+        Assert.Equal(("303", ""), (reply.Code, reply.Text));
+    }
+
+    [Fact]
+    public void A_slow_answer_about_friends_has_two_minutes_from_sending()
+    {
+        var t = Tester.Ready();
+        var queued = t.Session.WatchFor(["ann"]);
+        t.Clock.Advance(TimeSpan.FromSeconds(121));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Do(queued);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["ISON ann"], t.Sent);
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Server(":s 303 me :");
+        Assert.False(t.One<PresenceEvent>().IsOnline);
+    }
+
+    [Fact]
+    public void A_change_of_rules_does_not_mix_up_the_ison_answers_on_the_way()
+    {
+        var t = Tester.Ready();
+        t.Session.Leaving([new IrcMessage("ISON", "bob")], null);
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        t.Server(":s 005 me MONITOR=1 :ok");
+        Assert.Equal(["ISON :ann bob", "MONITOR + ann", "ISON bob"], t.Sent);
+        t.Clear();
+        t.Server(":s 303 me :", ":s 303 me :", ":s 303 me :bob");
+        Assert.Equal("", t.One<ServerReplyEvent>().Text);
+        var change = t.One<PresenceEvent>();
+        Assert.Equal(("bob", true), (change.Nick, change.IsOnline));
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)
