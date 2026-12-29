@@ -591,6 +591,110 @@ public sealed class SessionTests
         Assert.Empty(t.Events);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void History_that_began_before_asking_cannot_answer(bool beforeQueue)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        const string Open = ":s BATCH +old chathistory #a";
+        if (beforeQueue)
+        {
+            t.Server(Open);
+        }
+
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        if (!beforeQueue)
+        {
+            t.Server(Open);
+        }
+
+        t.Do(request.Effects);
+        t.Server("@batch=old :ann!u@h PRIVMSG #a :old", ":s BATCH -old");
+        Assert.Empty(t.Others);
+        Assert.Equal("old", t.One<MessageEvent>().Text);
+        t.Server(":s BATCH +new chathistory #a", "@batch=new :ann!u@h PRIVMSG #a :new", ":s BATCH -new");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal(request.Id, answer.Id);
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text);
+    }
+
+    [Theory]
+    [InlineData("@label=q1 :s ACK")]
+    [InlineData(":s FAIL CHATHISTORY MESSAGE_ERROR #a :No")]
+    [InlineData(":s BATCH +a chathistory #a", ":s BATCH -a")]
+    public void A_queued_question_cannot_be_answered_yet(params string[] lines)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Server(lines);
+        Assert.Empty(t.Others);
+        t.Do(request.Effects);
+        t.Server("@label=q1 :s ACK");
+        Assert.True(Assert.Single(t.Others.OfType<AnswerEffect>()).IsEnd);
+    }
+
+    [Fact]
+    public void A_bouncer_must_wait_until_the_question_goes_out()
+    {
+        var t = Tester.Ready("soju.im/bouncer-networks");
+        var request = t.Session.AskBouncer("CHANGENETWORK", "42", null);
+        Assert.Empty(t.Session.AskBouncer("CHANGENETWORK", "43", null).Effects);
+        t.Server(":s BOUNCER CHANGENETWORK 42");
+        Assert.Empty(t.Others);
+        t.Do(request.Effects);
+        t.Server(":s BOUNCER CHANGENETWORK 42");
+        Assert.Equal(request.Id, Assert.Single(t.Others.OfType<AnswerEffect>()).Id);
+        Assert.Equal("BOUNCER CHANGENETWORK 43", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void A_late_page_without_a_label_is_only_shown()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        var next = t.Session.AskHistory("#A", HistoryRange.Before, new HistoryPoint(t.Session.Now), 20);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Assert.Single(t.Others.OfType<AnswerEffect>()).Code);
+        t.Clear();
+        t.Server(":s BATCH +b chathistory #b", ":s BATCH -b",
+            ":s BATCH +old chathistory #a", "@batch=old :ann!u@h PRIVMSG #a :old", ":s BATCH -old");
+        Assert.Empty(t.Others);
+        var late = t.One<MessageEvent>();
+        Assert.True(late.IsHistory);
+        Assert.Equal("old", late.Text);
+        t.Server(":s BATCH +new chathistory #a", "@batch=new :ann!u@h PRIVMSG #a :new", ":s BATCH -new");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal(next.Id, answer.Id);
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_old_question_stops_counting_after_its_answer_or_five_minutes(bool answered)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        t.Clear();
+        if (answered)
+        {
+            t.Server(":s BATCH +old chathistory #a", ":s BATCH -old");
+        }
+        else
+        {
+            t.Clock.Advance(TimeSpan.FromMinutes(6));
+        }
+
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Do(request.Effects);
+        t.Server(":s BATCH +new chathistory #a", ":s BATCH -new");
+        Assert.Equal(request.Id, Assert.Single(t.Others.OfType<AnswerEffect>()).Id);
+    }
+
     [Fact]
     public void Gathers_whois_into_one_answer()
     {

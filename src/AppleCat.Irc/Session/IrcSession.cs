@@ -397,6 +397,8 @@ internal sealed partial class IrcSession
         /// <summary>It grew too big or took too long, so its lines are handled as they come.</summary>
         public bool IsReleased { get; set; }
 
+        public bool IsLate { get; set; }
+
         public Context Context
         {
             get
@@ -466,6 +468,7 @@ internal sealed partial class IrcSession
             }
 
             var batch = new OpenBatch(message, parent, _options.Clock.GetTimestamp(), ++_lastBatchOrder);
+            batch.IsLate = parent is null && batch.Label is null && WasAskedEarlier(batch);
             _batches[name[1..]] = batch;
             if (parent is { Outermost.IsReleased: false })
             {

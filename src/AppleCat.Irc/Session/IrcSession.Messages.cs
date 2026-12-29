@@ -142,7 +142,8 @@ internal sealed partial class IrcSession
         LeavingToAsk(lines);
         if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
         {
-            question.LeftAt = _options.Clock.GetTimestamp();
+            question.AskedAt = _options.Clock.GetTimestamp();
+            question.AfterBatch = _lastBatchOrder;
         }
     }
 
@@ -455,7 +456,7 @@ internal sealed partial class IrcSession
             _sending.Remove(sending);
             Raise(OwnMessage(sending), time);
         }
-        else if (label is not null && _questions.TryPeek(out var question) && question.Label == label)
+        else if (label is not null && _questions.TryPeek(out var question) && question.AskedAt is not null && question.Label == label)
         {
             // Accepted, and there was nothing to give.
             Answer([], isEnd: true);
