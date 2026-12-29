@@ -368,6 +368,10 @@ internal sealed class TcpTransportFactory : ITransportFactory
                 TargetHost = host,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 ClientCertificates = options.ClientCertificate is null ? null : [options.ClientCertificate],
+
+                // Asking would tell a third party which server is visited, and go out beside a proxy. Many
+                // authorities no longer answer, and without an answer the certificate has to be taken anyway.
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
                 RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
                 {
                     isVouchedFor = errors == SslPolicyErrors.None;
@@ -442,12 +446,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
 
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors))
         {
-            var isRevoked = chain?.ChainStatus.Any(s => s.Status.HasFlag(X509ChainStatusFlags.Revoked)) == true;
-            if (isRevoked)
-            {
-                all.Add("it was taken back by those who made it");
-            }
-            else if (certificate.Subject == certificate.Issuer)
+            if (certificate.Subject == certificate.Issuer)
             {
                 all.Add("the server made it itself");
             }
