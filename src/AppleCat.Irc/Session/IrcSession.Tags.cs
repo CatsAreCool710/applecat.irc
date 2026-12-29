@@ -29,15 +29,22 @@ internal sealed partial class IrcSession
     private const string Concatenated = "draft/multiline-concat";
     private static readonly TimeSpan TypingEvery = TimeSpan.FromSeconds(3);
 
-    private string? _typingTo;
-    private TypingState _typingState;
-    private long _typingSaidAt;
+    private readonly NameMap<Typing> _typing = new(CaseMapping.Rfc1459);
 
-    /// <summary>The server may still say that nobody is there to see us type. It says so once.</summary>
-    private bool _isTypingUnanswered;
+    private sealed class Typing
+    {
+        public TypingState State { get; set; }
 
-    /// <summary>What was kept quiet for that, in case it was the answer to a question about them.</summary>
-    private IrcMessage? _typingRefused;
+        public long SaidAt { get; set; }
+
+        public TypingState? Pending { get; set; }
+
+        /// <summary>The server may still say that nobody is there to see us type. It says so once.</summary>
+        public bool IsUnanswered { get; set; }
+
+        /// <summary>What was kept quiet for that, in case it was the answer to a question about them.</summary>
+        public IrcMessage? Refused { get; set; }
+    }
 
     // ---- Doing it.
 
@@ -45,24 +52,75 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> Type(string target, TypingState state)
     {
         CheckTarget(target);
-        var isSame = _typingTo is not null && Same(_typingTo, target);
-        var isNews = !isSame || state != _typingState;
-        var isTooSoon = isSame && _options.Clock.GetElapsedTime(_typingSaidAt) < TypingEvery;
-
-        // Its contacts are people. Channels and its own root aren't told.
-        var asRequest = IsBitlBee && !Rules.IsChannel(target) && !Same(target, "root") && !target.StartsWith('*');
-        if (!(asRequest || CanTag("typing")) || (!isSame && state != TypingState.Active)
-            || (state == TypingState.Active ? isTooSoon : !isNews || _typingState == TypingState.Done))
+        if (!_typing.TryGet(target, out var typing))
         {
-            return Take();
+            if (state != TypingState.Active)
+            {
+                return Take();
+            }
+
+            typing = new();
+        }
+        else
+        {
+            typing.Pending = null;
+            if (state != TypingState.Active && (state == typing.State || typing.State == TypingState.Done))
+            {
+                return Take();
+            }
+
+            if (_options.Clock.GetElapsedTime(typing.SaidAt) < TypingEvery)
+            {
+                typing.Pending = state == TypingState.Active ? null : state;
+                return Take();
+            }
         }
 
-        (_typingTo, _typingState, _typingSaidAt) = (target, state, _options.Clock.GetTimestamp());
-        _isTypingUnanswered = true;
+        TellTyping(target, typing, state);
+        return Take();
+    }
+
+    private void StopTyping(string target)
+    {
+        // A message says we're done, but a refusal to pass on the typing could still come.
+        if (_typing.TryGet(target, out var typing))
+        {
+            typing.Pending = null;
+            typing.State = TypingState.Done;
+        }
+    }
+
+    private void TellTypingIfDue()
+    {
+        foreach (var (target, typing) in _typing.ToList())
+        {
+            var since = _options.Clock.GetElapsedTime(typing.SaidAt);
+            if (since >= TimeSpan.FromMinutes(1))
+            {
+                _typing.Remove(target);
+            }
+            else if (typing.Pending is { } state && since >= TypingEvery)
+            {
+                typing.Pending = null;
+                TellTyping(target, typing, state);
+            }
+        }
+    }
+
+    private void TellTyping(string target, Typing typing, TypingState state)
+    {
+        // Its contacts are people. Channels and its own root aren't told.
+        var asRequest = IsBitlBee && !Rules.IsChannel(target) && !Same(target, "root") && !target.StartsWith('*');
+        if (!(asRequest || CanTag("typing")))
+        {
+            return;
+        }
+
+        (typing.State, typing.SaidAt, typing.IsUnanswered) = (state, _options.Clock.GetTimestamp(), true);
+        _typing[target] = typing;
         _effects.Add(new SendEffect(
             asRequest ? new IrcMessage("PRIVMSG", target, $"{Ctcp}TYPING {state switch { TypingState.Active => 1, TypingState.Paused => 2, _ => 0 }}{Ctcp}")
                 : new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
-        return Take();
     }
 
     /// <summary>BitlBee, which takes people on other chat networks into IRC, knows no tags, and tells of typing in its own way.</summary>
@@ -219,12 +277,12 @@ internal sealed partial class IrcSession
     /// </summary>
     private bool WasOnlyTyping(IrcMessage refusal)
     {
-        if (!_isTypingUnanswered || _typingTo is null || !Same(_typingTo, refusal[1]) || _options.Clock.GetElapsedTime(_typingSaidAt) >= TimeSpan.FromSeconds(30))
+        if (!_typing.TryGet(refusal[1], out var typing) || !typing.IsUnanswered || _options.Clock.GetElapsedTime(typing.SaidAt) >= TimeSpan.FromSeconds(30))
         {
             return false;
         }
 
-        (_isTypingUnanswered, _typingRefused) = (false, refusal);
+        (typing.IsUnanswered, typing.Refused) = (false, refusal);
         return true;
     }
 

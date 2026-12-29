@@ -111,7 +111,7 @@ internal sealed partial class IrcSession
 
         var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
             ?? [.. MessageSplitter.Split(text, room, cipher is null ? Encoding : TextEncodings.Utf8, _options.SplitMarks?.Invoke()).Select(p => (p, ImmutableArray.Create(One(p))))];
-        _typingTo = null;
+        StopTyping(target);
         foreach (var (piece, lines) in messages)
         {
             var id = ++_lastSendId;
@@ -422,6 +422,18 @@ internal sealed partial class IrcSession
             // ourselves it comes twice, and only one of the two has it.
             ?? _sending.Find(s => s.WrittenAt is not null && (s.Label is null || IsMe(target))
                 && Same(s.Target, target) && s.Kind == kind && IsSameText(s.Text, text));
+        // A server can change the text. With no label, only guess if just one line
+        // is waiting and it cannot have come from another device on the bouncer.
+        if (sending is null && label is null && !IsBouncer)
+        {
+            var waiting = _sending.Where(s => s.WrittenAt is not null && s.Label is null && !s.IsShown
+                && !s.AwaitsSecondCopy && Same(s.Target, target) && s.Kind == kind).Take(2).ToArray();
+            if (waiting is [var only])
+            {
+                sending = only;
+            }
+        }
+
         if (sending is null)
         {
             // From another device of ours.
@@ -483,6 +495,7 @@ internal sealed partial class IrcSession
     private bool Undelivered(string? label, string target, string detail, DateTimeOffset time)
     {
         bool CouldBe(Sending s) => s.WrittenAt is not null && !s.AwaitsSecondCopy
+            && (s.Label is null || !Has("labeled-response"))
             && Same(WithoutStatus(s.Target, out _), WithoutStatus(target, out _));
 
         // Refusals come soon and in order. One that was shown and not refused by now has arrived.

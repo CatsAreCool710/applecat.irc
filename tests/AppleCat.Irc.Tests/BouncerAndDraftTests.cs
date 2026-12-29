@@ -482,6 +482,105 @@ public sealed class BouncerAndDraftTests
     }
 
     [Fact]
+    public void Recognizes_our_message_when_the_server_changed_the_text()
+    {
+        var t = Tester.Ready("echo-message");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":me!u@h PRIVMSG #a :hi (filtered)");
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        var heard = t.One<MessageEvent>();
+        Assert.Equal(id, heard.SendId);
+        Assert.Equal("hi (filtered)", heard.Text);
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Does_not_guess_which_message_changed_or_who_sent_it(bool throughBouncer)
+    {
+        var t = Tester.Ready(throughBouncer ? "echo-message soju.im/bouncer-networks" : "echo-message");
+        t.Say("#a", "hi");
+        if (!throughBouncer)
+        {
+            t.Say("#a", "hey");
+        }
+
+        t.Server(":me!u@h PRIVMSG #a :hi (filtered)");
+        Assert.Null(t.One<MessageEvent>().SendId);
+    }
+
+    [Fact]
+    public void Refusing_typing_does_not_refuse_the_message_we_labelled()
+    {
+        var t = Tester.Ready("echo-message batch message-tags labeled-response");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":s 404 me #a :Cannot send", $"@label=s{id} :me!u@h PRIVMSG #a :hi");
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+        Assert.Equal(id, t.One<MessageEvent>().SendId);
+    }
+
+    [Fact]
+    public void Waits_to_say_we_stopped_typing_and_says_only_the_latest()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        t.Do(t.Session.Type("#a", TypingState.Paused));
+        t.Do(t.Session.Type("#a", TypingState.Done));
+        t.Clock.Advance(TimeSpan.FromSeconds(2));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a"], t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a", "@+typing=done TAGMSG #a"], t.Sent);
+    }
+
+    [Fact]
+    public void Changing_channels_does_not_repeat_typing()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        t.Do(t.Session.Type("#a", TypingState.Done));
+        t.Do(t.Session.Type("#b", TypingState.Active));
+        t.Do(t.Session.Type("#A", TypingState.Active));
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a", "@+typing=active TAGMSG #b"], t.Sent);
+    }
+
+    [Fact]
+    public void A_message_finishes_typing_only_where_it_was_sent()
+    {
+        var t = Tester.Ready("message-tags");
+        foreach (var target in new[] { "#a", "#b" })
+        {
+            t.Do(t.Session.Type(target, TypingState.Active));
+            t.Do(t.Session.Type(target, TypingState.Paused));
+        }
+
+        t.Say("#A", "hello");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=paused TAGMSG #b"], t.Sent);
+    }
+
+    [Fact]
+    public void A_reply_about_each_person_is_kept_while_typing_to_both()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("ann", TypingState.Active));
+        t.Do(t.Session.Type("bob", TypingState.Active));
+        t.Server(":s 401 me ann :No such nick", ":s 401 me bob :No such nick");
+        Assert.Empty(t.Events);
+        t.Server(":s 318 me ann,bob :End");
+        Assert.Equal(["ann", "bob"], t.Events.OfType<ServerReplyEvent>().Select(e => e.Context[0]));
+    }
+
+    [Fact]
     public void Says_typing_no_more_than_it_should()
     {
         var t = Tester.Ready("message-tags");
@@ -491,8 +590,10 @@ public sealed class BouncerAndDraftTests
         Type(TypingState.Active);
         t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Active);
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Paused);
         Type(TypingState.Paused);
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Done);
         Type(TypingState.Done);
         Assert.Equal(

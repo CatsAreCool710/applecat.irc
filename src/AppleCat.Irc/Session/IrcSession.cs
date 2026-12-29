@@ -134,6 +134,7 @@ internal sealed partial class IrcSession
         PollIfDue();
         AskAboutFriendsIfDue();
         SyncMetadataIfDue();
+        TellTypingIfDue();
         LetGoOfRegistering();
         return Take();
     }

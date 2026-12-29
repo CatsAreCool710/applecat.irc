@@ -90,10 +90,10 @@ internal sealed partial class IrcSession
                 // Asked for several at once, some servers give one end for all.
                 foreach (var nick in message[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (_typingRefused is { } refused && Same(refused[1], nick))
+                    if (_typing.TryGet(nick, out var typing) && typing.Refused is { } refused)
                     {
                         // It was about this question, and not about typing.
-                        _typingRefused = null;
+                        typing.Refused = null;
                         Raise(new ServerReplyEvent(ReplySeverity.Error, refused.Command, [refused[1]], refused.Last), time);
                     }
 

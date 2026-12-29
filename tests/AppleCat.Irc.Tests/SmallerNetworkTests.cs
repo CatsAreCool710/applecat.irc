@@ -71,6 +71,7 @@ public sealed class SmallerNetworkTests
         await p.Network.SetTypingAsync("ann", TypingState.Active);
         Assert.Equal("PRIVMSG ann :\u0001TYPING 1\u0001", await server.Expect("PRIVMSG"));
         await p.Network.SetTypingAsync("ann", TypingState.Done);
+        await p.Pass(5);
         Assert.Equal("PRIVMSG ann :\u0001TYPING 0\u0001", await server.Expect("PRIVMSG"));
     }
 

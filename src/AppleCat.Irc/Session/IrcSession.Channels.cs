@@ -667,6 +667,7 @@ internal sealed partial class IrcSession
         _users.Use(rules.CaseMapping);
         _listing.Use(rules.CaseMapping);
         _online.Use(rules.CaseMapping);
+        _typing.Use(rules.CaseMapping);
         _notWatched.Use(rules.CaseMapping);
         _polledIn.Use(rules.CaseMapping);
         _askedWho.Use(rules.CaseMapping);
