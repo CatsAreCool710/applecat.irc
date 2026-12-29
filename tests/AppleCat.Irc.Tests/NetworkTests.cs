@@ -948,7 +948,7 @@ public sealed class NetworkTests
     [Fact]
     public async Task Waits_longer_each_time_for_a_link_that_keeps_breaking()
     {
-        await using var p = new Pretend();
+        await using var p = new Pretend(Pretend.Settings() with { PingEvery = TimeSpan.FromMinutes(10) });
         p.Network.Connect();
         var server = await p.Arrive();
         var waits = new List<double>();
@@ -956,7 +956,9 @@ public sealed class NetworkTests
         {
             await p.Pass(120);
             server.Hang();
-            waits.Add((await p.Next<DisconnectedEvent>()).RetryIn!.Value.TotalSeconds);
+            var ended = await p.Next<DisconnectedEvent>();
+            Assert.Equal(DisconnectReason.Lost, ended.Reason);
+            waits.Add(ended.RetryIn!.Value.TotalSeconds);
             await p.Pass(waits[^1] + 1);
             server = await p.Arrive();
         }
