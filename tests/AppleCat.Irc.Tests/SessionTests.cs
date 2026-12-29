@@ -642,6 +642,18 @@ public sealed class SessionTests
     // ---- History.
 
     [Fact]
+    public void A_deletion_in_private_history_belongs_to_the_same_chat_as_the_message()
+    {
+        var t = Tester.Ready("batch message-tags");
+        t.Server(":s BATCH +p chathistory Ann",
+            "@batch=p :Ann!u@h REDACT oldme m1",
+            "@batch=p :oldme!u@h REDACT Ann m2",
+            ":s BATCH -p", ":Ann!u@h REDACT me m3", ":me!u@h REDACT Ann m4", ":Ann!u@h REDACT #a m5");
+        Assert.Equal([("Ann", "m1", true), ("Ann", "m2", true), ("Ann", "m3", false), ("Ann", "m4", false), ("#a", "m5", false)],
+            t.Events.OfType<RedactedEvent>().Select(e => (e.Conversation, e.MessageId, e.IsHistory)));
+    }
+
+    [Fact]
     public void Replayed_lines_change_nothing_and_get_no_answer()
     {
         var t = Tester.Ready("batch server-time message-tags");

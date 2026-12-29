@@ -277,7 +277,7 @@ internal sealed partial class IrcSession
 
                 break;
             case "TAGMSG": Tagged(message, source, context, time); break;
-            case "REDACT": Redacted(message, time); break;
+            case "REDACT": Redacted(message, context, time); break;
             case "MARKREAD" or "READ": ReadUpTo(message, time); break;
             case "RENAME": Renamed(message, time); break;
             case "BOUNCER": HandleBouncer(message, time); break;

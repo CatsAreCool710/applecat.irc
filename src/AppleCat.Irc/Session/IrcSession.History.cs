@@ -396,7 +396,7 @@ internal sealed partial class IrcSession
                 case "PRIVMSG": Said(message, source, MessageKind.Message, context, time); break;
                 case "NOTICE": Said(message, source, MessageKind.Notice, context, time); break;
                 case "TAGMSG": Tagged(message, source, context, time); break;
-                case "REDACT": Redacted(message, time); break;
+                case "REDACT": Redacted(message, context, time); break;
                 case "JOIN":
                     var account = message.Parameters.Length >= 3 ? NullIfStar(message[1]) : null;
                     Raise(new JoinedEvent(ChannelName(message[0]), InfoFrom(source) with { Account = account }, isSelf), time);

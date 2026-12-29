@@ -379,11 +379,10 @@ internal sealed partial class IrcSession
     private static string? RepliesTo(IrcMessage message) =>
         NullIfEmpty(message.Tags.GetValueOrDefault("+reply") ?? message.Tags.GetValueOrDefault("+draft/reply"));
 
-    private void Redacted(IrcMessage message, DateTimeOffset time)
+    private void Redacted(IrcMessage message, Context context, DateTimeOffset time)
     {
         var by = message.Source ?? new IrcSource("");
-        var target = message[0];
-        var conversation = Rules.IsChannel(target) ? ChannelName(target) : IsMe(target) ? by.Name : target;
+        var conversation = ConversationOf(message[0], by, IsMe(by.Name), context, out _) ?? message[0];
         Raise(new RedactedEvent(conversation, message[1], message.Source, message[2]), time);
     }
 
