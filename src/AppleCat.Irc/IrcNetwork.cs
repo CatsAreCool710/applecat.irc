@@ -281,8 +281,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 TakeBackRead(_connection);
                 TellRead(_connection, SendPriority.Immediate);
-                _connection.QuitAt = _clock.GetTimestamp();
+                Apply(_connection, _connection.Session.Cancelled(_connection.Queue.CancelMessages()));
                 Enqueue(_connection, new IrcMessage("QUIT", message), SendPriority.Immediate, null);
+                _connection.QuitAt = _clock.GetTimestamp();
                 SetState(ConnectionState.Disconnecting);
             }
         }))
@@ -1628,7 +1629,9 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         connection.Unsent -= line.Bytes.Length;
         connection.ReadOnTheWay.RemoveAll(r => ReferenceEquals(r.Message, line.Lines[0]));
-        if (connection == _connection && line.SendId is { } id)
+        // Writes already on their way before QUIT still count.
+        connection.HasWrittenQuit |= connection.QuitAt is not null && line.Lines is [{ Command: "QUIT" }];
+        if (connection == _connection && !connection.HasWrittenQuit && line.SendId is { } id)
         {
             Apply(connection, connection.Session.Written(id));
         }
@@ -1639,6 +1642,11 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private static void Enqueue(Connection connection, ImmutableArray<IrcMessage> lines, SendPriority priority, long? sendId)
     {
+        if (connection.QuitAt is not null)
+        {
+            return;
+        }
+
         // Some encodings make the end of a line out of a symbol, and the rest would be a command of its own.
         var encoding = EncodingOf(connection);
         List<byte> bytes = [];
@@ -1680,7 +1688,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         // A bouncer paces what it passes on, better than we could from here.
         connection.Queue.Pace = connection.Session.NeedsNoPace ? SendPace.None : _settings.Pace;
         // What the server doesn't take waits in the queue, where it can still be taken back.
-        while (connection.Unsent < MostUnsent && connection.Queue.Take(out _sendWait) is { } line)
+        while (connection.Unsent < MostUnsent && connection.Queue.Take(out _sendWait, immediateOnly: connection.QuitAt is not null) is { } line)
         {
             connection.Unsent += line.Bytes.Length;
             // Before it goes, since the answer can be here before we hear that it went.

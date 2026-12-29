@@ -133,6 +133,8 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
 
     public long? QuitAt { get; set; }
 
+    public bool HasWrittenQuit { get; set; }
+
     /// <summary>What the server said as it closed the connection.</summary>
     public string Farewell { get; set; } = "";
 

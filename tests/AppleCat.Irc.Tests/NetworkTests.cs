@@ -656,6 +656,42 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Quitting_reports_the_messages_that_did_not_go_and_sends_nothing_more()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        List<long> ids = [];
+        for (var i = 0; i < 10; i++)
+        {
+            ids.Add(Assert.Single(await p.Network.SayAsync("#a", "line " + i)));
+        }
+
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        var leaving = p.Network.DisconnectAsync("bye");
+        await server.Expect("QUIT");
+        await p.Next<ConnectionStateEvent>(e => e.State == ConnectionState.Disconnecting);
+        var cancelled = p.Seen.OfType<SendFailedEvent>().ToList();
+
+        // Even an answer to a ping must not go out after QUIT.
+        p.Network.UpdateSettings(Pretend.Settings() with { Pace = SendPace.None });
+        server.Send("PING :later", ":s 900 me me!u@h acc :In");
+        await p.Next<OwnAccountChangedEvent>();
+        await p.Pass(4);
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await server.Closed.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await p.Next<DisconnectedEvent>();
+
+        var sent = server.Transcript.Where(l => l.StartsWith("PRIVMSG ", StringComparison.Ordinal)).ToList();
+        Assert.InRange(sent.Count, 1, ids.Count - 1);
+        Assert.Equal("QUIT bye", server.Transcript.Last());
+        Assert.Equal(ids.Take(sent.Count), p.Seen.OfType<MessageEvent>().Select(e => e.SendId!.Value));
+        Assert.Equal(ids.Skip(sent.Count), cancelled.Select(e => e.SendId));
+        Assert.Equal(cancelled, p.Seen.OfType<SendFailedEvent>());
+        Assert.All(cancelled, e => Assert.False(e.MayHaveArrived));
+    }
+
+    [Fact]
     public async Task Says_goodbye_and_waits_for_the_server()
     {
         await using var p = new Pretend();
