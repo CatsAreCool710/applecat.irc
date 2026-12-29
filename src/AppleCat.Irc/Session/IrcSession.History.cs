@@ -120,9 +120,8 @@ internal sealed partial class IrcSession
     {
         if (Has("znc.in/playback"))
         {
-            // It gives what came after that moment, and counts finer than the times it told us:
-            // from the very end of that millisecond, or what we have would come again.
-            var from = since is { } time ? Seconds(time) + "999" : "0";
+            // It plays only what came later, but another line may share the last millisecond we saw.
+            var from = since is { } time && time.ToUnixTimeMilliseconds() > 0 ? Seconds(time.AddMilliseconds(-1)) + "999" : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
             _isPlaying = true;
             if (_options.ClearsPlayback && (_limitOf = DeviceOnZnc()) is { } device)
