@@ -175,11 +175,14 @@ public sealed record ConversationInfo(string Conversation, DateTimeOffset LastMe
 /// <summary>The server refused a request, or never answered it.</summary>
 public sealed class RequestFailedException : Exception
 {
-    internal RequestFailedException(string code, string message)
-        : base(message) => Code = code;
+    internal RequestFailedException(string code, string message, Net.CertificateRefusedException? certificate = null)
+        : base(message) => (Code, Certificate) = (code, certificate);
 
     /// <summary>The server's code, or TIMEOUT, UNSUPPORTED, DISCONNECTED, BUSY or LOGIN_FAILED.</summary>
     public string Code { get; }
+
+    /// <summary>The certificate that a place for files showed in place of the accepted one, when it failed for that.</summary>
+    public Net.CertificateRefusedException? Certificate { get; }
 }
 
 /// <summary>Stands for one line of a list of conversations while it is gathered.</summary>

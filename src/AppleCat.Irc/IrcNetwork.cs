@@ -713,7 +713,8 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// Sends a file to where the server keeps them, and gives the link to it. It goes the same way
     /// as the connection, through its proxy too. Throws <see cref="RequestFailedException"/> with
     /// the reason when that fails: UNTRUSTED_HOST when it wants the password somewhere that isn't
-    /// clearly the server's own, see <see cref="NetworkSettings.TrustedUploadHosts"/>.
+    /// clearly the server's own, see <see cref="NetworkSettings.TrustedUploadHosts"/>. At the server's own
+    /// host, a certificate other than the accepted ones is refused, as <see cref="RequestFailedException.Certificate"/> tells.
     /// </summary>
     public async Task<Uri> UploadAsync(Stream content, string name, string type, CancellationToken cancellation = default)
     {
@@ -724,10 +725,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         return await FileUpload.SendAsync(place, settings, isSecure, content, name, type, cancellation).ConfigureAwait(false);
     }
 
-    /// <summary>The login that this connection has by now, and the hosts that are trusted by now.</summary>
+    /// <summary>The login that this connection has by now, and the hosts and certificates that are trusted by now.</summary>
     private NetworkSettings UploadSettings(Connection connection) => connection.Settings with
     {
         Login = connection.Session.IsLoginOver ? null : connection.Session.ProvenLogin ?? connection.Settings.Login,
+        AcceptedCertificates = IsSameNetwork(connection) ? _settings.AcceptedCertificates : connection.Settings.AcceptedCertificates,
         TrustedUploadHosts = IsSameNetwork(connection) ? _settings.TrustedUploadHosts
             : [.. connection.Settings.TrustedUploadHosts.Intersect(_settings.TrustedUploadHosts, StringComparer.OrdinalIgnoreCase)],
     };

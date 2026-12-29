@@ -130,6 +130,101 @@ public sealed class SocketTests : IDisposable
         await serving.ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
+    [Theory]
+    [InlineData("irc.example.org", true, true, true)]
+    [InlineData("irc.example.org", true, false, false)]
+    [InlineData("IRC.example.org", false, true, true)]
+    [InlineData("files.example.org", true, false, true)]
+    [InlineData("files.example.org", false, true, false)]
+    public void A_file_goes_only_to_the_certificate_that_is_trusted(string host, bool isValid, bool isTrusted, bool isFine)
+    {
+        using var certificate = Certificate();
+        using var trusted = Certificate();
+        var errors = isValid ? SslPolicyErrors.None : SslPolicyErrors.RemoteCertificateChainErrors;
+        var settings = new NetworkSettings { Host = "irc.example.org", Nick = "me", AcceptedCertificates = [Convert.ToHexString(SHA256.HashData((isTrusted ? certificate : trusted).RawData))] };
+        Assert.Equal(isFine, FileUpload.IsFine(host, certificate, errors, settings, out var other));
+        Assert.Equal(host == "irc.example.org" && !isTrusted, other is not null);
+
+        // Without one that is trusted, a valid one is needed everywhere.
+        Assert.Equal(isValid, FileUpload.IsFine(host, certificate, errors, settings with { AcceptedCertificates = [] }, out other));
+        Assert.Null(other);
+        Assert.False(FileUpload.IsFine(host, null, SslPolicyErrors.RemoteCertificateNotAvailable, settings, out _));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Nothing_of_a_file_goes_to_another_certificate(bool isTrusted)
+    {
+        using var certificate = Certificate();
+        var print = Convert.ToHexString(SHA256.HashData(certificate.RawData));
+        var settings = new NetworkSettings
+        {
+            Host = "localhost",
+            Nick = "me",
+            Login = new LoginDetails { Account = "ann", Password = "pw" },
+            AcceptedCertificates = [isTrusted ? print : new string('A', 64)],
+        };
+        var serving = Serve(certificate);
+        using var content = new MemoryStream("the file"u8.ToArray());
+        var sending = FileUpload.SendAsync(new Uri($"https://localhost:{Port}/upload"), settings, true, content, "a", "text/plain", _limit.Token);
+        if (isTrusted)
+        {
+            Assert.Equal($"https://localhost:{Port}/1", (await sending).AbsoluteUri);
+        }
+        else
+        {
+            var refused = await Assert.ThrowsAsync<RequestFailedException>(() => sending);
+            Assert.Equal(("UNREACHABLE", print, "localhost"), (refused.Code, refused.Certificate?.Fingerprint, refused.Certificate?.Host));
+            Assert.Contains(print, refused.Message, StringComparison.Ordinal);
+        }
+
+        _listener.Stop();
+        var heard = await serving;
+        Assert.Equal(isTrusted, heard.Contains("Authorization: Basic", StringComparison.Ordinal));
+        Assert.Equal(isTrusted, heard.Length > 0);
+    }
+
+    /// <summary>Takes files from everyone who connects, one after the other, and gives all that it heard.</summary>
+    private async Task<string> Serve(X509Certificate2 certificate)
+    {
+        var heard = "";
+        while (true)
+        {
+            try
+            {
+                using var client = await _listener.AcceptTcpClientAsync(_limit.Token);
+                await using var tls = new SslStream(client.GetStream());
+                await tls.AuthenticateAsServerAsync(certificate);
+                var buffer = new byte[8192];
+                var text = "";
+                while (!text.Contains("the file", StringComparison.Ordinal) && await tls.ReadAsync(buffer, _limit.Token) is > 0 and var count)
+                {
+                    heard += Encoding.UTF8.GetString(buffer, 0, count);
+                    text += Encoding.UTF8.GetString(buffer, 0, count);
+                    if (text.StartsWith("OPTIONS", StringComparison.Ordinal))
+                    {
+                        await tls.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"u8.ToArray(), _limit.Token);
+                        break;
+                    }
+                }
+
+                if (text.StartsWith("POST", StringComparison.Ordinal))
+                {
+                    await tls.WriteAsync("HTTP/1.1 201 Created\r\nLocation: /1\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), _limit.Token);
+                }
+            }
+            catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException)
+            {
+                // It was refused.
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException or InvalidOperationException)
+            {
+                return heard;
+            }
+        }
+    }
+
     [Fact]
     public async Task Goes_through_a_socks_proxy_by_name()
     {

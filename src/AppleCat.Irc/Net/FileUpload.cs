@@ -19,6 +19,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using AppleCat.Irc.Session;
 
@@ -40,7 +41,14 @@ internal static class FileUpload
             throw new RequestFailedException("INSECURE", "The server wants files sent without encryption.");
         }
 
-        using var handler = Handler(place, settings);
+        CertificateRefusedException? refused = null;
+        using var handler = Handler(settings);
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+        {
+            var isFine = IsFine(place.IdnHost, certificate, errors, settings, out var other);
+            refused = other;
+            return isFine;
+        };
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var login = Login(settings);
         var isTrusted = IsTrusted(place.IdnHost, settings);
@@ -81,6 +89,12 @@ internal static class FileUpload
                 HttpStatusCode.UnsupportedMediaType => new RequestFailedException("WRONG_TYPE", $"The server doesn't take {type} files."),
                 var code => new RequestFailedException("REFUSED", $"The server answered {(int)code} {answer.ReasonPhrase}.".Replace(" .", ".", StringComparison.Ordinal)),
             };
+        }
+        catch (HttpRequestException) when (refused is not null)
+        {
+            refused.CameFrom(place.IdnHost, place.Port);
+            throw new RequestFailedException(
+                "UNREACHABLE", $"{place.IdnHost} has another certificate for files than the one that you trust. Its SHA-256 fingerprint is {refused.Fingerprint}.", refused);
         }
         catch (HttpRequestException e)
         {
@@ -130,7 +144,28 @@ internal static class FileUpload
             : new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
     }
 
-    private static SocketsHttpHandler Handler(Uri place, NetworkSettings settings)
+    /// <summary>
+    /// Whether a place for files may have this certificate. At the server itself it is the accepted one and
+    /// no other, as for the connection. <paramref name="other"/> is then the one that it had in its place.
+    /// </summary>
+    internal static bool IsFine(string host, X509Certificate? certificate, SslPolicyErrors errors, NetworkSettings settings, out CertificateRefusedException? other)
+    {
+        other = null;
+        if (settings.AcceptedCertificates.IsEmpty || !host.Equals(settings.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return errors == SslPolicyErrors.None;
+        }
+
+        if (certificate is null || TcpTransportFactory.IsAccepted(certificate, settings.AcceptedCertificates))
+        {
+            return certificate is not null;
+        }
+
+        other = new CertificateRefusedException(Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData())), certificate.Subject, "it isn't the one accepted before");
+        return false;
+    }
+
+    private static SocketsHttpHandler Handler(NetworkSettings settings)
     {
         // Never by a way that the user's connection doesn't take, which would show their address.
         var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = settings.Proxy is not null, MaxResponseDrainSize = 0, ConnectTimeout = TimeSpan.FromSeconds(30) };
@@ -143,10 +178,6 @@ internal static class FileUpload
             };
         }
 
-        // The certificate accepted for the server is as good here, when it is the same server.
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) => errors == SslPolicyErrors.None
-            || (certificate is not null && place.IdnHost.Equals(settings.Host, StringComparison.OrdinalIgnoreCase)
-                && TcpTransportFactory.IsAccepted(certificate, settings.AcceptedCertificates));
         return handler;
     }
 
