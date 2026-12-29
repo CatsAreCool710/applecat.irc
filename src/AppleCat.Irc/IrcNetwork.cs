@@ -1771,6 +1771,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 Want(new ChannelToJoin(renamed.NewName, key));
                 break;
             case JoinedEvent { IsSelf: true } joined:
+                _leaving.RemoveAll(c => SameName(c, joined.Channel));
                 DropRetry(connection, joined.Channel);
                 Want(new ChannelToJoin(joined.Channel, KeyOf(joined.Channel)));
                 break;
@@ -1781,7 +1782,15 @@ public sealed class IrcNetwork : IAsyncDisposable
                 connection.Asked.RemoveAll(a => SameName(a, forwarded.Channel));
                 connection.Unwanted.RemoveAll(c => SameName(c, forwarded.Channel));
                 break;
+            case ServerReplyEvent { Code: "442" or "403", Context: [var channel, ..] }:
+                _leaving.RemoveAll(c => SameName(c, channel));
+                break;
             case JoinFailedEvent failed:
+                if (failed.Code == "403")
+                {
+                    _leaving.RemoveAll(c => SameName(c, failed.Channel));
+                }
+
                 var asked = connection.Asked.RemoveAll(a => SameName(a, failed.Channel)) > 0;
                 var closed = connection.Unwanted.RemoveAll(c => SameName(c, failed.Channel)) > 0;
                 if (asked && !closed && failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount

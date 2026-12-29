@@ -317,6 +317,50 @@ public sealed class NetworkTests
         Assert.True(server.Options.UseTls);
     }
 
+    [Theory]
+    [InlineData("442")]
+    [InlineData("403")]
+    [InlineData("")]
+    public async Task A_channel_the_server_put_us_in_is_wanted_after_a_failed_part(string code)
+    {
+        await using var p = new Pretend(Pretend.Settings("#keep"));
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #keep");
+        await p.Network.PartAsync("#a");
+        await server.Expect("PART #a");
+        if (code.Length > 0)
+        {
+            server.Send($":s {code} me #a :Not there");
+        }
+
+        server.Send(":me!u@h JOIN #A");
+        await p.Next<JoinedEvent>();
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #keep,#A", await server.Expect("JOIN"));
+    }
+
+    [Fact]
+    public async Task A_part_without_an_answer_still_takes_effect()
+    {
+        await using var p = new Pretend(Pretend.Settings("#keep", "#left"));
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        server.Send(":me!u@h JOIN #left");
+        await p.Next<JoinedEvent>();
+        await p.Network.PartAsync("#left");
+        await server.Expect("PART #left");
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #keep", await server.Expect("JOIN"));
+    }
+
     [Fact]
     public async Task Comes_back_to_where_it_was()
     {
