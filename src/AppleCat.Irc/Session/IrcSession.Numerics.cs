@@ -37,6 +37,12 @@ internal sealed partial class IrcSession
 
     private void HandleNumeric(IrcMessage message, string code, Context context, DateTimeOffset time)
     {
+        // Only these two numbers name the command. With a label, any error can answer a question.
+        if (code[0] is '4' or '5' && RequestRefused(code is "421" or "461" ? message[1] : null, LabelOf(message, context), code, message.Last))
+        {
+            return;
+        }
+
         // The first parameter is always our nick, so the interesting ones start at 1.
         switch (code)
         {

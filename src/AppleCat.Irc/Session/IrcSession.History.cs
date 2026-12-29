@@ -350,10 +350,10 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>The server refused the request being answered. Returns false when it was about something else.</summary>
-    private bool RequestRefused(string command, string? label, string code, string detail)
+    private bool RequestRefused(string? command, string? label, string code, string detail)
     {
-        if (!_questions.TryPeek(out var question) || question.AskedAt is null || !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase)
-            || (label is not null && question.Label is not null && label != question.Label))
+        if (!_questions.TryPeek(out var question) || question.AskedAt is null
+            || (label is not null ? label != question.Label : !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }

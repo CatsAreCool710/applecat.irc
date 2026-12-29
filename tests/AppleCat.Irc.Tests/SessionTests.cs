@@ -710,6 +710,46 @@ public sealed class SessionTests
         Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Where(m => m.IsHistory).Select(m => m.Text));
     }
 
+    [Theory]
+    [InlineData("421")]
+    [InlineData("461")]
+    public void A_numbered_refusal_starts_the_next_question(string code)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Server($":s {code} me CHATHISTORY :Too early");
+        Assert.Empty(t.Others);
+        Assert.Single(t.Events);
+        t.Clear();
+        t.Do(request.Effects);
+        Assert.Empty(t.Session.AskHistory("#b", HistoryRange.Latest, null, 10).Effects);
+        t.Server(":s 421 me FOO :Unknown command", ":s 500 me CHATHISTORY :Something else");
+        Assert.Empty(t.Others);
+        Assert.Equal(2, t.Events.Count);
+        t.Clear();
+        t.Server($":s {code} me chathistory :No history here");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal((request.Id, code, "No history here", false), (answer.Id, answer.Code, answer.Detail, answer.IsEnd));
+        Assert.Empty(t.Events);
+        Assert.Equal("CHATHISTORY LATEST #b * 10", Assert.Single(t.Sent));
+    }
+
+    [Theory]
+    [InlineData("403")]
+    [InlineData("500")]
+    [InlineData("512")]
+    public void A_numbered_error_with_the_questions_label_answers_it(string code)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server($"@label=q2 :s {code} me #a :Another question", "@label=q2 :s 421 me CHATHISTORY :Another question");
+        Assert.Empty(t.Others);
+        t.Clear();
+        t.Server($"@label=q1 :s {code} me #a :No");
+        Assert.Equal(code, Assert.Single(t.Others.OfType<AnswerEffect>()).Code);
+        Assert.Empty(t.Events);
+    }
+
     [Fact]
     public void Gathers_whois_into_one_answer()
     {
