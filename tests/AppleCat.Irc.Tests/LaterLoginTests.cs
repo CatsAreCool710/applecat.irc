@@ -100,6 +100,40 @@ public class LaterLoginTests
         Assert.Equal("acc", t.Session.Account);
     }
 
+    [Theory]
+    [InlineData("906", true)]
+    [InlineData("906", false)]
+    [InlineData("904", true)]
+    [InlineData("904", false)]
+    public void A_reply_to_an_abandoned_login_only_ends_that_one(string code, bool before)
+    {
+        var t = Asked();
+        t.Server(":s CAP me ACK :sasl", ":s 900 me me!u@h acc :Logged in", ":s 903 me :Done");
+        t.Clear();
+        t.Server(":s 901 me me!u@h :Logged out", ":s CAP me DEL :sasl", ":s CAP me NEW :sasl=PLAIN", ":s CAP me ACK :sasl");
+        Assert.Contains("AUTHENTICATE PLAIN", t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Contains("AUTHENTICATE *", t.Sent);
+        t.Clear();
+        var reply = $":s {code} me :Stopped";
+        if (before)
+        {
+            t.Server(reply);
+        }
+
+        t.Do(t.Session.LogIn(Details).Effects);
+        if (!before)
+        {
+            t.Server(reply);
+        }
+
+        Assert.Empty(t.Others.OfType<AnswerEffect>());
+        t.Server(":s 904 me :No");
+        Assert.Equal("LOGIN_FAILED", Answer(t).Code);
+        Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+    }
+
     [Fact]
     public void Says_when_it_is_refused_and_can_be_tried_again()
     {

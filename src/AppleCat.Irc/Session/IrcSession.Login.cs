@@ -798,9 +798,15 @@ internal sealed partial class IrcSession
 
     private void LoginRefused(string code, string detail, DateTimeOffset time)
     {
-        if (_login is null || (_isBrokenOff && code is "904" or "906"))
+        if (_isBrokenOff && code is "904" or "906")
         {
-            // The end of a login that we broke off. It mustn't end one begun since.
+            // Only the first answer belongs to the login we broke off.
+            _isBrokenOff = false;
+            return;
+        }
+
+        if (_login is null)
+        {
             return;
         }
 
