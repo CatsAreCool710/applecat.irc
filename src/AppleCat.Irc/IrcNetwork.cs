@@ -71,6 +71,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>How many events may wait to be read before the server has to wait too.</summary>
     private const int MostUnreadEvents = 50_000;
 
+    /// <summary>More channels than anyone is in, so that a server can't fill the memory with made-up ones.</summary>
+    private const int MostWaitingForAccount = 1000;
+
     private readonly ISecurePromiseStore _promises;
     private readonly ITransportFactory _transports;
     private readonly TimeProvider _clock;
@@ -1180,7 +1183,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             OtherNicks = settings.OtherNicks,
             UserName = settings.UserName,
             RealName = settings.RealName,
-            ServerPassword = settings.Bouncer is { } bouncer ? bouncer.ServerPassword : settings.ServerPassword,
+            ServerPassword = settings.Bouncer is not { } bouncer ? settings.ServerPassword : isLessPrivate && !useTls ? null : bouncer.ServerPassword,
             Login = settings.Bouncer is { } sameBouncer ? sameBouncer.Login : settings.Login,
             Bouncer = settings.Bouncer?.Kind ?? BouncerKind.None,
             BouncerNetworkId = settings.Bouncer?.NetworkId,
@@ -1260,6 +1263,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             catch (Exception e)
             {
                 var (reason, detail) = limit.IsCancellationRequested ? (DisconnectReason.TimedOut, "") : (ReasonFor(e), e.Message);
+                (e as CertificateRefusedException)?.CameFrom(options.Host, options.Port);
                 Post(() => Close(connection, reason, detail, e as CertificateRefusedException));
                 return;
             }
@@ -1660,6 +1664,10 @@ public sealed class IrcNetwork : IAsyncDisposable
                     _promises.Keep(connection.Host, promise.Duration <= TimeSpan.Zero ? null
                         : new SecurePromise(connection.Port, promise.Duration, _clock.GetUtcNow() + promise.Duration));
                     break;
+                case UpgradeEffect when !_isWanted || connection.QuitAt is not null:
+                    // The user has left. There is nothing to come back for.
+                    Close(connection, DisconnectReason.Requested, "");
+                    break;
                 case UpgradeEffect upgrade:
                     // Never go back to an unencrypted connection because this one doesn't work.
                     _upgradePort = upgrade.Port;
@@ -1744,7 +1752,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 break;
             case JoinFailedEvent failed:
                 connection.Asked.RemoveAll(a => SameName(a, failed.Channel));
-                if (failed.Code == "477")
+                if (failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount)
                 {
                     // It may be only that we aren't logged in yet.
                     connection.NeedAccount.TryAdd(failed.Channel, false);

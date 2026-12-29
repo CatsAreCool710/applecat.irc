@@ -21,7 +21,7 @@ To keep builds from taking the whole processor, `git config applecat.jobs 4` let
 
 One change per commit, with its tests. The first line is a plain sentence of 72 characters at most that says what changes for someone, such as `Ask for messages around a point` or `Keep the nick after a bouncer reconnects`. Then comes an empty line, and why it was changed and how it was tried.
 
-A change that those programs would notice also gets a line in `CHANGELOG.md`, in the same commit: at the top of its heading, so that the newest comes first. The headings are Added, Changed, Removed, Fixed and Security, in this order. Fixed is only for what was wrong in a build that people could have.
+A change that programs using the library would notice also gets a line in `CHANGELOG.md`, in the same commit: at the top of its heading, so that the newest comes first. The headings are Added, Changed, Removed, Fixed and Security, in this order. Fixed is only for what was wrong in a build that people could have.
 
 ## Checks
 

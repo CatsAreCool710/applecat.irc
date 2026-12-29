@@ -4,60 +4,6 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ## [0.1.0] Unreleased
 
-### Fixed
-
-- A password with half a character in it is refused by the server in place of breaking off the login here.
-- Letters of every script have two cases where the server says so (`UTF8MAPPING`), and an accent can be written as one letter or two. A message to an encrypted channel whose name was typed in another case went out as it is.
-- A server without encryption, where the network's first one has it, gets no channel keys and nothing that is for the login service, whatever its name (`NetworkSettings.LoginService`). That service's lines are hidden in raw lines too.
-- A key for a channel of another network's server doesn't go to the one that we are still connected to.
-- ZNC is told to forget only what it has played. What was said in detached channels was lost.
-- A changed or removed channel key in the settings is the one that is used from then on.
-- A channel that we were leaving as the connection broke isn't joined again.
-- How long someone has been away goes on after a short break in place of starting over, and `NetworkSettings.AwayBefore` does the same when the program starts again. Friends who are asked about now and then are away for that long at least.
-- `HistoryPage.Newest` says how far a page goes. A page with nothing to show in it could hide what came after it.
-- Lines that are too long for the server are refused in place of being cut there. Long messages sent as one keep to the server's most bytes.
-- Every friend has a turn when there are many to ask about, and changing the list doesn't forget what is known of the others. Friends are asked about where the server tells of others who go away, but not of them.
-- The time for an answer to a question about someone starts when the question left.
-- Ergo's words for coming back too often are known, and a time that a server gives is kept to, up to 15 minutes.
-- Direct transfers: a file of unknown size is only complete when the other side ends it, and a part that arrived isn't taken for all of it.
-- How far conversations were read is told again when it never left.
-- After logging out, or into another account through the services, a file isn't sent with the earlier login.
-- What `UnwantedCapabilities` says now counts for the connection there is.
-- Very long texts are split at once. It took minutes.
-- A server that refuses us (its password, a login, a certificate, a ban) is no longer the end while the network has other servers: each is tried once. `Connect` then begins with the first one again, in place of the one that refused last.
-- Commands with a password in them, such as those for NickServ, don't go to another server without encryption when the network's first one has it. `LineSkippedEvent.IsOurs` tells that the line was one of ours, and `IrcNetwork.IsLessPrivate` that it is such a server. Fresh passwords follow the same rules as those in the settings.
-- A message to a friend who had just left is told as not delivered, also while we asked about them by ourselves.
-- With a preferred kind of address and a `ConnectTimeout` of 20 seconds or less, the other kind gets half of the time.
-- People who quit or change their nick while the first list of names arrives are in it as they are then.
-- Passwords told to X3 are hidden in raw lines. What a server takes back, and the channels it puts us in and out of, no longer fill the memory.
-- After a connection over IPv6 timed out, or this computer lost the address it came from, the next ones try IPv4 first. Some networks take IPv6 addresses away every few minutes. `CheckNow` connects again within 3 seconds when the address is gone, in place of waiting 10 for an answer.
-- `OwnAddress` is an IPv4 address when the connection is one.
-- When the network behind a bouncer bans the bouncer, the connection to the bouncer stays.
-- A link that breaks every few minutes is retried more slowly each time, until a connection lasts 10 minutes.
-- `CheckNow` no longer cuts short the wait after a server said that we come back too often.
-- Channels added with `UpdateSettings` are joined at once, and no more in one line than the server takes.
-- Channels and their keys stay with the network they are for: after the settings change to another server, only the channels in them are joined there. Commands with a new password wait for the connection that they are for, and never go over the old one without encryption.
-- A connection that can't be written to any more is over after 3 seconds, however much still comes.
-- Uploads go by the hosts that are trusted now, and use the login that the server last took.
-- People who come and go while a channel's list of names arrives are in it as they are then. Old messages from the history no longer change our own address, which decides how long a message can be.
-- Older messages: a page with nothing new in it no longer counts as the end, and `IrcEvent.IsAside` marks what was only sent along, such as a later reaction.
-- `/cap off` stays off when the server offers something else, one impossible name means that nothing is asked for, and `sts` is refused.
-- A ban on a domain never fits everyone for a host that is only a number, nor a whole network whose own name is in its hidden hosts.
-- A line in an older encoding keeps its last letters. Lengths of user names and lists of friends are counted in bytes.
-- Direct transfers: a file of unknown size may be exactly as big as allowed, and an answer keeps the way of sending that was offered.
-- soju is only asked to tell about its own settings (metadata). It refused all others, once for each and with an error, on every connection. Such refusals of what we ask by ourselves are quiet on other servers too.
-- A ban on a domain never fits a whole country (`*.com.au`, `*.me.uk`), everyone with a home connection's name (`*.duckdns.org`) or everyone with a hidden host (`*.users.undernet.org`). Hidden IPv6 addresses are banned by their network.
-- A long encrypted message in a network that sends in an old encoding isn't cut any more: its length is counted in UTF-8, which is what is encrypted. A changed encoding for sending counts from the next connection on for all of a message.
-- After two people had one nick, a nick that is only a number from the server isn't kept as the wanted one.
-- A login that we began ourselves and that is never answered doesn't stop later ones.
-- "No such nick" for a question about someone you were typing to is told.
-- The key in `MODE #a k key` without a plus is hidden, and so are passwords told to `x` and `q` in small letters, and those of `GROUP`, `DROP`, `PASS` and `NEWPASS`.
-- After being kicked, ZNC is asked for what was said since then, and not for everything.
-- Lists of who is in a channel are only left out and asked for from soju. On ordinary servers that was slower.
-- A server can't fill the memory by letting people without end join.
-- Direct connections work where the system has IPv6 turned off.
-- A message whose time is long before IRC, such as the year 1, has the time it came instead. Programs could fail on it.
-
 ### Added
 
 - Friends who go away or come back are noticed on servers that don't tell of it: whoever is online is asked about with WHOIS, one at a time (`NetworkSettings.AskAboutFriendsEvery`). `CheckFriendsEvery` is how often to ask who is online where the server can't tell.
@@ -153,6 +99,62 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- The password of a bouncer stays away from another server without encryption, as other passwords did.
+- After quitting, a server can't bring the user back by offering encryption.
+- A service with a name of its own is known in a line in small letters too, so what it is told is hidden.
+- `CertificateRefusedException` says which server the certificate is from (`Host`, `Port`).
+- A server can't make the list of channels that wait for an account grow without end.
+- A password with half a character in it is refused by the server in place of breaking off the login here.
+- Letters of every script have two cases where the server says so (`UTF8MAPPING`), and an accent can be written as one letter or two. A message to an encrypted channel whose name was typed in another case went out as it is.
+- A server without encryption, where the network's first one has it, gets no channel keys and nothing that is for the login service, whatever its name (`NetworkSettings.LoginService`). That service's lines are hidden in raw lines too.
+- A key for a channel of another network's server doesn't go to the one that we are still connected to.
+- ZNC is told to forget only what it has played. What was said in detached channels was lost.
+- A changed or removed channel key in the settings is the one that is used from then on.
+- A channel that we were leaving as the connection broke isn't joined again.
+- How long someone has been away goes on after a short break in place of starting over, and `NetworkSettings.AwayBefore` does the same when the program starts again. Friends who are asked about now and then are away for that long at least.
+- `HistoryPage.Newest` says how far a page goes. A page with nothing to show in it could hide what came after it.
+- Lines that are too long for the server are refused in place of being cut there. Long messages sent as one keep to the server's most bytes.
+- Every friend has a turn when there are many to ask about, and changing the list doesn't forget what is known of the others. Friends are asked about where the server tells of others who go away, but not of them.
+- The time for an answer to a question about someone starts when the question left.
+- Ergo's words for coming back too often are known, and a time that a server gives is kept to, up to 15 minutes.
+- Direct transfers: a file of unknown size is only complete when the other side ends it, and a part that arrived isn't taken for all of it.
+- How far conversations were read is told again when it never left.
+- After logging out, or into another account through the services, a file isn't sent with the earlier login.
+- What `UnwantedCapabilities` says now counts for the connection there is.
+- Very long texts are split at once. It took minutes.
+- A server that refuses us (its password, a login, a certificate, a ban) is no longer the end while the network has other servers: each is tried once. `Connect` then begins with the first one again, in place of the one that refused last.
+- Commands with a password in them, such as those for NickServ, don't go to another server without encryption when the network's first one has it. `LineSkippedEvent.IsOurs` tells that the line was one of ours, and `IrcNetwork.IsLessPrivate` that it is such a server. Fresh passwords follow the same rules as those in the settings.
+- A message to a friend who had just left is told as not delivered, also while we asked about them by ourselves.
+- With a preferred kind of address and a `ConnectTimeout` of 20 seconds or less, the other kind gets half of the time.
+- People who quit or change their nick while the first list of names arrives are in it as they are then.
+- Passwords told to X3 are hidden in raw lines. What a server takes back, and the channels it puts us in and out of, no longer fill the memory.
+- After a connection over IPv6 timed out, or this computer lost the address it came from, the next ones try IPv4 first. Some networks take IPv6 addresses away every few minutes. `CheckNow` connects again within 3 seconds when the address is gone, in place of waiting 10 for an answer.
+- `OwnAddress` is an IPv4 address when the connection is one.
+- When the network behind a bouncer bans the bouncer, the connection to the bouncer stays.
+- A link that breaks every few minutes is retried more slowly each time, until a connection lasts 10 minutes.
+- `CheckNow` no longer cuts short the wait after a server said that we come back too often.
+- Channels added with `UpdateSettings` are joined at once, and no more in one line than the server takes.
+- Channels and their keys stay with the network they are for: after the settings change to another server, only the channels in them are joined there. Commands with a new password wait for the connection that they are for, and never go over the old one without encryption.
+- A connection that can't be written to any more is over after 3 seconds, however much still comes.
+- Uploads go by the hosts that are trusted now, and use the login that the server last took.
+- People who come and go while a channel's list of names arrives are in it as they are then. Old messages from the history no longer change our own address, which decides how long a message can be.
+- Older messages: a page with nothing new in it no longer counts as the end, and `IrcEvent.IsAside` marks what was only sent along, such as a later reaction.
+- `/cap off` stays off when the server offers something else, one impossible name means that nothing is asked for, and `sts` is refused.
+- A ban on a domain never fits everyone for a host that is only a number, nor a whole network whose own name is in its hidden hosts.
+- A line in an older encoding keeps its last letters. Lengths of user names and lists of friends are counted in bytes.
+- Direct transfers: a file of unknown size may be exactly as big as allowed, and an answer keeps the way of sending that was offered.
+- soju is only asked to tell about its own settings (metadata). It refused all others, once for each and with an error, on every connection. Such refusals of what we ask by ourselves are quiet on other servers too.
+- A ban on a domain never fits a whole country (`*.com.au`, `*.me.uk`), everyone with a home connection's name (`*.duckdns.org`) or everyone with a hidden host (`*.users.undernet.org`). Hidden IPv6 addresses are banned by their network.
+- A long encrypted message in a network that sends in an old encoding isn't cut any more: its length is counted in UTF-8, which is what is encrypted. A changed encoding for sending counts from the next connection on for all of a message.
+- After two people had one nick, a nick that is only a number from the server isn't kept as the wanted one.
+- A login that we began ourselves and that is never answered doesn't stop later ones.
+- "No such nick" for a question about someone you were typing to is told.
+- The key in `MODE #a k key` without a plus is hidden, and so are passwords told to `x` and `q` in small letters, and those of `GROUP`, `DROP`, `PASS` and `NEWPASS`.
+- After being kicked, ZNC is asked for what was said since then, and not for everything.
+- Lists of who is in a channel are only left out and asked for from soju. On ordinary servers that was slower.
+- A server can't fill the memory by letting people without end join.
+- Direct connections work where the system has IPv6 turned off.
+- A message whose time is long before IRC, such as the year 1, has the time it came instead. Programs could fail on it.
 - A symbol that an old encoding doesn't have, such as ◙ in KOI8-R, can't end a line anymore and make a command of the rest.
 - Messages that a dead connection took, on servers without `echo-message`, end as a `SendFailedEvent` that says they may have arrived, not as sent.
 - Hiding secrets takes no longer for a line that was made to take long. AUTHSERV logins and every password of a bouncer's network are hidden too.

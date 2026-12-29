@@ -82,7 +82,7 @@ public static partial class LineRedactor
     }
 
     private static bool TellsTo(string line, string service, [NotNullWhen(true)] out IrcMessage? message) =>
-        IrcMessage.TryParse(line, out message) && message is { Command: "PRIVMSG" or "NOTICE" or "SQUERY", Parameters.Length: > 1 }
+        IrcMessage.TryParse(line, out message) && message.Command.ToUpperInvariant() is "PRIVMSG" or "NOTICE" or "SQUERY" && message.Parameters.Length > 1
         && message[0].Split(',').Any(to => to.Split('@')[0].Equals(service.Split('@')[0], StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Whether a name is that of a service or of a bouncer's module, such as NickServ, Q or *status.</summary>

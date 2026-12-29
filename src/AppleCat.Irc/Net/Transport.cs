@@ -49,11 +49,19 @@ public sealed class CertificateRefusedException : IOException
     /// <summary>What was wrong, for a log.</summary>
     public string Problems { get; }
 
+    /// <summary>The server that it is from, which can be another than the network's first one.</summary>
+    public string Host { get; private set; } = "";
+
+    /// <summary>The port there.</summary>
+    public int Port { get; private set; }
+
     /// <summary>
     /// Whether adding the fingerprint to the accepted ones would help. It doesn't when the server
     /// promised to have a valid certificate always (STS), or sent none.
     /// </summary>
     public bool CanBeAccepted { get; }
+
+    internal void CameFrom(string host, int port) => (Host, Port) = (host, port);
 }
 
 /// <summary>The proxy couldn't or wouldn't connect us.</summary>

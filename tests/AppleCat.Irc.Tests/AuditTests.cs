@@ -152,6 +152,35 @@ public sealed class AuditTests
         Assert.DoesNotContain("PASS secret", server.Received());
     }
 
+    [Fact]
+    public async Task A_server_does_not_bring_back_someone_who_quit()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { UseTls = false, Port = 6667 });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var leaving = p.Network.DisconnectAsync();
+        await server.Expect("QUIT");
+        server.Send(":s CAP me NEW :sts=port=6697");
+        Assert.Equal(DisconnectReason.Requested, (await p.Next<DisconnectedEvent>()).Reason);
+        await p.Settle();
+        await leaving;
+        Assert.Equal(ConnectionState.Disconnected, p.Network.State);
+    }
+
+    [Fact]
+    public async Task Channels_that_need_an_account_are_not_kept_without_end()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a"));
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #a");
+        server.Send([.. Enumerable.Range(0, 1500).Select(i => $":s 477 me #x{i} :Log in")]);
+        server.Send(":s 900 me me!u@h acc :You are now logged in");
+        await p.Next<OwnAccountChangedEvent>();
+        await p.Settle();
+        Assert.DoesNotContain(server.Transcript, l => l.Contains("#x1400", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(":s CAP * LS :batch", 0)]
     [InlineData(":s 421 * CAP :Unknown command", 0)]

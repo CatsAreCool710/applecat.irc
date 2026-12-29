@@ -97,6 +97,7 @@ public sealed class ThirdAuditTests
     [Theory]
     [InlineData("PRIVMSG Accounts :IDENTIFY ann secret", "Accounts")]
     [InlineData("PRIVMSG accounts@services.test :login secret", "Accounts")]
+    [InlineData("privmsg Accounts :identify ann secret", "Accounts")]
     [InlineData("@label=1 PRIVMSG Accounts :secret", "Accounts@services.test")]
     public void What_a_service_with_another_name_is_told_is_hidden(string line, string service)
     {

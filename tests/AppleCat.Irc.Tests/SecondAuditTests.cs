@@ -87,6 +87,25 @@ public sealed class SecondAuditTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_password_of_a_bouncer_stays_away_from_a_server_without_encryption(bool usesTls)
+    {
+        await using var p = new Pretend(Pretend.Settings() with
+        {
+            UseTls = true,
+            OtherServers = [new("two.test", 6667, usesTls)],
+            Bouncer = new BouncerLogin { Kind = BouncerKind.Znc, User = "ann", Password = "secret" },
+        });
+        p.Refusals.Enqueue(new CertificateRefusedException("AB", "CN=x", "it is old"));
+        p.Network.Connect();
+        Assert.Equal("irc.test", (await p.Next<DisconnectedEvent>()).Certificate?.Host);
+        var server = await p.AcceptLater();
+        await server.Expect("USER");
+        Assert.Equal(usesTls, server.Transcript.Any(l => l.Contains("secret", StringComparison.Ordinal)));
+    }
+
+    [Theory]
     [InlineData(null, true, "PASS fresh")]
     [InlineData("own", true, "PASS own")]
     [InlineData(null, false, null)]
