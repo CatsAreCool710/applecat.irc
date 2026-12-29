@@ -39,7 +39,7 @@ internal sealed partial class IrcSession
         }
 
         string[] parameters = value is null ? [target, "SET", key] : [target, "SET", key, value];
-        _effects.Add(new SendEffect(new IrcMessage("METADATA", parameters), SendPriority.Background));
+        _effects.Add(new SendEffect(NotTooLong(new IrcMessage("METADATA", parameters)), SendPriority.Background));
         return Take();
     }
 

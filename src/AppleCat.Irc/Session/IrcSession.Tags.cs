@@ -104,12 +104,19 @@ internal sealed partial class IrcSession
     /// <summary>Servers take so many bytes of tags from a client, with the @ and the space around them.</summary>
     private const int MostTagBytes = 4096;
 
-    private static IrcMessage NotTooLong(IrcMessage message)
+    /// <summary>
+    /// Some servers cut a longer line short, and others hang up. They count the tags by themselves,
+    /// as they are written on the line. Throws when something in it can't be sent at all.
+    /// </summary>
+    public bool IsTooLong(IrcMessage message)
     {
         var line = message.ToLine();
-        return TextEncodings.Utf8.GetByteCount(line.AsSpan(0, line.IndexOf(' ', StringComparison.Ordinal) + 1)) <= MostTagBytes ? message
-            : throw new RequestFailedException("TOO_LONG", "That is too long for the server.");
+        var tags = message.Tags.IsEmpty ? 0 : line.IndexOf(' ', StringComparison.Ordinal) + 1;
+        return Encoding.GetByteCount(line.AsSpan(0, tags)) > MostTagBytes || Encoding.GetByteCount(line.AsSpan(tags)) > Rules.LineLength - 2;
     }
+
+    private IrcMessage NotTooLong(IrcMessage message) =>
+        IsTooLong(message) ? throw new RequestFailedException("TOO_LONG", "That is too long for the server.") : message;
 
     private const string OldUnreact = "draft/react-removed";
 

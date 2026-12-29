@@ -264,7 +264,7 @@ internal sealed partial class IrcSession
     private (long Id, ImmutableArray<SessionEffect> Effects) Ask(IrcMessage message, string batchType, string? place)
     {
         // Finds anything that can't be sent now, where the caller can see it.
-        _ = message.ToLine();
+        _ = NotTooLong(message);
         var question = new Question(++_lastQuestionId, message, batchType, place);
         _questions.Enqueue(question);
         AskNext();

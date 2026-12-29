@@ -15,6 +15,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using AppleCat.Irc.Net;
+using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
 
 namespace AppleCat.Irc.Tests;
@@ -245,5 +247,43 @@ public sealed class FourthAuditTests
             t.Do(t.Session.Tick());
             Assert.Contains(t.Sent, l => l.StartsWith("ISON :me ", StringComparison.Ordinal));
         }
+    }
+
+    // ---- What is too long.
+
+    [Fact]
+    public async Task Tags_and_searches_that_are_too_long_are_refused()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        const string Caps = "batch message-tags soju.im/search draft/chathistory draft/metadata-2";
+        server.Send($":s CAP * LS :{Caps}", $":s CAP * ACK :{Caps}", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+
+        // 4094 bytes of tags, as they are written on the line: a space is two there.
+        IrcMessage Tagged(int spaces) => new IrcMessage("TAGMSG", "#a").WithTag("+example/x", new string(' ', spaces));
+        await Assert.ThrowsAsync<ArgumentException>(() => p.Network.SendAsync(Tagged(5000)));
+        await Assert.ThrowsAsync<ArgumentException>(() => p.Network.SendAsync(Tagged(2042)));
+        await p.Network.SendAsync(Tagged(2041));
+        await server.Expect("@+example/x=");
+
+        async Task IsRefused(Func<Task> ask) =>
+            Assert.Equal("TOO_LONG", (await Assert.ThrowsAsync<RequestFailedException>(() => ask().WaitAsync(TimeSpan.FromSeconds(10), Stop))).Code);
+        var many = new string('x', 600);
+        await IsRefused(() => p.Network.SearchAsync(many));
+        await IsRefused(() => p.Network.SearchAsync(new string('\u00e9', 300)));
+        await IsRefused(() => p.Network.SendTagAsync("#" + many, "example/x", "1"));
+        await IsRefused(() => p.Network.SetMetadataAsync("*", "example/x", many));
+        await IsRefused(() => p.Network.SayAsync("#a", "hi", replyTo: new string('x', 5000)));
+
+        // Nothing of it is left to hold up the next one.
+        var searching = p.Network.SearchAsync("short");
+        await p.Pass(1);
+        Assert.Contains("text=short", await server.Expect("SEARCH"), StringComparison.Ordinal);
+        server.Send(":s BATCH +1 soju.im/search", ":s BATCH -1");
+        Assert.Empty(await searching.WaitAsync(TimeSpan.FromSeconds(10), Stop));
+        Assert.DoesNotContain(server.Transcript, l => l.Contains(many, StringComparison.Ordinal));
     }
 }

@@ -1582,13 +1582,9 @@ public sealed class IrcNetwork : IAsyncDisposable
         connection.Queue.Add(new OutgoingLine(lines, [.. bytes], sendId), priority);
     }
 
-    /// <summary>Some servers cut a longer line short, and others hang up.</summary>
-    private static bool IsTooLong(Connection connection, IrcMessage message) =>
-        EncodingOf(connection).GetByteCount(IrcMessage.Make(IrcMessage.NoTags, null, message.Command, message.Parameters).ToLine()) > connection.Session.Rules.LineLength - 2;
-
     private static void CheckLength(Connection connection, IrcMessage message)
     {
-        if (IsTooLong(connection, message))
+        if (connection.Session.IsTooLong(message))
         {
             throw new ArgumentException("That is too long for the server.", nameof(message));
         }
@@ -1876,7 +1872,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 try
                 {
-                    if (IsTooLong(connection, command))
+                    if (connection.Session.IsTooLong(command))
                     {
                         Raise(new LineSkippedEvent(command.Command, "it is too long for the server") { IsOurs = true });
                         continue;
@@ -1974,7 +1970,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         ordered.RemoveAll(c =>
         {
             var why = connection.IsLessPrivate && c.Key is not null ? "has a key, and this server has no encryption"
-                : IsTooLong(connection, c.Key is null ? new IrcMessage("JOIN", c.Name) : new IrcMessage("JOIN", c.Name, c.Key)) ? "is too long for the server with its key" : null;
+                : connection.Session.IsTooLong(c.Key is null ? new IrcMessage("JOIN", c.Name) : new IrcMessage("JOIN", c.Name, c.Key)) ? "is too long for the server with its key" : null;
             if (why is not null)
             {
                 Raise(new LineSkippedEvent("JOIN", $"{c.Name} {why}") { IsOurs = true });

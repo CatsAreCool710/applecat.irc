@@ -77,6 +77,10 @@ internal sealed partial class IrcSession
         string target, string text, MessageKind kind, string? replyTo = null)
     {
         CheckTarget(target);
+        if (replyTo is not null && Has("message-tags"))
+        {
+            _ = NotTooLong(Replying(new IrcMessage("TAGMSG", target), replyTo));
+        }
 
         // This character marks requests to people's programs. Pasted text mustn't make one.
         text = text.Replace(Ctcp.ToString(), "", StringComparison.Ordinal).Replace("\0", "", StringComparison.Ordinal);

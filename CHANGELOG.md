@@ -99,6 +99,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- A search, a tag or a fact about someone that is too long is refused with `TOO_LONG`, and `SendAsync` refuses tags of more than 4094 bytes. They went out, for the server to cut or to hang up on.
 - Every friend is asked about in turn on servers that can't watch for them. Only the first hundred were.
 - When the user asks for several nicks in a row, each refusal names the one that it is about, and the last one that worked is kept.
 - A channel that was closed, left or joined after it refused us for having no account isn't joined again by logging in.
