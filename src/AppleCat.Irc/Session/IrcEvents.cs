@@ -355,7 +355,7 @@ public sealed record WhoisEvent : IrcEvent
     public ImmutableArray<string> Other { get; init; } = [];
 }
 
-/// <summary>One channel from the network's list.</summary>
+/// <summary>One channel from the network's list, after LIST was sent. What comes without it isn't told.</summary>
 public sealed record ListedChannelEvent(string Channel, int Users, string Topic) : IrcEvent
 {
     /// <summary>The channel's modes, such as "+nt", from servers that tell them.</summary>
@@ -372,7 +372,11 @@ public sealed record ChannelListEntry(string Mask, string? SetBy, DateTimeOffset
 /// A whole list of a channel, asked for with its mode alone. <paramref name="Mode"/> is b for
 /// bans, e for exceptions from them, I for those who need no invitation, and q for quiets.
 /// </summary>
-public sealed record ChannelListEvent(string Channel, char Mode, ImmutableArray<ChannelListEntry> Entries) : IrcEvent;
+public sealed record ChannelListEvent(string Channel, char Mode, ImmutableArray<ChannelListEntry> Entries) : IrcEvent
+{
+    /// <summary>False when the list was so long that some of it was left out.</summary>
+    public bool IsWhole { get; init; } = true;
+}
 
 /// <summary>One line of what the server supports, as it sent it. The rules that follow from it come apart.</summary>
 public sealed record ServerSupportEvent(ImmutableArray<string> Tokens, string Text) : IrcEvent;

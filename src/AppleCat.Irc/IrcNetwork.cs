@@ -71,6 +71,12 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>How many events may wait to be read before the server has to wait too.</summary>
     private const int MostUnreadEvents = 50_000;
 
+    /// <summary>The same for how much memory they take. Tests set less.</summary>
+    internal long MostUnreadBytes { get; set; } = 64 * 1024 * 1024;
+
+    /// <summary>How long the lines are that came since the last event, as they may be in the next one.</summary>
+    private long _lengthSince;
+
     /// <summary>More channels than anyone is in, so that a server can't fill the memory with made-up ones.</summary>
     private const int MostWaitingForAccount = 1000;
 
@@ -84,7 +90,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private bool _cameTooOften;
     private readonly ConnectionTurns? _turns;
     private readonly Channel<Action> _inbox = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly Channel<IrcEvent> _events = Channel.CreateUnbounded<IrcEvent>();
+    private readonly UnreadEvents _events = new();
     private readonly ITimer _timer;
     private readonly Task _loop;
     private readonly List<ChannelToJoin> _wanted = [];
@@ -153,7 +159,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     }
 
     /// <summary>What happened, in order. Has one reader, and ends when the network is disposed.</summary>
-    public ChannelReader<IrcEvent> Events => _events.Reader;
+    public ChannelReader<IrcEvent> Events => _events;
 
     /// <summary>Where the connection stands. Events may still be on their way that explain it.</summary>
     public ConnectionState State { get; private set; }
@@ -909,7 +915,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
 
         await _timer.DisposeAsync().ConfigureAwait(false);
-        _events.Writer.TryComplete();
+        _events.End();
     }
 
     /// <summary>A mistake of ours. A new connection gives everything a clean start.</summary>
@@ -975,8 +981,11 @@ public sealed class IrcNetwork : IAsyncDisposable
     private Task<T> WithConnection<T>(Func<Connection, T> action) => Ask(() =>
         _connection is { QuitAt: null, RegisteredAt: not null } connection ? action(connection) : throw new NotConnectedException());
 
-    private void Raise(IrcEvent happened) =>
-        _events.Writer.TryWrite(happened.Time == default ? happened with { Time = Now } : happened);
+    private void Raise(IrcEvent happened)
+    {
+        _events.Add(happened.Time == default ? happened with { Time = Now } : happened, happened is RawLineEvent raw ? raw.Line.Length : _lengthSince);
+        _lengthSince = happened is RawLineEvent ? _lengthSince : 0;
+    }
 
     private void SetState(ConnectionState state)
     {
@@ -1344,7 +1353,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 // A server that sends faster than we can keep up with has to wait, or our memory fills.
                 await connection.Room.WaitAsync(cancellation).ConfigureAwait(false);
-                while (_events.Reader.Count > MostUnreadEvents)
+                while (_events.Count > MostUnreadEvents || _events.Size > MostUnreadBytes)
                 {
                     connection.IsHeldBack = true;
                     await Task.Delay(50, cancellation).ConfigureAwait(false);
@@ -1510,6 +1519,7 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         // The end of the line was taken off already.
         Interlocked.Add(ref _bytesReceived, bytes.Length + 2);
+        _lengthSince += bytes.Length;
         Hear(connection, TextEncodings.Decode(bytes, _settings.FallbackEncoding));
     }
 

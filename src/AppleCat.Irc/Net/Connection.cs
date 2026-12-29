@@ -40,8 +40,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>Bytes in there that the server hasn't taken.</summary>
     public long Unsent { get; set; }
 
-    /// <summary>Lines from the server that may still wait to be dealt with. Past that, it has to wait.</summary>
-    public SemaphoreSlim Room { get; } = new(2000);
+    /// <summary>Lines from the server that may still wait to be dealt with. Past that, it has to wait.
+    /// They are few, since a short line can be answered with a long list, and what that takes is only known after.</summary>
+    public SemaphoreSlim Room { get; } = new(10);
 
     /// <summary>We are the slow ones, so silence doesn't mean that the server is gone.</summary>
     public bool IsHeldBack { get; set; }

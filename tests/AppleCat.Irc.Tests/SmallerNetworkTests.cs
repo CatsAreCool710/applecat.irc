@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Sasl;
 using AppleCat.Irc.Session;
 using AppleCat.Irc.Text;
@@ -47,6 +48,8 @@ public sealed class SmallerNetworkTests
         Assert.Equal(["NETWORK=Test", "CHANTYPES=#"], support.Tokens);
         Assert.Equal("are supported by this server", support.Text);
         await p.Next<ReadyEvent>();
+        await p.Network.SendAsync(new IrcMessage("LIST"));
+        await server.Expect("LIST");
         server.Send(":s 322 me #a 5 :[+nt] Cats", ":s 322 me #b 6 :Dogs", ":s 323 me :End");
         var listed = await p.Next<ListedChannelEvent>();
         Assert.Equal(("Cats", "+nt"), (listed.Topic, listed.Modes));

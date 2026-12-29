@@ -29,9 +29,18 @@ internal sealed partial class IrcSession
     private const int MostGreetingLines = 5000;
     private const int MostListEntries = 20_000;
     private const int MostModeLists = 200;
+
+    /// <summary>For all of these lists together, in bytes.</summary>
+    private const int MostListed = 16 * 1024 * 1024;
     private const int MostWhoisAtOnce = 100;
     private const int MostWhoisLines = 200;
     private const int MostWhoisChannels = 5000;
+
+    /// <summary>For all WHOIS answers together, counted as <see cref="Weight"/> does.</summary>
+    private const int MostWhoisWeight = 20_000;
+
+    /// <summary>How long a list of channels may stop without having ended.</summary>
+    private static readonly TimeSpan ListWithin = TimeSpan.FromMinutes(5);
 
     private bool _rulesAreStale;
 
@@ -50,12 +59,15 @@ internal sealed partial class IrcSession
                 break;
             case "221": Raise(new OwnModeChangedEvent(ModeChange.ParseUser(message[1])), time); break;
 
-            case "375": _motd.Clear(); break;
-            case "372" when _motd.Count < MostGreetingLines: _motd.Add(message.Last); break;
+            case "375": ForgetGreeting(); break;
+            case "372" when _greetingWeight < MostGreetingLines:
+                _greetingWeight += Weight(message);
+                _motd.Add(message.Last);
+                break;
             case "372": break;
             case "376":
                 Raise(new MessageOfTheDayEvent([.. _motd]), time);
-                _motd.Clear();
+                ForgetGreeting();
                 BecomeReady(time);
                 break;
             case "422": BecomeReady(time); break;
@@ -68,11 +80,13 @@ internal sealed partial class IrcSession
             // Only this one begins a whois. The rest are also in the answer to WHOWAS, which has no
             // such end, or mean something else on other servers.
             case "311":
-                if (_whois.Count >= MostWhoisAtOnce)
+                if (_whois.Count >= MostWhoisAtOnce || _whoisWeight >= MostWhoisWeight)
                 {
                     _whois.Clear();
+                    _whoisWeight = 0;
                 }
 
+                _whoisWeight -= _whois.GetValueOrDefault(Rules.CaseMapping.Fold(message[1]))?.Weight ?? 0;
                 _whois[Rules.CaseMapping.Fold(message[1])] = new WhoisBuilder(message[1]);
                 AddToWhois(message, code);
                 break;
@@ -97,14 +111,17 @@ internal sealed partial class IrcSession
                 break;
 
             case "321": break;
+            case "322" when !IsListing: break;
             case "322":
+                _listAt = _options.Clock.GetTimestamp();
+
                 // Some servers put the channel's modes before its topic.
                 _ = int.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var count);
                 var topic = message.Parameters.Length > 3 ? message.Last : "";
                 var listed = ListedModes().Match(topic).Value;
                 Raise(new ListedChannelEvent(message[1], count, topic[listed.Length..]) { Modes = listed.Trim(' ', '[', ']') }, time);
                 break;
-            case "323": Raise(new ListEndedEvent(), time); break;
+            case "323": ListEnded(time); break;
 
             case "324":
                 var modes = ModeChange.ParseChannel(message[2], message.Parameters.Skip(3), Rules);
@@ -149,7 +166,7 @@ internal sealed partial class IrcSession
             // The list never comes, so whoever waits for its end would wait forever.
             case "263" when message[1].Equals("LIST", StringComparison.OrdinalIgnoreCase):
                 Raise(new ServerReplyEvent(ReplySeverity.Error, code, [], message.Last), time);
-                Raise(new ListEndedEvent(), time);
+                ListEnded(time);
                 break;
             case "315" when WhoEnded(message[1], time): break;
 
@@ -326,9 +343,53 @@ internal sealed partial class IrcSession
         Raise(new ServerReplyEvent(severity, message[1], details, message.Last), time);
     }
 
+    private int _greetingWeight;
+
+    private void ForgetGreeting()
+    {
+        _motd.Clear();
+        _greetingWeight = 0;
+    }
+
+    // ---- The network's list of channels, which can be endless. It is only taken when it was asked for here.
+
+    private int _listsAsked;
+    private long _listAt;
+
+    private bool IsListing => _listsAsked > 0 && _options.Clock.GetElapsedTime(_listAt) < ListWithin;
+
+    private void LeavingToList(ImmutableArray<IrcMessage> lines)
+    {
+        if (lines.Any(l => l.Command.Equals("LIST", StringComparison.OrdinalIgnoreCase)))
+        {
+            (_listsAsked, _listAt) = (IsListing ? _listsAsked + 1 : 1, _options.Clock.GetTimestamp());
+        }
+    }
+
+    private void ListEnded(DateTimeOffset time)
+    {
+        if (_listsAsked > 0)
+        {
+            _listsAsked--;
+            Raise(new ListEndedEvent(), time);
+        }
+    }
+
     // ---- Lists of bans and the like, gathered into one answer.
 
-    private readonly Dictionary<(string Channel, char Mode), ImmutableArray<ChannelListEntry>.Builder> _modeLists = [];
+    private sealed class ModeList
+    {
+        public ImmutableArray<ChannelListEntry>.Builder Entries { get; } = ImmutableArray.CreateBuilder<ChannelListEntry>();
+
+        public int Size { get; set; }
+
+        public bool IsWhole { get; set; } = true;
+    }
+
+    private readonly Dictionary<(string Channel, char Mode), ModeList> _modeLists = [];
+
+    /// <summary>About how many bytes they take together.</summary>
+    private int _listSize;
 
     private void AddToList(IrcMessage message, char mode, int at)
     {
@@ -338,30 +399,42 @@ internal sealed partial class IrcSession
             if (_modeLists.Count >= MostModeLists)
             {
                 _modeLists.Clear();
+                _listSize = 0;
             }
 
-            _modeLists[key] = list = ImmutableArray.CreateBuilder<ChannelListEntry>();
+            _modeLists[key] = list = new ModeList();
         }
 
-        if (list.Count >= MostListEntries)
+        var size = 100 + (2 * LengthOf(message));
+        if (list.Entries.Count >= MostListEntries || _listSize + size > MostListed)
         {
+            list.IsWhole = false;
             return;
         }
 
+        list.Size += size;
+        _listSize += size;
+
         // Old servers give only the mask.
-        list.Add(new ChannelListEntry(message[at], NullIfStar(message[at + 1]), UnixTime(message[at + 2])));
+        list.Entries.Add(new ChannelListEntry(message[at], NullIfStar(message[at + 1]), UnixTime(message[at + 2])));
     }
 
     private void ModeListEnded(string channel, char mode, DateTimeOffset time)
     {
         _modeLists.Remove((Rules.CaseMapping.Fold(channel), mode), out var list);
-        Raise(new ChannelListEvent(ChannelName(channel), mode, list?.ToImmutable() ?? []), time);
+        _listSize -= list?.Size ?? 0;
+        Raise(new ChannelListEvent(ChannelName(channel), mode, list?.Entries.ToImmutable() ?? []) { IsWhole = list?.IsWhole != false }, time);
     }
 
     // ---- Whois, gathered from several replies into one answer.
 
+    /// <summary>What they weigh together.</summary>
+    private int _whoisWeight;
+
     private sealed class WhoisBuilder(string nick)
     {
+        public int Weight { get; set; }
+
         public UserInfo User { get; set; } = new(nick);
 
         public string? Server { get; set; }
@@ -386,6 +459,13 @@ internal sealed partial class IrcSession
     private void AddToWhois(IrcMessage message, string code)
     {
         var whois = _whois[Rules.CaseMapping.Fold(message[1])];
+        if (_whoisWeight >= MostWhoisWeight)
+        {
+            return;
+        }
+
+        whois.Weight += Weight(message);
+        _whoisWeight += Weight(message);
         switch (code)
         {
             case "311":
@@ -423,6 +503,7 @@ internal sealed partial class IrcSession
     private void WhoisEnded(string nick, DateTimeOffset time)
     {
         var isKnown = _whois.Remove(Rules.CaseMapping.Fold(nick), out var whois);
+        _whoisWeight -= whois?.Weight ?? 0;
         if (IsAsking(nick))
         {
             if (isKnown)

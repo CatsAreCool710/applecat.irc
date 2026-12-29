@@ -500,7 +500,9 @@ internal sealed partial class IrcSession
 
     /// <summary>Counts a line, and a very long one as several, since what matters is how much is kept.</summary>
     private static int Weight(object item) =>
-        item is IrcMessage message ? 1 + ((message.Parameters.Sum(p => p.Length) + message.Tags.Sum(t => t.Value.Length)) / 512) : 1;
+        item is IrcMessage message ? 1 + (LengthOf(message) / 512) : 1;
+
+    private static int LengthOf(IrcMessage message) => message.Parameters.Sum(p => p.Length) + message.Tags.Sum(t => t.Value.Length);
 
     private void Release(OpenBatch batch)
     {

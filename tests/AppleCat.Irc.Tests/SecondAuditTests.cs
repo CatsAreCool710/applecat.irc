@@ -165,6 +165,113 @@ public sealed class SecondAuditTests
         Assert.DoesNotContain("secret", LineRedactor.Redact(line), StringComparison.Ordinal);
 
     [Fact]
+    public void Channels_are_listed_only_when_that_was_asked_for()
+    {
+        var t = Tester.Ready();
+        void List(string command = "LIST") => t.Session.Leaving([new IrcMessage(command, ">50")], null);
+        int Told()
+        {
+            t.Clear();
+            t.Server(":s 322 me #a 5 :Cats");
+            return t.Events.Count;
+        }
+
+        // Another program behind the same bouncer may have asked.
+        Assert.Equal(0, Told());
+        List("list");
+        Assert.Equal(1, Told());
+        List();
+        t.Server(":s 323 me :End");
+        Assert.Equal(1, Told());
+        t.Server(":s 323 me :End");
+        Assert.Equal(0, Told());
+        t.Server(":s 323 me :End");
+        Assert.Empty(t.Events);
+
+        // One that was refused has ended, and one that stopped is over some time later.
+        List();
+        t.Server(":s 263 me LIST :Later");
+        Assert.Equal(0, Told());
+        List();
+        t.Clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(1, Told());
+        t.Clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(1, Told());
+        t.Clock.Advance(TimeSpan.FromMinutes(6));
+        Assert.Equal(0, Told());
+        List();
+        Assert.Equal(1, Told());
+    }
+
+    [Fact]
+    public void Lists_say_when_they_are_not_whole()
+    {
+        var t = Tester.Ready();
+        var mask = new string('x', 60_000);
+        for (var i = 0; i < 300; i++)
+        {
+            t.Server($":s 367 me #{i % 3} {mask}", $":s 372 me :{mask}", ":s 311 me ann u h * :x", $":s 311 me n{i} u h * :x", $":s 320 me n{i} :{mask}");
+        }
+
+        t.Server(":s 368 me #0 :End", ":s 368 me #1 :End", ":s 368 me #2 :End", ":s 376 me :End");
+        var lists = t.Events.OfType<ChannelListEvent>().ToList();
+        Assert.Equal((3, 0), (lists.Count, lists.Count(l => l.IsWhole)));
+        Assert.InRange(lists.Sum(l => l.Entries.Sum(e => 2L * e.Mask.Length)), 12_000_000, 16 * 1024 * 1024);
+        Assert.InRange(t.One<MessageOfTheDayEvent>().Lines.Sum(l => l.Length), 1_000_000, 3_000_000);
+
+        // They made room for the next ones.
+        t.Clear();
+        t.Server(":s 367 me #a *!*@bad.test ann 1798286400", ":s 368 me #a :End", ":s 311 me bob u h * :Bob", ":s 312 me bob irc.test :x", ":s 318 me bob :End");
+        Assert.True(t.One<ChannelListEvent>().IsWhole);
+        Assert.Single(t.One<ChannelListEvent>().Entries);
+        Assert.Equal("Bob", t.One<WhoisEvent>().User.RealName);
+    }
+
+    [Theory]
+    [InlineData("PRIVMSG me", false)]
+    [InlineData("PRIVMSG me", true)]
+    [InlineData("CAP me NEW", false)]
+    public async Task A_flood_of_long_lines_has_to_wait_too(string command, bool isTogether)
+    {
+        await using var p = new Pretend();
+        p.Network.MostUnreadBytes = 1_000_000;
+        p.Network.Connect();
+        var server = await p.Arrive("batch message-tags cap-notify");
+        var isShort = command.StartsWith("CAP", StringComparison.Ordinal);
+        if (isShort)
+        {
+            // Each is answered with all that was offered.
+            server.Send(":s CAP me NEW :" + string.Join(' ', Enumerable.Range(0, 900).Select(i => $"x{i}")));
+        }
+
+        var text = isShort ? "x1" : new string('x', 5000);
+        const int Lines = 1000;
+        for (var i = 0; i < Lines; i++)
+        {
+            server.Send(isTogether && i % 20 == 0 ? [$":s BATCH +{i} x"] : []);
+            server.Send($"{(isTogether ? $"@batch={i - (i % 20)} " : "")}:ann!u@h {command} :{text}");
+            server.Send(isTogether && i % 20 == 19 ? [$":s BATCH -{i - 19}"] : []);
+        }
+
+        using var never = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        never.CancelAfter(TimeSpan.FromMinutes(1));
+        while (!p.Network.IsHeldBack)
+        {
+            await Task.Delay(10, never.Token);
+        }
+
+        await p.Settle();
+        Assert.InRange(server.Unread, Lines / 2, Lines);
+        Assert.InRange(p.Network.Events.Count, 1, 400);
+
+        // Whoever reads gets all of it.
+        server.Send(":ann!u@h PRIVMSG me :last");
+        await p.Next<MessageEvent>(m => m.Text == "last", TimeSpan.FromMinutes(1));
+        Assert.Equal(isShort ? 1 : Lines + 1, p.Seen.OfType<MessageEvent>().Count());
+        Assert.False(p.Network.Events.TryPeek(out _));
+    }
+
+    [Fact]
     public void What_was_taken_back_does_not_fill_the_memory()
     {
         var t = Tester.Ready("cap-notify");

@@ -140,6 +140,7 @@ internal sealed partial class IrcSession
         }
 
         LeavingToAsk(lines);
+        LeavingToList(lines);
         if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
         {
             question.LeftAt = _options.Clock.GetTimestamp();

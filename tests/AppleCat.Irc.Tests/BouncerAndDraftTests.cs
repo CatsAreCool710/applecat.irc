@@ -423,6 +423,7 @@ public sealed class BouncerAndDraftTests
     public void Topics_in_the_channel_list_lose_the_modes_some_servers_add()
     {
         var t = Tester.Ready();
+        t.Session.Leaving([new IrcMessage("LIST")], null);
         t.Server(":s 322 me #a 5 :[+ntl 50] Real topic", ":s 322 me #b 5 :[not modes] topic");
         Assert.Equal(["Real topic", "[not modes] topic"], t.Events.OfType<ListedChannelEvent>().Select(c => c.Topic));
     }
