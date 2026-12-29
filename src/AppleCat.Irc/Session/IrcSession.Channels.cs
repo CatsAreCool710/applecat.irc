@@ -24,7 +24,7 @@ namespace AppleCat.Irc.Session;
 /// <summary>Who is where: channels, their people, and changes to them.</summary>
 internal sealed partial class IrcSession
 {
-    /// <summary>A person we can see, because we share a channel.</summary>
+    /// <summary>A person we share a channel with or watch for.</summary>
     private sealed class User(string nick, DateTimeOffset seenAt)
     {
         /// <summary>When we first saw them.</summary>
@@ -213,6 +213,7 @@ internal sealed partial class IrcSession
         }
 
         _users.Remove(source.Name);
+        _friends.Remove(source.Name);
         if (reason == "Registered" && !inNetsplit && shared.Count > 0)
         {
             // How ircu changes the address of someone who logs in: out, and at once back in.
@@ -301,10 +302,17 @@ internal sealed partial class IrcSession
             }
         }
 
+        _friends.Remove(source.Name, out var friend);
         if (_users.Remove(source.Name, out var user))
         {
             user.Nick = newNick;
             _users[newNick] = user;
+        }
+
+        if ((user ?? friend) is { } known && _watchedFor.Contains(newNick, Rules.CaseMapping))
+        {
+            known.Nick = newNick;
+            _friends[newNick] = known;
         }
 
         if (isSelf)
@@ -566,7 +574,9 @@ internal sealed partial class IrcSession
     {
         if (!_users.TryGet(source.Name, out var user))
         {
-            _users[source.Name] = user = new User(source.Name, ServerTime);
+            user = _friends.TryGet(source.Name, out var friend) ? friend : new User(source.Name, ServerTime);
+            user.Nick = source.Name;
+            _users[source.Name] = user;
         }
 
         user.Learn(source);
@@ -607,12 +617,13 @@ internal sealed partial class IrcSession
         }
     }
 
-    // Without a shared channel the server stops telling us about someone, so what we know goes stale.
+    // After the last shared channel we only keep hearing about friends.
     private void ForgetIfUnseen(string nick)
     {
-        if (!_channels.Values.Any(c => c.Members.Contains(nick)))
+        if (!_channels.Values.Any(c => c.Members.Contains(nick)) && _users.Remove(nick, out var user)
+            && _online.TryGet(nick, out var online) && online == true && _watchedFor.Contains(nick, Rules.CaseMapping))
         {
-            _users.Remove(nick);
+            _friends[nick] = user;
         }
     }
 

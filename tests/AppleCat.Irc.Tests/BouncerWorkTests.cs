@@ -117,6 +117,69 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData("extended-monitor away-notify", false)]
+    [InlineData("away-notify", true)]
+    public void A_friend_can_come_back_after_we_part(string capabilities, bool ask)
+    {
+        var t = Tester.Ready(capabilities, "MONITOR=100");
+        t.Do(t.Session.WatchFor(["Ann"]));
+        t.Server(":s 730 me :ann!u@h", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h AWAY :Lunch", ":me!u@h PART #a");
+        if (ask)
+        {
+            t.Do(t.Session.Tick());
+            Assert.Equal("WHOIS Ann", t.Sent[^1]);
+            t.Server(":s 311 me ann u h * :Ann", ":s 318 me ann :End");
+        }
+        else
+        {
+            t.Server(":ann!u@h AWAY");
+        }
+
+        Assert.Equal([true, false], t.Events.OfType<UserChangedEvent>().Select(c => c.After.IsAway));
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_friend_takes_their_away_time_with_them(bool joinedFirst)
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":me!u@h JOIN #a", joinedFirst ? ":ann!u@h JOIN #a" : "", ":s 730 me :ann!u@h",
+            ":ann!u@h AWAY :Lunch", joinedFirst ? ":ann!u@h PART #a" : ":ann!u@h JOIN #a", ":ann!u@h AWAY", joinedFirst ? "" : ":ann!u@h PART #a");
+        t.Clock.Advance(TimeSpan.FromMinutes(10));
+        t.Server(":ann!u@h AWAY :Out");
+        var changes = t.Events.OfType<UserChangedEvent>().ToList();
+        Assert.Equal(["Lunch", null, "Out"], changes.Select(c => c.AwayReason));
+        Assert.Equal(t.Clock.GetUtcNow(), changes[^1].After.Away!.Since);
+        Assert.True(changes[^1].After.Away!.IsExact);
+    }
+
+    [Theory]
+    [InlineData("NICK sue")]
+    [InlineData("QUIT :Bye")]
+    public void Someone_taking_a_friends_nick_does_not_keep_their_away(string change)
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 730 me :ann!u@h", ":ann!u@h AWAY :Out", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h " + change);
+        Assert.False(t.Session.WhoIsAway().People.ContainsKey("ann"));
+    }
+
+    [Fact]
+    public void A_friend_keeps_their_away_under_another_watched_nick()
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann", "sue"]));
+        t.Server(":s 730 me :ann!u@h", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h AWAY :Out",
+            ":ann!u@h NICK Sue", ":s 731 me :ann", ":s 730 me :Sue!u@h", ":Sue!u@h PART #a");
+        Assert.Equal("Sue", Assert.Single(t.Session.WhoIsAway().People).Key);
+        t.Do(t.Session.WatchFor(["ann"]));
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)

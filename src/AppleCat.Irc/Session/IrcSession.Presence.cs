@@ -38,7 +38,7 @@ internal sealed partial class IrcSession
     private readonly NameMap<bool> _askedWho = new(CaseMapping.Rfc1459);
     private ImmutableArray<string> _watchedFor = [];
 
-    /// <summary>What we were told about friends who share no channel with us.</summary>
+    /// <summary>Friends we know, also while we share a channel with them.</summary>
     private readonly NameMap<User> _friends = new(CaseMapping.Rfc1459);
     private long _polledAt;
 
@@ -310,7 +310,7 @@ internal sealed partial class IrcSession
         if (isOnline && !_friends.Contains(nick) && _watchedFor.Contains(nick, Rules.CaseMapping))
         {
             // Known from here on, so that we can tell since when they are away.
-            _friends[nick] = new User(nick, time);
+            _friends[nick] = _users.TryGet(nick, out var user) ? user : new User(nick, time);
         }
 
         if (!isOnline)
