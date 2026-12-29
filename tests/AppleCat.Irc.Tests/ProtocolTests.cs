@@ -137,6 +137,13 @@ public sealed class ProtocolTests
     }
 
     [Fact]
+    public void The_tags_and_the_text_can_have_different_encodings()
+    {
+        Assert.Equal("@+draft/react=👍 PRIVMSG me café", TextEncodings.Decode([.. "@+draft/react=👍 PRIVMSG me caf"u8, 0xE9], TextEncodings.Western));
+        Assert.Equal("PRIVMSG me café", TextEncodings.Decode([.. "PRIVMSG me café"u8, 0xC3], TextEncodings.Western));
+    }
+
+    [Fact]
     public void Text_that_is_not_utf8_uses_the_fallback()
     {
         Assert.Equal("é", TextEncodings.Decode([0xE9], TextEncodings.Western));

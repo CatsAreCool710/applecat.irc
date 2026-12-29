@@ -53,6 +53,9 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
     /// <summary>Everything that was ever sent here, whoever read it meanwhile.</summary>
     public ConcurrentQueue<string> Transcript { get; } = new();
 
+    /// <summary>What was sent, before we read it as text.</summary>
+    public ConcurrentQueue<byte[]> SentBytes { get; } = new();
+
     /// <summary>What writing fails with, once it does.</summary>
     public Exception? WritingFails { get; set; }
 
@@ -63,6 +66,7 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
             throw failure;
         }
 
+        SentBytes.Enqueue(line.ToArray());
         Transcript.Enqueue(Encoding.UTF8.GetString(line.Span));
         return _fromClient.Writer.WriteAsync(Encoding.UTF8.GetString(line.Span), cancellation);
     }

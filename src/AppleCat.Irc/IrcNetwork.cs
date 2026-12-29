@@ -1664,7 +1664,15 @@ public sealed class IrcNetwork : IAsyncDisposable
         foreach (var line in lines)
         {
             bytes.AddRange(bytes.Count > 0 ? "\r\n"u8 : []);
-            bytes.AddRange(encoding.GetBytes(line.ToLine()).Select(b => b is 0 or (byte)'\r' or (byte)'\n' ? (byte)'?' : b));
+            var text = line.ToLine();
+            if (text.StartsWith('@'))
+            {
+                var tags = text.IndexOf(' ', StringComparison.Ordinal) + 1;
+                bytes.AddRange(TextEncodings.EncodeText(text[..tags], TextEncodings.Utf8));
+                text = text[tags..];
+            }
+
+            bytes.AddRange(TextEncodings.EncodeText(text, encoding));
         }
 
         connection.Queue.Add(new OutgoingLine(lines, [.. bytes], sendId), priority);

@@ -176,7 +176,7 @@ internal sealed partial class IrcSession
     {
         var line = message.ToLine();
         var tags = message.Tags.IsEmpty ? 0 : line.IndexOf(' ', StringComparison.Ordinal) + 1;
-        return Encoding.GetByteCount(line.AsSpan(0, tags)) > MostTagBytes || Encoding.GetByteCount(line.AsSpan(tags)) > Rules.LineLength - 2;
+        return TextEncodings.Utf8.GetByteCount(line.AsSpan(0, tags)) > MostTagBytes || Encoding.GetByteCount(line.AsSpan(tags)) > Rules.LineLength - 2;
     }
 
     private IrcMessage NotTooLong(IrcMessage message) =>
