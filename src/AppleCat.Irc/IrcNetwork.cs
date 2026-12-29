@@ -246,6 +246,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         if (_connection is { } leaving)
         {
             Close(leaving, DisconnectReason.Requested, "", willReopen: true);
+            Raise(new DisconnectedEvent(DisconnectReason.Requested, "", null, null));
             _awaitingDisconnect.ForEach(w => w.TrySetResult());
             _awaitingDisconnect.Clear();
         }

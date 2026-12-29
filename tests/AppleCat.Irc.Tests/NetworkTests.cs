@@ -630,6 +630,24 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Connecting_during_quit_still_reports_the_old_connection_ending()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        await p.Arrive();
+        p.Seen.Clear();
+        var leaving = p.Network.DisconnectAsync("bye");
+        p.Network.Connect();
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await p.Arrive();
+
+        var ended = Assert.Single(p.Seen.OfType<DisconnectedEvent>());
+        Assert.Equal(DisconnectReason.Requested, ended.Reason);
+        Assert.Null(ended.RetryIn);
+        Assert.True(p.Seen.IndexOf(ended) < p.Seen.FindIndex(e => e is ConnectionStateEvent { State: ConnectionState.Connecting }));
+    }
+
+    [Fact]
     public async Task Disconnecting_wins_over_reconnecting()
     {
         await using var p = new Pretend();
