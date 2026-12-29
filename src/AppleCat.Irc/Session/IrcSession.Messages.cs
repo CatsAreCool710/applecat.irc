@@ -79,9 +79,18 @@ internal sealed partial class IrcSession
         string target, string text, MessageKind kind, string? replyTo = null)
     {
         CheckTarget(target);
+        var useLabels = Has("labeled-response") && Has("batch");
+        var replies = IrcMessage.NoTags;
         if (replyTo is not null && Has("message-tags"))
         {
-            _ = NotTooLong(Replying(new IrcMessage("TAGMSG", target), replyTo));
+            // Even the longest label must fit before we queue any part of the text.
+            var check = new IrcMessage("TAGMSG", target);
+            if (useLabels)
+            {
+                check = check.WithTag("label", "s" + long.MaxValue.ToString(CultureInfo.InvariantCulture));
+            }
+
+            replies = NotTooLong(Replying(check, replyTo)).Tags.Remove("label");
         }
 
         // This character marks requests to people's programs. Pasted text mustn't make one.
@@ -91,7 +100,7 @@ internal sealed partial class IrcSession
         var room = Rules.LineLength - 2 - OwnPrefixLength() - command.Length - 3
             - Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
-        room = Math.Max(room, 64);
+        CheckRoom(room);
         var place = WithoutStatus(target, out var onlyFor);
         var cipher = _options.Cipher;
         if (cipher?.RoomFor(place, room) is { } less)
@@ -105,23 +114,36 @@ internal sealed partial class IrcSession
             text = Encoding.GetString(Encoding.GetBytes(text));
         }
 
+        static void CheckRoom(int bytes)
+        {
+            // The splitter needs at least this much for a piece.
+            if (bytes < 64)
+            {
+                throw new RequestFailedException("TOO_LONG", "That is too long for the server.");
+            }
+        }
+
         IrcMessage One(string piece)
         {
             piece = cipher?.Encrypt(place, piece) ?? piece;
             return new(command, target, kind == MessageKind.Action ? $"\u0001ACTION {piece}\x01" : piece);
         }
 
+        CheckRoom(room);
         var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
             ?? [.. MessageSplitter.Split(text, room, cipher is null ? Encoding : TextEncodings.Utf8, _options.SplitMarks?.Invoke()).Select(p => (p, ImmutableArray.Create(One(p))))];
         StopTyping(target);
         foreach (var (piece, lines) in messages)
         {
             var id = ++_lastSendId;
-            var label = Has("labeled-response") && Has("batch") ? "s" + id.ToString(CultureInfo.InvariantCulture) : null;
+            var label = useLabels ? "s" + id.ToString(CultureInfo.InvariantCulture) : null;
             var first = label is null ? lines[0] : lines[0].WithTag("label", label);
-            if (replyTo is not null && ids.Count == 0 && Has("message-tags"))
+            if (ids.Count == 0)
             {
-                first = Replying(first, replyTo);
+                foreach (var (name, value) in replies)
+                {
+                    first = first.WithTag(name, value);
+                }
             }
 
             _sending.Add(new Sending(id, target, piece, kind, label, lines.Length > 1, cipher is not null));
@@ -196,6 +218,7 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ChangeNick(string nick)
     {
         CheckTarget(nick);
+        _ = NotTooLong(new IrcMessage("NICK", nick));
         _nickWantedBefore = _nicksAskedFor.Count == 0 ? _wantedNick : _nickWantedBefore;
         _wantedNick = nick;
         if (_nicksAskedFor.Count >= MostNicksAskedFor)

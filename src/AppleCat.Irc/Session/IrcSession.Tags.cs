@@ -149,7 +149,7 @@ internal sealed partial class IrcSession
             throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass on reactions.");
         }
 
-        var message = Replying(new IrcMessage("TAGMSG", target), messageId);
+        var message = new IrcMessage("TAGMSG", target);
         if (isAdded || takeBack)
         {
             message = message.WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
@@ -161,7 +161,7 @@ internal sealed partial class IrcSession
             message = message.WithTag("+" + OldUnreact, reaction);
         }
 
-        _effects.Add(new SendEffect(NotTooLong(message), SendPriority.User));
+        _effects.Add(new SendEffect(NotTooLong(Replying(message, messageId)), SendPriority.User));
         return Take();
     }
 
@@ -190,8 +190,15 @@ internal sealed partial class IrcSession
     // The newer name is the standard's; many programs still know only the older one.
     private IrcMessage Replying(IrcMessage message, string messageId)
     {
-        message = Rules.AllowsTag("reply") ? message.WithTag("+reply", messageId) : message;
-        return Rules.AllowsTag("draft/reply") ? message.WithTag("+draft/reply", messageId) : message;
+        var current = Rules.AllowsTag("reply");
+        message = current ? message.WithTag("+reply", messageId) : message;
+        if (!Rules.AllowsTag("draft/reply"))
+        {
+            return message;
+        }
+
+        var both = message.WithTag("+draft/reply", messageId);
+        return current && IsTooLong(both) ? message : both;
     }
 
     /// <summary>

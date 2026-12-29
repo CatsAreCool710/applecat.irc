@@ -159,6 +159,11 @@ internal sealed partial class IrcSession
         {
             // The server counts bytes, and letters can have several.
             var more = Encoding.GetByteCount(name) + 1;
+            if (more > 350)
+            {
+                continue;
+            }
+
             if (length + more > 350 && group.Length > 0)
             {
                 send(group);

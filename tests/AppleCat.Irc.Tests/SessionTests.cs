@@ -431,6 +431,55 @@ public sealed class SessionTests
         Assert.Equal(["a[", "a{", "me"], t.Session.Snapshot("#a")!.Members.Select(m => m.User.Nick).Order(StringComparer.Ordinal));
     }
 
+    [Theory]
+    [InlineData(2036)]
+    [InlineData(2029)]
+    public void Replies_leave_room_for_the_longest_label(int length)
+    {
+        var t = Tester.Ready("message-tags labeled-response batch");
+        var id = new string('a', length);
+        t.Do(t.Session.Say("#a", "hi", MessageKind.Message, id).Effects);
+        var sent = Assert.Single(t.Sent);
+        Assert.True(IrcMessage.TryParse(sent, out var line));
+        Assert.Equal(id, line.Tags["+reply"]);
+        Assert.Equal("s1", line.Tags["label"]);
+        Assert.DoesNotContain("+draft/reply", line.Tags.Keys);
+        Assert.InRange(Encoding.UTF8.GetByteCount(sent[..(sent.IndexOf(' ', StringComparison.Ordinal) + 1)]), 1, 4096);
+    }
+
+    [Theory]
+    [InlineData(5000, 2)]
+    [InlineData(1, 480)]
+    [InlineData(4065, 2)]
+    public void A_reply_that_cannot_fit_leaves_nothing_waiting(int idLength, int targetLength)
+    {
+        var t = Tester.Ready("message-tags labeled-response batch");
+        var id = new string('a', idLength);
+        var target = new string('n', targetLength);
+        Assert.Equal("TOO_LONG", Assert.Throws<RequestFailedException>(() => t.Session.Say(target, "hi", MessageKind.Message, id)).Code);
+        t.Do(t.Session.ConnectionLost());
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+        Assert.Empty(t.Events.OfType<MessageQueuedEvent>());
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void A_nick_that_cannot_fit_is_never_asked_for()
+    {
+        var t = Tester.Ready(rules: "MONITOR=1");
+        Assert.Equal("TOO_LONG", Assert.Throws<RequestFailedException>(() => t.Session.ChangeNick(new string('n', 600))).Code);
+        t.Do(t.Session.WatchFor(["ann"]));
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+    }
+
+    [Fact]
+    public void A_name_that_cannot_fit_in_a_group_is_left_out()
+    {
+        var t = Tester.Ready(rules: "MONITOR=3");
+        t.Do(t.Session.WatchFor(["ann", new string('é', 300), "bob"]));
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+    }
+
     // ---- Channels.
 
     [Fact]
