@@ -35,7 +35,11 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
 
     public bool IsVouchedFor => Options.UseTls;
 
-    public bool IsClosed { get; private set; }
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Closed => _closed.Task;
+
+    public bool IsClosed => Closed.IsCompleted;
 
     public System.Net.IPAddress? OwnAddress { get; init; }
 
@@ -64,7 +68,7 @@ internal sealed class PretendConnection(TransportOptions options) : ITransport
 
     public ValueTask DisposeAsync()
     {
-        IsClosed = true;
+        _closed.TrySetResult();
         return ValueTask.CompletedTask;
     }
 
@@ -127,7 +131,9 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
     public static NetworkSettings Settings(params string[] channels) =>
         new() { Host = "irc.test", Nick = "me", Channels = [.. channels.Select(c => new ChannelToJoin(c))] };
 
-    public Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
+    public Func<CancellationToken, Task>? BeforeOpening { get; set; }
+
+    public async Task<ITransport> ConnectAsync(TransportOptions options, CancellationToken cancellation)
     {
         if (Refusals.TryDequeue(out var refusal))
         {
@@ -135,8 +141,14 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
         }
 
         var connection = new PretendConnection(options) { OwnAddress = OwnAddress };
+        var wait = BeforeOpening?.Invoke(cancellation);
         _connections.Writer.TryWrite(connection);
-        return Task.FromResult<ITransport>(connection);
+        if (wait is not null)
+        {
+            await wait;
+        }
+
+        return connection;
     }
 
     public async Task<PretendConnection> Accept()

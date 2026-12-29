@@ -1288,6 +1288,11 @@ public sealed class IrcNetwork : IAsyncDisposable
             var own = transport.OwnAddress;
             Post(() =>
             {
+                if (connection != _connection)
+                {
+                    return;
+                }
+
                 OwnAddress = connection.OwnAddress = own;
                 if (fresh is not null)
                 {
@@ -1385,11 +1390,6 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Opened(Connection connection, bool isVouchedFor)
     {
-        if (connection != _connection)
-        {
-            return;
-        }
-
         connection.IsOpen = true;
         connection.IsVouchedFor = isVouchedFor;
         connection.OpenedAt = connection.LastHeardAt = connection.LastTickAt = _clock.GetTimestamp();
