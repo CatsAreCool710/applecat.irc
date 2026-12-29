@@ -42,6 +42,10 @@ internal sealed partial class IrcSession
     private readonly NameMap<User> _friends = new(CaseMapping.Rfc1459);
     private long _polledAt;
 
+    /// <summary>In which round of asking each of them had their last turn.</summary>
+    private readonly NameMap<long> _polledIn = new(CaseMapping.Rfc1459);
+    private long _polls;
+
     /// <summary>When we last asked about a friend whom the server doesn't keep us told of.</summary>
     private readonly NameMap<long> _askedAbout = new(CaseMapping.Rfc1459);
 
@@ -91,13 +95,14 @@ internal sealed partial class IrcSession
 
         IEnumerable<string> all = NeedsNick ? [_wantedNick, .. _watchedFor] : _watchedFor;
         var isWatching = Rules.HasMonitor || Rules.HasWatch;
-        var wanted = all.Distinct(Rules.CaseMapping).Take(isWatching ? MostWatched : Rules.WatchLimit).ToList();
+        var wanted = all.Distinct(Rules.CaseMapping).Take(MostWatched).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
         var added = wanted.Where(n => !_online.Contains(n)).ToList();
         gone.ForEach(n =>
         {
             _online.Remove(n);
             _notWatched.Remove(n);
+            _polledIn.Remove(n);
         });
 
         // Those the server has no room for are asked about instead.
@@ -150,8 +155,24 @@ internal sealed partial class IrcSession
     private void Poll()
     {
         _polledAt = _options.Clock.GetTimestamp();
-        var isWatching = Rules.HasMonitor || Rules.HasWatch;
-        SendInGroups(_online.Select(o => o.Key).Where(n => !isWatching || _notWatched.Contains(n)), " ", g =>
+        IEnumerable<string> asked = _online.Select(o => o.Key);
+        if (Rules.HasMonitor || Rules.HasWatch)
+        {
+            asked = asked.Where(_notWatched.Contains);
+        }
+        else
+        {
+            // So many at once only. Whoever waited longest comes first, so that all have their turn,
+            // and a nick that we want back is asked about each time.
+            asked = asked.OrderBy(n => NeedsNick && Same(n, _wantedNick) ? -1 : _polledIn.TryGet(n, out var round) ? round : 0).Take(Rules.WatchLimit).ToList();
+            _polls++;
+            foreach (var nick in asked)
+            {
+                _polledIn[nick] = _polls;
+            }
+        }
+
+        SendInGroups(asked, " ", g =>
         {
             _polled.Enqueue(g.Split(' '));
             Send(SendPriority.Background, "ISON", g);

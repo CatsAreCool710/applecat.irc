@@ -99,6 +99,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- Every friend is asked about in turn on servers that can't watch for them. Only the first hundred were.
 - When the user asks for several nicks in a row, each refusal names the one that it is about, and the last one that worked is kept.
 - A channel that was closed, left or joined after it refused us for having no account isn't joined again by logging in.
 - With `ClearsPlayback`, ZNC no longer forgets what it left out because of a limit for this device. ZNC is asked for the limit, and with one, or without an answer, it keeps everything.

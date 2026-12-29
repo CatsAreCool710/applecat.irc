@@ -187,4 +187,63 @@ public sealed class FourthAuditTests
         t.Server(":bob!u@h PRIVMSG #played :hi", ":s PONG s applecat-played");
         Assert.Equal(["ZNC *playback CLEAR #played"], t.Sent);
     }
+
+    // ---- Friends.
+
+    [Fact]
+    public void Every_friend_has_a_turn_where_the_server_can_only_be_asked()
+    {
+        var t = Tester.Ready();
+        var friends = Enumerable.Range(0, 250).Select(i => "n" + i).ToList();
+        HashSet<string> Asked() => [.. t.Sent.Where(l => l.StartsWith("ISON ", StringComparison.Ordinal)).SelectMany(l => l["ISON ".Length..].TrimStart(':').Split(' '))];
+        void Answer(string online)
+        {
+            foreach (var line in t.Sent.Where(l => l.StartsWith("ISON ", StringComparison.Ordinal)).ToList())
+            {
+                t.Server(":s 303 me :" + string.Join(' ', line["ISON ".Length..].TrimStart(':').Split(' ').Where(n => n == online)));
+            }
+        }
+
+        t.Do(t.Session.WatchFor([.. friends]));
+        var all = Asked();
+        Assert.Equal(100, all.Count);
+        Answer("n5");
+        Assert.True(t.Events.OfType<PresenceEvent>().Single(e => e.Nick == "n5").IsOnline);
+        for (var i = 0; i < 2; i++)
+        {
+            t.Clear();
+            t.Clock.Advance(TimeSpan.FromMinutes(2));
+            t.Do(t.Session.Tick());
+            Assert.InRange(Asked().Count, 1, 100);
+            all.UnionWith(Asked());
+
+            // Of someone who wasn't asked about nothing is said.
+            Assert.DoesNotContain("n5", i == 0 ? Asked() : []);
+            Answer("n5");
+            Assert.DoesNotContain(t.Events.OfType<PresenceEvent>(), e => e.Nick == "n5" && !e.IsOnline);
+        }
+
+        Assert.Equal(friends.Order(), all.Order());
+
+        // Someone new comes first, and someone who was taken out isn't asked about.
+        t.Clear();
+        t.Do(t.Session.WatchFor([.. friends.Skip(1), "new"]));
+        Assert.Contains("new", Asked());
+        Assert.DoesNotContain("n0", Asked());
+    }
+
+    [Fact]
+    public void A_nick_to_get_back_is_asked_about_each_time()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 376 me2 :End");
+        t.Do(t.Session.WatchFor([.. Enumerable.Range(0, 250).Select(i => "n" + i)]));
+        for (var i = 0; i < 3; i++)
+        {
+            t.Clear();
+            t.Clock.Advance(TimeSpan.FromMinutes(2));
+            t.Do(t.Session.Tick());
+            Assert.Contains(t.Sent, l => l.StartsWith("ISON :me ", StringComparison.Ordinal));
+        }
+    }
 }

@@ -759,6 +759,7 @@ internal sealed partial class IrcSession
             _rulesAreStale = _watchingIsStale = true;
             _online.Clear();
             _notWatched.Clear();
+            _polledIn.Clear();
             if (message[0].Length > 0 && !IsMe(message[0]))
             {
                 ChangedNick(new IrcSource(Nick), message[0], time);
