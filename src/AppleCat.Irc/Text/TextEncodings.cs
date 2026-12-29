@@ -51,7 +51,8 @@ public static class TextEncodings
     {
         ArgumentNullException.ThrowIfNull(fallback);
         var tags = line.StartsWith("@"u8) ? line.IndexOf((byte)' ') + 1 : 0;
-        return tags == 0 ? DecodeText(line, fallback) : PlainUtf8.GetString(line[..tags]) + DecodeText(line[tags..], fallback);
+        var text = DecodeText(line[tags..], fallback, mayBeCut: true);
+        return tags == 0 ? text : PlainUtf8.GetString(line[..tags]) + text;
     }
 
     /// <summary>Writes one part of a line. Some encodings turn symbols into line ends.</summary>
@@ -69,11 +70,16 @@ public static class TextEncodings
         return bytes;
     }
 
-    internal static string DecodeText(ReadOnlySpan<byte> line, Encoding fallback)
+    internal static string DecodeText(ReadOnlySpan<byte> line, Encoding fallback, bool mayBeCut)
     {
         if (System.Text.Unicode.Utf8.IsValid(line))
         {
             return PlainUtf8.GetString(line);
+        }
+
+        if (!mayBeCut)
+        {
+            return fallback.GetString(line);
         }
 
         // A server may have cut a long line in the middle of a character. The rest is still good.

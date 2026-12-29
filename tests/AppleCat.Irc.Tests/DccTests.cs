@@ -164,6 +164,15 @@ public sealed class DccTests
     }
 
     [Fact]
+    public async Task A_direct_line_the_length_of_an_irc_message_keeps_its_last_letter()
+    {
+        var text = new string('a', 509) + "é";
+        var input = new MemoryStream(TextEncodings.Western.GetBytes(text + "\n"));
+        await using var chat = new DccChat(input, fallback: TextEncodings.Western);
+        Assert.Equal((text, false), await chat.ReadAsync(Stop));
+    }
+
+    [Fact]
     public async Task Direct_chat_sends_text_and_actions_in_the_chosen_encoding()
     {
         var output = new MemoryStream();
