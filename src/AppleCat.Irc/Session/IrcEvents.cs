@@ -116,6 +116,12 @@ public sealed record ServerRulesChangedEvent(ServerRules Rules) : IrcEvent;
 /// <summary>Logged in to an account, or out of it when the account is null.</summary>
 public sealed record OwnAccountChangedEvent(string? Account) : IrcEvent;
 
+/// <summary>
+/// A login worked, with this method, such as SCRAM-SHA-256. Keep one that begins with SCRAM for
+/// <see cref="Net.NetworkSettings.KnownLoginMethod"/>.
+/// </summary>
+public sealed record LoginSucceededEvent(string Account, string Method) : IrcEvent;
+
 /// <summary>Why a login didn't work.</summary>
 public enum LoginFailure
 {
@@ -128,7 +134,10 @@ public enum LoginFailure
     /// <summary>The server offers no way of logging in that these details can be used with.</summary>
     NoUsableMethod,
 
-    /// <summary>Only sending the password itself would work, and the connection isn't encrypted.</summary>
+    /// <summary>
+    /// Only sending the password itself would work, and the connection isn't encrypted, or the server
+    /// took a better way before: <see cref="LoginFailedEvent.KnownMethod"/>.
+    /// </summary>
     NotSafe,
 
     /// <summary>The server didn't prove that it knows the password. It may not be the real one.</summary>
@@ -139,7 +148,14 @@ public enum LoginFailure
 }
 
 /// <summary>Logging in failed. <paramref name="Detail"/> is the server's own text, if any.</summary>
-public sealed record LoginFailedEvent(LoginFailure Failure, string Detail) : IrcEvent;
+public sealed record LoginFailedEvent(LoginFailure Failure, string Detail) : IrcEvent
+{
+    /// <summary>
+    /// The method that worked for this account before, when the password would now have to be sent itself
+    /// (<see cref="LoginFailure.NotSafe"/>). It can also be only that the password is wrong.
+    /// </summary>
+    public string? KnownMethod { get; init; }
+}
 
 /// <summary>A nick was refused. While connecting, <paramref name="Trying"/> is the one tried next.</summary>
 public sealed record NickRefusedEvent(string Nick, string? Trying, string Detail) : IrcEvent;

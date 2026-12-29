@@ -98,6 +98,9 @@ internal sealed class SessionOptions
 
     public LoginDetails? Login { get; init; }
 
+    /// <summary>See <see cref="Net.NetworkSettings.KnownLoginMethod"/>.</summary>
+    public string? KnownLoginMethod { get; init; }
+
     public bool IsSecure { get; init; }
 
     /// <summary>Nobody can listen in, because it is encrypted or never leaves this computer.</summary>

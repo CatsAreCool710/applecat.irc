@@ -544,7 +544,26 @@ internal sealed partial class IrcSession
         }
     }
 
-    private void StartLogin(DateTimeOffset time)
+    /// <summary>The accounts for which a method worked that never shows the server the password, and which.</summary>
+    private readonly Dictionary<string, string> _knownMethods = new(StringComparer.OrdinalIgnoreCase);
+
+    private void Learn(string account, string method)
+    {
+        if (method.StartsWith("SCRAM", StringComparison.OrdinalIgnoreCase))
+        {
+            _knownMethods[account] = method;
+        }
+    }
+
+    /// <summary>
+    /// The method that the server is held to, or null when the password itself may be sent. The user
+    /// can still choose to send it.
+    /// </summary>
+    private string? KnownMethod => _details is { Method: null } details ? _knownMethods.GetValueOrDefault(details.Account) : null;
+
+    /// <param name="time">When that is.</param>
+    /// <param name="detail">What the server said about the method before this one.</param>
+    private void StartLogin(DateTimeOffset time, string detail = "")
     {
         if (_details is not { } details || _login is not null || _loginSettled)
         {
@@ -571,15 +590,16 @@ internal sealed partial class IrcSession
             // Strongest first. An older server that names no methods gets the ones that never
             // send the password before the one that does.
             // Only a server like this knows account@device, and only in this method.
+            var isPlainFine = _options.IsPrivate && KnownMethod is null;
             var device = details.Device is { Length: > 0 } name && Has("draft/persistence") && Offered("PLAIN") ? "@" + name : "";
-            _login = device.Length > 0 && _options.IsPrivate ? new PlainExchange(details.Account + device, password)
+            _login = device.Length > 0 && isPlainFine ? new PlainExchange(details.Account + device, password)
                 : Offered("SCRAM-SHA-512") && (!methods.IsEmpty || details.Method is not null) ? new ScramExchange(HashAlgorithmName.SHA512, details.Account, password)
                 : Offered("SCRAM-SHA-256") ? new ScramExchange(HashAlgorithmName.SHA256, details.Account, password)
-                : Offered("PLAIN") && _options.IsPrivate ? new PlainExchange(details.Account, password)
+                : Offered("PLAIN") && isPlainFine ? new PlainExchange(details.Account, password)
                 : null;
             if (_login is null && Offered("PLAIN"))
             {
-                LoginFailed(LoginFailure.NotSafe, "", time);
+                LoginFailed(LoginFailure.NotSafe, detail, time);
                 return;
             }
         }
@@ -656,7 +676,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        var proven = _login.IsComplete;
+        var (proven, method) = (_login.IsComplete, _login.Mechanism);
         _login = null;
         if (!proven)
         {
@@ -673,6 +693,8 @@ internal sealed partial class IrcSession
         }
 
         ProvenLogin = _details;
+        Learn(_details!.Account, method);
+        Raise(new LoginSucceededEvent(_details.Account, method), time);
         SetOwnAccount(_provenAccount = _loggedInAs ?? _details!.Account, time);
         AnswerLogin();
         EndNegotiationIfDone(time);
@@ -706,14 +728,14 @@ internal sealed partial class IrcSession
         if (!hadList && !_methodsNamed.Contains(tried, StringComparer.OrdinalIgnoreCase))
         {
             // It never said what it takes, or has only now said it isn't this. Try the next.
-            StartLogin(time);
+            StartLogin(time, detail);
         }
         else if (tried.StartsWith("SCRAM", StringComparison.Ordinal) && _details?.Method is null && _options.IsPrivate && !_methodsTried.Contains("PLAIN")
             && (_methodsNamed.IsEmpty ? _offered.GetValueOrDefault("sasl", "").Split(',') : [.. _methodsNamed]).Contains("PLAIN", StringComparer.OrdinalIgnoreCase))
         {
             // Accounts from before a server knew this way can't use it, and it doesn't say so.
             _methodsTried.UnionWith(["SCRAM-SHA-512", "SCRAM-SHA-256"]);
-            StartLogin(time);
+            StartLogin(time, detail);
         }
         else
         {
@@ -729,7 +751,7 @@ internal sealed partial class IrcSession
     private void LoginFailed(LoginFailure failure, string detail, DateTimeOffset time)
     {
         _loginSettled = true;
-        Raise(new LoginFailedEvent(failure, detail), time);
+        Raise(new LoginFailedEvent(failure, detail) { KnownMethod = failure == LoginFailure.NotSafe && _options.IsPrivate ? KnownMethod : null }, time);
         AnswerLogin("LOGIN_FAILED", detail);
         if (!IsRegistered && !_isEnding && _details is { IsOptional: false })
         {

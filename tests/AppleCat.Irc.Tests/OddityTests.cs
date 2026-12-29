@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Security.Cryptography;
 using System.Text;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
@@ -171,6 +172,88 @@ public sealed class OddityTests
         t.Server($":s CAP * LS :sasl={methods}", ":s CAP * ACK :sasl", ":s 904 me :No");
         Assert.Equal(isTriedAgain, t.Sent.Contains("AUTHENTICATE PLAIN"));
         Assert.Equal(!isTriedAgain, t.Events.OfType<LoginFailedEvent>().Any());
+    }
+
+    private static Tester Known(string method, LoginDetails login) => Tester.For(new IrcSession(new SessionOptions
+    {
+        Nick = "me",
+        Login = login,
+        KnownLoginMethod = method,
+        IsSecure = true,
+        IsPrivate = true,
+    }));
+
+    [Theory]
+    [InlineData("SCRAM-SHA-256,PLAIN", ":s 904 me :No")]
+    [InlineData("SCRAM-SHA-512,PLAIN", ":s 904 me :No")]
+    [InlineData("PLAIN")]
+    [InlineData("plain,EXTERNAL")]
+    [InlineData("", ":s 904 me :No")]
+    [InlineData("SCRAM-SHA-256", ":s 908 me PLAIN :are available", ":s 904 me :No")]
+    public void A_server_that_took_the_better_way_does_not_get_the_password_itself(string methods, params string[] answers)
+    {
+        foreach (var device in new[] { null, "pc" })
+        {
+            var t = Known("SCRAM-SHA-256", new LoginDetails { Account = "acc", Password = "pw", Device = device });
+            t.Server($":s CAP * LS :draft/persistence sasl{(methods.Length > 0 ? "=" : "")}{methods}", ":s CAP * ACK :draft/persistence sasl");
+            t.Server(answers);
+            Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+            var failed = t.One<LoginFailedEvent>();
+            Assert.Equal((LoginFailure.NotSafe, "SCRAM-SHA-256"), (failed.Failure, failed.KnownMethod));
+            Assert.Equal(SessionEnd.LoginFailed, Assert.Single(t.Others.OfType<EndEffect>()).Reason);
+        }
+    }
+
+    [Theory]
+    [InlineData("SCRAM-SHA-256", "PLAIN", "SCRAM-SHA-256,PLAIN")]
+    [InlineData("SCRAM-SHA-256", "PLAIN", "PLAIN")]
+    [InlineData("PLAIN", null, "PLAIN")]
+    [InlineData("EXTERNAL", null, "PLAIN")]
+    public void The_password_itself_is_sent_where_that_was_chosen_or_always_so(string known, string? chosen, string methods)
+    {
+        var t = Known(known, new LoginDetails { Account = "acc", Password = "pw", Method = chosen });
+        t.Server($":s CAP * LS :sasl={methods}", ":s CAP * ACK :sasl");
+        Assert.Equal("AUTHENTICATE PLAIN", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void Another_account_is_not_held_to_how_the_first_one_logged_in()
+    {
+        var t = Known("SCRAM-SHA-256", new LoginDetails { Account = "acc", Password = "pw", IsOptional = true });
+        t.Server(":s CAP * LS :sasl=PLAIN", ":s CAP * ACK :sasl", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+        t.Clear();
+        t.Do(t.Session.LogIn(new LoginDetails { Account = "ACC", Password = "pw" }).Effects);
+        Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+        t.Do(t.Session.LogIn(new LoginDetails { Account = "other", Password = "pw" }).Effects);
+        Assert.Equal("AUTHENTICATE PLAIN", t.Sent[^1]);
+        t.Server("AUTHENTICATE +", ":s 903 me :Done");
+        Assert.Equal(new LoginSucceededEvent("other", "PLAIN").Method, t.One<LoginSucceededEvent>().Method);
+    }
+
+    [Fact]
+    public void A_login_that_worked_counts_for_the_rest_of_the_connection()
+    {
+        // The example of RFC 7677 has another nonce, so the server's side is worked out here.
+        var t = new Tester(new LoginDetails { Account = "acc", Password = "pw" });
+        t.Server(":s CAP * LS :cap-notify sasl=SCRAM-SHA-256,PLAIN", ":s CAP * ACK :cap-notify sasl", "AUTHENTICATE +");
+        var first = Encoding.UTF8.GetString(Convert.FromBase64String(t.Sent[^1]["AUTHENTICATE ".Length..]))["n,,".Length..];
+        var salt = new byte[16];
+        var challenge = $"r={first[(first.IndexOf(",r=", StringComparison.Ordinal) + 3)..]}more,s={Convert.ToBase64String(salt)},i=4096";
+        t.Server("AUTHENTICATE " + Convert.ToBase64String(Encoding.UTF8.GetBytes(challenge)));
+        var answer = Encoding.UTF8.GetString(Convert.FromBase64String(t.Sent[^1]["AUTHENTICATE ".Length..]));
+        var key = HMACSHA256.HashData(Rfc2898DeriveBytes.Pbkdf2("pw", salt, 4096, HashAlgorithmName.SHA256, 32), "Server Key"u8);
+        var proof = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes($"{first},{challenge},{answer[..answer.IndexOf(",p=", StringComparison.Ordinal)]}"));
+        t.Server("AUTHENTICATE " + Convert.ToBase64String(Encoding.UTF8.GetBytes("v=" + Convert.ToBase64String(proof))), ":s 900 me me!u@h acc :In", ":s 903 me :Done", ":s 001 me :Hi", ":s 376 me :End");
+        var worked = t.One<LoginSucceededEvent>();
+        Assert.Equal(("acc", "SCRAM-SHA-256"), (worked.Account, worked.Method));
+
+        // The services went away and came back with less.
+        t.Server(":s 901 me me!u@h :Out", ":s CAP me DEL :sasl");
+        t.Clear();
+        t.Server(":s CAP me NEW :sasl=PLAIN", ":s CAP me ACK :sasl");
+        Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+        Assert.Equal(LoginFailure.NotSafe, t.One<LoginFailedEvent>().Failure);
     }
 
     // ---- The connection.

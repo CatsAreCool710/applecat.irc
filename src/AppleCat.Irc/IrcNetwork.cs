@@ -1206,6 +1206,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             RealName = settings.RealName,
             ServerPassword = settings.Bouncer is not { } bouncer ? settings.ServerPassword : isLessPrivate && !useTls ? null : bouncer.ServerPassword,
             Login = settings.Bouncer is { } sameBouncer ? sameBouncer.Login : settings.Login,
+            KnownLoginMethod = settings.KnownLoginMethod,
             Bouncer = settings.Bouncer?.Kind ?? BouncerKind.None,
             BouncerNetworkId = settings.Bouncer?.NetworkId,
             IsSecure = useTls,

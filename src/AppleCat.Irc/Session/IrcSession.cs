@@ -51,6 +51,11 @@ internal sealed partial class IrcSession
     {
         _options = options;
         _details = options.Login;
+        if (options is { Login: { } login, KnownLoginMethod: { } known })
+        {
+            Learn(login.Account, known);
+        }
+
         _serverPassword = options.ServerPassword;
         _unwanted = options.UnwantedCapabilities;
         Nick = options.Nick;

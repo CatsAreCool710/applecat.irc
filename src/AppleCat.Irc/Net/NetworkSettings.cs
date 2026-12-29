@@ -216,6 +216,14 @@ public sealed record NetworkSettings
     /// <summary>The account to log in to.</summary>
     public LoginDetails? Login { get; init; }
 
+    /// <summary>
+    /// How logging in to this account worked before, from <see cref="LoginSucceededEvent.Method"/>. After a
+    /// method that begins with SCRAM, which never shows the server the password, the password itself isn't
+    /// sent any more unless <see cref="LoginDetails.Method"/> says so. Forget it when the account, the
+    /// password or the server is another.
+    /// </summary>
+    public string? KnownLoginMethod { get; init; }
+
     /// <summary>The bouncer this goes through. Takes the place of the server password and the account.</summary>
     public BouncerLogin? Bouncer { get; init; }
 
