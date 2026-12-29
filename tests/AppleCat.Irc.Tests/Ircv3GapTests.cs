@@ -43,6 +43,55 @@ public sealed class Ircv3GapTests
         Assert.DoesNotContain(Tester.Ready().Server(":me!u@h JOIN #a").Sent, l => l.StartsWith("NAMES", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("FAIL register invalid_password ann :Too short", "REGISTER", "INVALID_PASSWORD", ReplySeverity.Error)]
+    [InlineData("WARN verify try_again ann :Later", "VERIFY", "TRY_AGAIN", ReplySeverity.Warning)]
+    [InlineData("NOTE * ready :Hello", null, "READY", ReplySeverity.Info)]
+    [InlineData("799 me :Welcome", null, "799", ReplySeverity.Info)]
+    public void A_reply_names_the_command_it_answers(string line, string? command, string code, ReplySeverity severity)
+    {
+        var reply = Tester.Ready().Server(":s " + line).One<ServerReplyEvent>();
+        Assert.Equal((code, severity), (reply.Code, reply.Severity));
+        Assert.Equal(command, reply.Command);
+    }
+
+    [Fact]
+    public void The_server_can_require_an_account_in_small_letters()
+    {
+        var t = new Tester();
+        t.Server(":s fail * account_required :Sign in");
+        Assert.Equal(SessionEnd.LoginFailed, Assert.Single(t.Others.OfType<EndEffect>()).Reason);
+        Assert.Equal("ACCOUNT_REQUIRED", t.One<ServerReplyEvent>().Code);
+    }
+
+    [Theory]
+    [InlineData("926 me #a :Forbidden", "926", "Forbidden")]
+    [InlineData("FAIL JOIN channel_renamed #a #b :Renamed", "CHANNEL_RENAMED", "Renamed (#b)")]
+    [InlineData("FAIL JOIN CHANNEL_RENAMED #a #b :Try #b", "CHANNEL_RENAMED", "Try #b")]
+    [InlineData("FAIL JOIN FULL #a :No room", "FULL", "No room")]
+    public void A_refusal_to_join_names_the_channel(string line, string code, string detail)
+    {
+        var t = Tester.Ready().Server(":s " + line);
+        var refused = t.One<JoinFailedEvent>();
+        Assert.Equal(("#a", code, detail), (refused.Channel, refused.Code, refused.Detail));
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+
+        t.Clear();
+        t.Server(":me!u@h JOIN #a", ":s " + line);
+        Assert.Empty(t.Events.OfType<JoinFailedEvent>());
+        Assert.Equal(code, t.One<ServerReplyEvent>().Code);
+    }
+
+    [Theory]
+    [InlineData("#cats-old was renamed", "#cats-old was renamed (#cats)")]
+    [InlineData("Try #CATS.", "Try #CATS.")]
+    [InlineData("Join #cats2 instead", "Join #cats2 instead (#cats)")]
+    public void A_renamed_channel_is_given_by_its_whole_name(string reason, string expected)
+    {
+        var t = Tester.Ready().Server(":s FAIL JOIN CHANNEL_RENAMED #cats-old #cats :" + reason);
+        Assert.Equal(expected, t.One<JoinFailedEvent>().Detail);
+    }
+
     [Fact]
     public void Learns_the_rules_before_it_is_let_in()
     {

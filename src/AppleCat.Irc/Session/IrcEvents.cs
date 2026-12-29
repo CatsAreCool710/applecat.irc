@@ -396,6 +396,9 @@ public enum ReplySeverity
 public sealed record ServerReplyEvent(
     ReplySeverity Severity, string Code, ImmutableArray<string> Context, string Text) : IrcEvent
 {
+    /// <summary>The command a FAIL, WARN or NOTE answers, in capitals. Null for * or a numbered reply.</summary>
+    public string? Command { get; init; }
+
     /// <summary>Who sent it, for a command without a number, such as an operator's WALLOPS.</summary>
     public IrcSource? Source { get; init; }
 
