@@ -345,6 +345,22 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData("", false)]
+    [InlineData("WHOX", false)]
+    [InlineData("", true)]
+    [InlineData("WHOX", true)]
+    public void Only_remembers_away_from_who_when_the_server_will_say_when_they_return(string rules, bool tellsAway)
+    {
+        var t = Tester.Ready(tellsAway ? "account-notify away-notify" : "account-notify", rules);
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":s 366 me #a :End");
+        Assert.StartsWith("WHO #a", Assert.Single(t.Sent), StringComparison.Ordinal);
+        t.Server(rules == "WHOX" ? ":s 354 me 717 #a u h ann G abc :Ann" : ":s 352 me #a u h s ann G :0 Ann", ":s 315 me #a :End");
+        var ann = t.Session.Snapshot("#a")!.Members.Single(m => m.User.Nick == "ann").User;
+        Assert.Equal(tellsAway, ann.IsAway);
+        Assert.Equal("Ann", ann.RealName);
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)

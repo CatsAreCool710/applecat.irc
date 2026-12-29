@@ -491,7 +491,11 @@ internal sealed partial class IrcSession
         {
             user.Name = code == "354" ? message[3] : message[2];
             user.Host = code == "354" ? message[4] : message[3];
-            user.Away = flags.StartsWith('G') ? user.Away ?? AwayAlreadyFor(nick, null, ServerTime) : null;
+            if (Has("away-notify"))
+            {
+                user.Away = flags.StartsWith('G') ? user.Away ?? AwayAlreadyFor(nick, null, ServerTime) : null;
+            }
+
             user.IsServerOperator = flags.Contains('*', StringComparison.Ordinal);
             user.IsBot = Rules.BotMode is { } bot && flags.Contains(bot, StringComparison.Ordinal);
             user.Account = code == "354" ? (message[7] is "0" or "*" or "" ? null : message[7]) : user.Account;
