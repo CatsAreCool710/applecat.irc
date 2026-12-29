@@ -27,7 +27,6 @@ internal sealed partial class IrcSession
     private const string WhoToken = "717";
     private const string AccountToken = "718";
     private const string AccountFields = "%tna," + AccountToken;
-    private const int MostWatched = 1000;
     private static readonly TimeSpan WhoisTimeout = TimeSpan.FromMinutes(1);
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
@@ -109,7 +108,7 @@ internal sealed partial class IrcSession
 
         IEnumerable<string> all = NeedsNick ? [_wantedNick, .. _watchedFor] : _watchedFor;
         var isWatching = Rules.HasMonitor || Rules.HasWatch;
-        var wanted = all.Distinct(Rules.CaseMapping).Take(MostWatched).ToList();
+        var wanted = all.Distinct(Rules.CaseMapping).Take(IrcNetwork.MostWatched).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
         var added = wanted.Where(n => again || !_online.Contains(n)).ToList();
         gone.ForEach(n =>

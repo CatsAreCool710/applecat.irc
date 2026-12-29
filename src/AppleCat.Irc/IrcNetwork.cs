@@ -865,7 +865,13 @@ public sealed class IrcNetwork : IAsyncDisposable
     public Task RedactAsync(string conversation, string messageId, string reason = "") =>
         SendAsync(reason.Length == 0 ? new IrcMessage("REDACT", conversation, messageId) : new IrcMessage("REDACT", conversation, messageId, reason));
 
-    /// <summary>Sets whose coming and going to report, now and after every reconnect.</summary>
+    /// <summary>The most nicks that can be watched at once.</summary>
+    public const int MostWatched = 1000;
+
+    /// <summary>
+    /// Sets whose coming and going to report, now and after every reconnect. Only the first
+    /// <see cref="MostWatched"/> distinct nicks count. A nick we want back takes the first place.
+    /// </summary>
     public void WatchFor(IEnumerable<string> nicks)
     {
         ImmutableArray<string> all = [.. nicks.Where(IrcSession.IsTarget)];

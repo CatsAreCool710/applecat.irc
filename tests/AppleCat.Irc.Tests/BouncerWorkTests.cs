@@ -329,6 +329,22 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Watching_has_room_for_a_thousand_nicks_including_one_we_want_back(bool wantsNick)
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        var nick = wantsNick ? "me2" : "me";
+        t.Server(wantsNick ? ":s 433 * me :in use" : "", $":s 001 {nick} :Hi", $":s 005 {nick} MONITOR :ok", $":s 376 {nick} :End");
+        var friends = Enumerable.Range(1, 1001).Select(i => "n" + i).ToList();
+        t.Do(t.Session.WatchFor([.. friends]));
+        var sent = t.Sent.Where(l => l.StartsWith("MONITOR + ", StringComparison.Ordinal)).SelectMany(l => l["MONITOR + ".Length..].Split(','));
+        Assert.Equal(wantsNick ? friends.Take(999).Prepend("me") : friends.Take(1000), sent);
+        const int limit = IrcNetwork.MostWatched;
+        Assert.Equal(1000, limit);
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)
