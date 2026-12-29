@@ -139,13 +139,16 @@ public sealed record DccMessage
     private static DccMessage? ReadSend(string verb, string text)
     {
         // A name with spaces and no quotes ends where the last three or four words make sense.
-        if (Split(text, rest => (Enough(rest, 4) ?? Enough(rest, 3)) is { } count ? count : null) is not ({ Length: > 0 } name, [var where, var portText, var sizeText, .. var more])
-            || !TryPort(portText, out var port))
+        // Without a size only a single word or a name in quotes is clear.
+        if (Split(text, words => words.Length == 3 ? 2 : Enough(words, 4) ?? Enough(words, 3))
+            is not ({ Length: > 0 } name, [var where, var portText, .. var rest])
+            || !TryPort(portText, out var port) || (rest.Length == 0 && ReadAddress(where) is null))
         {
             return null;
         }
 
-        var token = more.FirstOrDefault();
+        var sizeText = rest.Length > 0 ? rest[0] : "";
+        var token = rest.ElementAtOrDefault(1);
         var isTurbo = verb == "TSEND";
         if (token?.EndsWith('T') == true)
         {
