@@ -102,6 +102,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>The channels of the settings were joined, so new ones have to be joined at once.</summary>
     public bool HasJoined { get; set; }
 
+    /// <summary>Waiting for the server to put us back in the channels it kept.</summary>
+    public bool WaitsForChannels { get; set; }
+
     /// <summary>What the queue still holds of how far conversations were read.</summary>
     public List<(IrcMessage Message, string Conversation, DateTimeOffset UpTo)> ReadOnTheWay { get; } = [];
 

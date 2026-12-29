@@ -88,6 +88,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private readonly ITimer _timer;
     private readonly Task _loop;
     private readonly List<ChannelToJoin> _wanted = [];
+    private ImmutableArray<string> _joinedBefore = [];
     private readonly List<ChannelToJoin> _keys = [];
 
     /// <summary>Channels that we asked to leave, until the server says that we did.</summary>
@@ -225,6 +226,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             // A fresh start. After a lost connection, where we were matters more than the settings.
             _away = null;
             _wanted.Clear();
+            _joinedBefore = [];
             _leaving.Clear();
             _wanted.AddRange(_settings.Channels);
             _chosenNick = null;
@@ -363,6 +365,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 // Where we were, and the keys for getting in there, are nothing for another network.
                 _wanted.Clear();
+                _joinedBefore = [];
                 _keys.Clear();
                 _leaving.Clear();
                 _readUpTo.Clear();
@@ -1430,6 +1433,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         Apply(connection, connection.Session.ConnectionLost(reason == DisconnectReason.Requested));
         TakeBackRead(connection);
         _awayBefore = connection.RegisteredAt is not null && IsSameNetwork(connection) ? connection.Session.WhoIsAway() : _awayBefore;
+        if (connection.HasJoined && IsSameNetwork(connection))
+        {
+            _joinedBefore = connection.Session.ChannelNames;
+        }
+
         _wanted.RemoveAll(c => _leaving.Any(l => SameName(l, c.Name)));
         _leaving.Clear();
         _connection = null;
@@ -1539,6 +1547,17 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         if (!IrcMessage.TryParse(line, out var message))
         {
+            return;
+        }
+
+        if (connection.WaitsForChannels && message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase) && message.Last == ChannelsMark)
+        {
+            connection.WaitsForChannels = false;
+            if (connection.QuitAt is null)
+            {
+                JoinWanted(connection, afterPong: true);
+            }
+
             return;
         }
 
@@ -1974,9 +1993,19 @@ public sealed class IrcNetwork : IAsyncDisposable
         _ => false,
     };
 
-    private void JoinWanted(Connection connection)
+    private const string ChannelsMark = "applecat-channels";
+
+    private void JoinWanted(Connection connection, bool afterPong = false)
     {
         connection.HoldsJoinsSince = null;
+        if (connection.Session.IsKeptConnected && !connection.Session.IsBouncer && !afterPong)
+        {
+            // The server sends its own JOIN lines after the greeting, before answering us.
+            connection.WaitsForChannels = true;
+            Enqueue(connection, new IrcMessage("PING", ChannelsMark), SendPriority.Immediate, null);
+            return;
+        }
+
         connection.HasJoined = true;
 
         // A bouncer is in our channels already.
@@ -1995,7 +2024,37 @@ public sealed class IrcNetwork : IAsyncDisposable
         var channels = IsStillFor(connection) ? _wanted
             : IsSameNetwork(connection) ? connection.ChannelsAtOpen.Where(c => _wanted.Exists(w => SameName(w.Name, c.Name)))
             : isReturning && _settings.Rejoins == RejoinKind.None ? [] : connection.Settings.Channels;
+        if (afterPong && connection.Session.IsKeptConnected)
+        {
+            channels = StillToJoin(connection, channels);
+        }
+
         Join(connection, channels);
+    }
+
+    private List<ChannelToJoin> StillToJoin(Connection connection, IEnumerable<ChannelToJoin> channels)
+    {
+        var restored = connection.Session.ChannelNames.ToHashSet(Rules.CaseMapping);
+        var asked = connection.Asked.ToHashSet(Rules.CaseMapping);
+        var missing = channels.Where(c => !restored.Contains(c.Name) && !asked.Contains(c.Name)).ToList();
+        if (restored.All(asked.Contains))
+        {
+            // The server put us in none of its own accord. Give it our whole list.
+            return missing;
+        }
+
+        var earlier = _joinedBefore.ToHashSet(Rules.CaseMapping);
+        bool WasJoined(ChannelToJoin channel) => channel.WasJoined || earlier.Contains(channel.Name);
+
+        var gone = missing.Where(WasJoined).Select(c => c.Name).ToImmutableArray();
+        if (!gone.IsEmpty && IsStillFor(connection))
+        {
+            _wanted.RemoveAll(c => gone.Contains(c.Name, Rules.CaseMapping));
+            Raise(new ChannelsNotRestoredEvent(gone));
+        }
+
+        missing.RemoveAll(WasJoined);
+        return missing;
     }
 
     private static IEnumerable<string> HostsOf(NetworkSettings settings) => [settings.Host, .. settings.OtherServers.Select(s => s.Host)];

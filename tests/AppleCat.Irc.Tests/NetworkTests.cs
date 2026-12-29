@@ -361,6 +361,87 @@ public sealed class NetworkTests
         Assert.Equal("JOIN #keep", await server.Expect("JOIN"));
     }
 
+    [Theory]
+    [InlineData("ON", true, "JOIN #new")]
+    [InlineData("ON", false, "JOIN #a,#b,#new")]
+    [InlineData("OFF", true, "JOIN #a,#b,#new")]
+    public async Task Follows_the_servers_channel_list_when_it_keeps_us_connected(string status, bool restored, string expected)
+    {
+        await using var p = new Pretend(Pretend.Settings() with
+        {
+            Channels = [new("#a") { WasJoined = true }, new("#b") { WasJoined = true }, new("#new")],
+            Pace = SendPace.None,
+        });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :", ":s 001 me :Hi", $":s PERSISTENCE STATUS DEFAULT {status}", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        if (status == "ON")
+        {
+            var ping = await server.Expect("PING ");
+            server.Send(":s PONG :other");
+            if (restored)
+            {
+                server.Send(":me!u@h JOIN #B");
+            }
+
+            server.Send("PING :mark");
+            await server.Expect("PONG mark");
+            Assert.DoesNotContain(server.Transcript, l => l.StartsWith("JOIN ", StringComparison.Ordinal));
+            server.Send(":s PONG :" + ping[5..]);
+        }
+
+        Assert.Equal(expected, await server.Expect("JOIN"));
+        if (status == "ON" && restored)
+        {
+            Assert.Equal(["#a"], (await p.Next<ChannelsNotRestoredEvent>()).Channels);
+        }
+    }
+
+    [Fact]
+    public async Task Follows_the_server_after_a_lost_connection_too()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a", "#b") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        server.Send(":me!u@h JOIN #a", ":me!u@h JOIN #b");
+        await p.Next<JoinedEvent>(e => e.Channel == "#b");
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :", ":s 001 me :Hi", ":s PERSISTENCE STATUS DEFAULT ON", ":s 376 me :End");
+        var ping = await server.Expect("PING ");
+        server.Send(":me!u@h JOIN #b", ":s PONG :" + ping[5..]);
+        Assert.Equal(["#a"], (await p.Next<ChannelsNotRestoredEvent>()).Channels);
+        p.Network.UpdateSettings(Pretend.Settings("#a", "#b", "#new") with { Pace = SendPace.None });
+        Assert.Equal("JOIN #new", await server.Expect("JOIN"));
+        Assert.Single(server.Transcript, l => l.StartsWith("JOIN ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_join_while_waiting_for_the_servers_list_is_sent_just_once()
+    {
+        await using var p = new Pretend(Pretend.Settings() with
+        {
+            Channels = [new("#a") { WasJoined = true }, new("#new")],
+            Pace = SendPace.None,
+        });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :", ":s 001 me :Hi", ":s PERSISTENCE STATUS DEFAULT ON", ":s 376 me :End");
+        var ping = await server.Expect("PING ");
+        await p.Network.JoinAsync("#a");
+        await server.Expect("JOIN #a");
+        server.Send(":me!u@h JOIN #b", ":s PONG :" + ping[5..]);
+        Assert.Equal("JOIN #new", await server.Expect("JOIN"));
+        Assert.Equal(["JOIN #a", "JOIN #new"], server.Transcript.Where(l => l.StartsWith("JOIN ", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task Comes_back_to_where_it_was()
     {

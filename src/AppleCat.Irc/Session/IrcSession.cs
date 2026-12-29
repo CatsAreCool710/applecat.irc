@@ -67,6 +67,8 @@ internal sealed partial class IrcSession
 
     public bool IsReady { get; private set; }
 
+    public bool IsKeptConnected { get; private set; }
+
     /// <summary>
     /// What time it is for lines that say none, and for our own. By the server's clock as soon as
     /// that is known for sure, as lines by two clocks would be out of order.
@@ -281,7 +283,13 @@ internal sealed partial class IrcSession
             case "METADATA": ToldMetadata(message[0], message[1], message.Parameters.Length > 3 ? message[3] : null, time); break;
             case "REGISTER" or "VERIFY": Registered(message, time); break;
             case "PERSISTENCE":
-                Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), message[2].Equals("ON", StringComparison.OrdinalIgnoreCase)), time);
+                var kept = message[2].Equals("ON", StringComparison.OrdinalIgnoreCase);
+                if (message[0].Equals("STATUS", StringComparison.OrdinalIgnoreCase))
+                {
+                    IsKeptConnected = kept;
+                }
+
+                Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), kept), time);
                 break;
             case "CHATHISTORY" when message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
                 if (_gathering is not null && DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
