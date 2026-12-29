@@ -1232,6 +1232,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             Host = settings.Host,
             Port = port,
             Settings = settings,
+            ChannelsAtOpen = [.. _wanted],
             IsLessPrivate = isLessPrivate && !useTls,
             KeepsServerPassword = isLessPrivate || hasOwnPassword,
         };
@@ -1991,7 +1992,10 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         var isReturning = _isReturning;
         _isReturning = false;
-        Join(connection, IsStillFor(connection) ? _wanted : isReturning && _settings.Rejoins == RejoinKind.None ? [] : connection.Settings.Channels);
+        var channels = IsStillFor(connection) ? _wanted
+            : IsSameNetwork(connection) ? connection.ChannelsAtOpen.Where(c => _wanted.Exists(w => SameName(w.Name, c.Name)))
+            : isReturning && _settings.Rejoins == RejoinKind.None ? [] : connection.Settings.Channels;
+        Join(connection, channels);
     }
 
     private static IEnumerable<string> HostsOf(NetworkSettings settings) => [settings.Host, .. settings.OtherServers.Select(s => s.Host)];
@@ -2001,8 +2005,10 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>They have, and what is new in them may go there: not where they ask for encryption by now, and this connection has none.</summary>
     private bool IsStillFor(Connection connection) =>
-        (_settings.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !_settings.UseTls))
-        || _settings.OtherServers.Any(s => s.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !s.UseTls));
+        (_settings.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && _settings.Port == connection.Settings.Port
+            && (connection.Session.IsSecure || !_settings.UseTls))
+        || _settings.OtherServers.Any(s => s.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && s.Port == connection.Settings.Port
+            && (connection.Session.IsSecure || !s.UseTls));
 
     private void AskedToJoin(Connection connection, string names)
     {

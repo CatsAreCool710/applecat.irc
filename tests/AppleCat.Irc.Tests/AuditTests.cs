@@ -789,6 +789,48 @@ public sealed class AuditTests
         await server.Expect("NICK ann");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changing_the_port_keeps_channels_but_new_ones_wait_for_the_new_port(bool duringGreeting)
+    {
+        var settings = Pretend.Settings("#saved") with { Pace = SendPace.None };
+        await using var p = new Pretend(settings);
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #saved");
+        await p.Network.JoinAsync("#mine");
+        await server.Expect("JOIN #mine");
+        server.Send(":me!u@h JOIN #mine");
+        await p.Next<JoinedEvent>();
+        if (duringGreeting)
+        {
+            server.Hang();
+            await p.Next<DisconnectedEvent>();
+            await p.Pass(7);
+            server = await p.Accept();
+            await server.Expect("USER");
+        }
+
+        p.Network.UpdateSettings(settings with { Port = 7000, Channels = [new("#saved"), new("#new")] });
+        if (duringGreeting)
+        {
+            server.Send(":s CAP * LS :", ":s 001 me :Welcome", ":s 376 me :End");
+            Assert.Equal("JOIN #saved,#mine", await server.Expect("JOIN"));
+        }
+
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        await server.Expect("TIME");
+        Assert.DoesNotContain(server.Transcript, l => l.Contains("#new", StringComparison.Ordinal));
+
+        server.Hang();
+        var lost = await p.Next<DisconnectedEvent>();
+        await p.Pass(lost.RetryIn!.Value.TotalSeconds + 1);
+        server = await p.Arrive();
+        Assert.Equal(7000, server.Options.Port);
+        Assert.Equal("JOIN #saved,#mine,#new", await server.Expect("JOIN"));
+    }
+
     [Fact]
     public async Task What_was_meant_for_another_server_does_not_go_to_this_one()
     {

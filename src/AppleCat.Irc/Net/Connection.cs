@@ -96,6 +96,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>The settings it was opened with, with the server that was chosen.</summary>
     public required NetworkSettings Settings { get; init; }
 
+    /// <summary>Includes channels joined by hand before this attempt, even if the settings change during it.</summary>
+    public required IReadOnlyList<ChannelToJoin> ChannelsAtOpen { get; init; }
+
     /// <summary>The channels of the settings were joined, so new ones have to be joined at once.</summary>
     public bool HasJoined { get; set; }
 
