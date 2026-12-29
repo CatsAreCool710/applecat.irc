@@ -220,6 +220,12 @@ internal sealed partial class IrcSession
             // Logged in already, on servers that allow it only once. Before being let in it proves nothing.
             case "907" when IsRegistered && _login is not null:
                 _login = null;
+                if (_loginAsked is not null && !string.Equals(_account, _details?.Account, StringComparison.OrdinalIgnoreCase))
+                {
+                    LoginFailed(LoginFailure.Refused, message.Last, time);
+                    break;
+                }
+
                 _loginSettled = true;
                 Raise(new ServerReplyEvent(ReplySeverity.Info, code, [], message.Last), time);
                 AnswerLogin();

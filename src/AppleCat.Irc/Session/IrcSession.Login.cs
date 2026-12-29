@@ -108,8 +108,8 @@ internal sealed partial class IrcSession
     /// <summary>The account that the server named while logging in.</summary>
     private string? _loggedInAs;
 
-    /// <summary>The request to log in that is being answered, and when it was made.</summary>
-    private (long Id, long At)? _loginAsked;
+    /// <summary>The request being answered and the account to go back to if it fails.</summary>
+    private (long Id, long At, LoginDetails? Previous)? _loginAsked;
     private string _challenge = "";
     private string _wantedNick;
     private int _nickTries;
@@ -613,7 +613,7 @@ internal sealed partial class IrcSession
         }
 
         var id = ++_lastQuestionId;
-        _loginAsked = (id, _options.Clock.GetTimestamp());
+        _loginAsked = (id, _options.Clock.GetTimestamp(), _details);
         _details = details;
         _loginSettled = false;
         _loggedInAs = null;
@@ -635,6 +635,11 @@ internal sealed partial class IrcSession
     {
         if (_loginAsked is { } asked)
         {
+            if (code is not null)
+            {
+                _details = asked.Previous;
+            }
+
             _loginAsked = null;
             _effects.Add(new AnswerEffect(asked.Id, [], IsEnd: true, code, detail));
         }

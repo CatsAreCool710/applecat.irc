@@ -64,6 +64,42 @@ public class LaterLoginTests
         Assert.Equal("other", t.One<OwnAccountChangedEvent>().Account);
     }
 
+    [Theory]
+    [InlineData("alice", false)]
+    [InlineData("ACC", true)]
+    public void Already_logged_in_only_answers_a_request_for_the_same_account(string current, bool same)
+    {
+        var t = Tester.Ready();
+        t.Server(":s CAP me NEW :sasl=PLAIN", $":s 900 me me!u@h {current} :Logged in");
+        t.Clear();
+        t.Do(t.Session.LogIn(Details).Effects);
+        t.Server(":s CAP me ACK :sasl", ":s 907 me :Already");
+        Assert.Equal(current, t.Session.Account);
+        Assert.Equal(same ? null : "LOGIN_FAILED", Answer(t).Code);
+        if (!same)
+        {
+            Assert.Equal(LoginFailure.Refused, t.One<LoginFailedEvent>().Failure);
+            t.Clear();
+            t.Server(":s 901 me me!u@h :Logged out", ":s CAP me DEL :sasl", ":s CAP me NEW :sasl=PLAIN");
+            Assert.DoesNotContain("CAP REQ sasl", t.Sent);
+        }
+    }
+
+    [Fact]
+    public void An_unsuccessful_change_of_account_leaves_the_previous_choice()
+    {
+        var t = Asked();
+        t.Server(":s CAP me ACK :sasl", ":s 900 me me!u@h acc :Logged in", ":s 903 me :Done");
+        t.Clear();
+        t.Do(t.Session.LogIn(new LoginDetails { Account = "other" }).Effects);
+        Assert.Equal("LOGIN_FAILED", Answer(t).Code);
+        t.Clear();
+        t.Server(":s 901 me me!u@h :Logged out", ":s CAP me DEL :sasl", ":s CAP me NEW :sasl=PLAIN", ":s CAP me ACK :sasl");
+        Assert.Contains("AUTHENTICATE PLAIN", t.Sent);
+        t.Server(":s 903 me :Done");
+        Assert.Equal("acc", t.Session.Account);
+    }
+
     [Fact]
     public void Says_when_it_is_refused_and_can_be_tried_again()
     {
