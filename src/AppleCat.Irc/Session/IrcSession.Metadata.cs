@@ -58,7 +58,7 @@ internal sealed partial class IrcSession
     private void FollowMetadata()
     {
         ImmutableArray<string> keys = [.. _options.MetadataKeys.Where(k => KeepsProfiles || k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase))];
-        if (Has(Metadata) && !keys.IsEmpty)
+        if (Has(Metadata) && Has("batch") && !keys.IsEmpty)
         {
             _followed.UnionWith(keys);
             Send(SendPriority.Automatic, "METADATA", ["*", "SUB", .. keys]);
@@ -77,7 +77,7 @@ internal sealed partial class IrcSession
     private void SyncLater(string target, string wait)
     {
         var canBeSent = target.Length > 0 && target[0] != ':' && target.All(c => c > ' ');
-        if (canBeSent && (_syncLater.Count < MostSyncsWaiting || _syncLater.ContainsKey(target)))
+        if (Has(Metadata) && Has("batch") && canBeSent && (_syncLater.Count < MostSyncsWaiting || _syncLater.ContainsKey(target)))
         {
             var isNumber = int.TryParse(wait, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds);
             _syncLater[target] = (_options.Clock.GetTimestamp(), isNumber ? TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 3600)) : SyncAfter);

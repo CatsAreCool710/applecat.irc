@@ -33,7 +33,7 @@ public sealed class BouncerAndDraftTests
     [Theory]
     [InlineData("znc.in/self-message batch echo-message", BouncerKind.Znc)]
     [InlineData("soju.im/bouncer-networks draft/chathistory labeled-response", BouncerKind.Soju)]
-    [InlineData("znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush", BouncerKind.None)]
+    [InlineData("batch znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush", BouncerKind.None)]
     [InlineData("batch sasl=PLAIN", BouncerKind.None)]
     public void Tells_bouncers_from_servers(string capabilities, BouncerKind kind)
     {
@@ -80,6 +80,58 @@ public sealed class BouncerAndDraftTests
         Assert.Contains("CAP REQ :batch draft/metadata-2 no-implicit-names", t.Sent);
         t.Server(":s CAP * ACK :batch draft/metadata-2 no-implicit-names");
         Assert.False(t.Session.KeepsProfiles);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("batch ")]
+    public void Leaves_other_playback_available_when_batches_are_missing_or_unwanted(string offer)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["batch"] }));
+        t.Server(":s CAP * LS :" + offer + "znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush");
+        Assert.Equal(BouncerKind.None, t.Session.Bouncer);
+        Assert.Equal("CAP REQ :znc.in/self-message znc.in/playback", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Skips_everything_that_needs_batches_if_they_are_turned_off()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["batch"] }));
+        t.Server(":s CAP * LS :batch draft/chathistory draft/event-playback soju.im/search draft/multiline labeled-response draft/metadata-2 server-time");
+        Assert.Equal("CAP REQ server-time", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("DEL :batch")]
+    [InlineData("ACK :-batch")]
+    public void Stops_asking_for_history_when_batches_go_away(string change)
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/chathistory");
+        Assert.Contains("CAP REQ :batch draft/chathistory", t.Sent);
+        t.Server(":s CAP * ACK :batch draft/chathistory", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        t.Server(":s CAP me " + change, ":s CAP me " + change);
+        Assert.Equal(["CAP REQ -draft/chathistory"], t.Sent);
+        t.Server(":s CAP me ACK :-draft/chathistory");
+        Assert.False(t.Session.Has("draft/chathistory"));
+    }
+
+    [Theory]
+    [InlineData("ACK")]
+    [InlineData("NAK")]
+    public void Tries_batches_first_if_the_server_refuses_the_whole_request(string answer)
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/chathistory znc.in/playback");
+        t.Clear();
+        t.Server(":s CAP * NAK :batch draft/chathistory");
+        Assert.Equal(["CAP REQ batch"], t.Sent);
+        t.Server($":s CAP * {answer} :batch");
+        var wanted = answer == "ACK" ? "draft/chathistory" : "znc.in/playback";
+        Assert.Equal("CAP REQ " + wanted, t.Sent[^1]);
+        t.Server(":s CAP * ACK :" + wanted);
+        Assert.Single(t.Sent, "CAP END");
     }
 
     [Theory]

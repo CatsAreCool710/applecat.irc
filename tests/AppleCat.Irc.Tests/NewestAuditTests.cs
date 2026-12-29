@@ -136,7 +136,7 @@ public sealed class NewestAuditTests
         Tester Following(string offered, string enabled)
         {
             var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", IsSecure = true, MetadataKeys = ["soju.im/muted", "display-name", "bio"] }));
-            return t.Server($":s CAP * LS :{offered}", $":s CAP * ACK :{enabled}", ":s 001 me :Hi", ":s 376 me :End");
+            return t.Server($":s CAP * LS :batch {offered}", $":s CAP * ACK :batch {enabled}", ":s 001 me :Hi", ":s 376 me :End");
         }
 
         var soju = Following("draft/metadata-2=before-connect,max-keys=0,max-value-bytes=1 soju.im/bouncer-networks", "draft/metadata-2 soju.im/bouncer-networks");

@@ -21,6 +21,7 @@ using System.Security.Cryptography;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace AppleCat.Irc.Tests;
@@ -171,6 +172,54 @@ public sealed class Ircv3GapTests
         t.Server("AUTHENTICATE " + Convert.ToBase64String(challenge));
         var signed = Convert.FromBase64String(Assert.Single(t.Sent)["AUTHENTICATE ".Length..]);
         Assert.True(key.VerifyHash(challenge, signed, DSASignatureFormat.Rfc3279DerSequence));
+    }
+
+    [Theory]
+    [InlineData("DEL :draft/metadata-2")]
+    [InlineData("ACK :-draft/metadata-2")]
+    [InlineData("DEL :batch")]
+    public void Follows_details_only_while_the_server_keeps_telling_them(string change)
+    {
+        var clock = new FakeTimeProvider();
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", Clock = clock, MetadataKeys = ["display-name"] }));
+        t.Server(":s CAP * LS :batch", ":s CAP * ACK :batch", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        t.Server(":s CAP me NEW :draft/metadata-2", ":s CAP me ACK :draft/metadata-2");
+        Assert.Single(t.Sent, "METADATA * SUB display-name");
+        t.Clear();
+        t.Server(":s 774 me #a 4", ":s CAP me " + change, ":s 774 me #b 2", ":s FAIL METADATA KEY_INVALID display-name :Unknown");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        t.Do(t.Session.Tick());
+        t.One<ServerReplyEvent>();
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void Follows_details_when_batches_arrive_later()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", MetadataKeys = ["display-name"] }));
+        t.Server(":s CAP * LS :draft/metadata-2", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.DoesNotContain("CAP REQ draft/metadata-2", t.Sent);
+        t.Server(":s CAP me NEW :batch", ":s CAP me ACK :batch draft/metadata-2");
+        Assert.Single(t.Sent, "METADATA * SUB display-name");
+    }
+
+    [Theory]
+    [InlineData("away-notify")]
+    [InlineData("account-notify")]
+    [InlineData("away-notify account-notify")]
+    public void Asks_about_every_joined_channel_when_notifications_come_later(string names)
+    {
+        var t = Tester.Ready();
+        foreach (var channel in new[] { "#a", "#b" })
+        {
+            t.Server($":me!u@h JOIN {channel}", $":s 353 me = {channel} :me ann", $":s 366 me {channel} :End");
+        }
+
+        t.Clear();
+        t.Server(":s CAP me NEW :" + names, ":s CAP me ACK :" + names);
+        Assert.Single(t.Sent, "WHO #a");
+        Assert.Single(t.Sent, "WHO #b");
     }
 
     [Fact]

@@ -210,19 +210,21 @@ internal sealed partial class IrcSession
                     }
                 }
 
+                CheckBatches();
                 RaiseCapabilities(time);
                 break;
 
             case "ACK":
+                var started = new List<string>();
                 foreach (var name in names)
                 {
                     if (name.StartsWith('-'))
                     {
                         _enabled.Remove(name[1..]);
                     }
-                    else if (_requests.Exists(r => r.Contains(name, StringComparer.OrdinalIgnoreCase)))
+                    else if (_requests.Exists(r => r.Contains(name, StringComparer.OrdinalIgnoreCase)) && _enabled.Add(name))
                     {
-                        _enabled.Add(name);
+                        started.Add(name);
                     }
 
                     foreach (var request in _requests)
@@ -232,7 +234,26 @@ internal sealed partial class IrcSession
                 }
 
                 _requests.RemoveAll(r => r.Count == 0);
+                CheckBatches();
                 RaiseCapabilities(time);
+                if (started.Contains("batch"))
+                {
+                    Request();
+                }
+
+                if (IsReady && (started.Contains(Metadata) || started.Contains("batch")))
+                {
+                    FollowMetadata();
+                }
+
+                if (IsReady && (started.Contains("away-notify") || started.Contains("account-notify")))
+                {
+                    foreach (var channel in _channels.Values)
+                    {
+                        AskWho(channel);
+                    }
+                }
+
                 if (names.Contains(EarlyRules) && !IsRegistered)
                 {
                     SendNow("ISUPPORT");
@@ -344,6 +365,26 @@ internal sealed partial class IrcSession
         }
     }
 
+    private static bool NeedsBatch(string name) =>
+        name is "draft/chathistory" or "draft/event-playback" or Found or Multiline or "labeled-response" or Metadata;
+
+    private bool AskingFor(string name) => _requests.Exists(r => r.Contains(name));
+
+    private void CheckBatches()
+    {
+        if (!Has("batch") || !Has(Metadata))
+        {
+            _syncLater.Clear();
+            _followed.Clear();
+        }
+
+        // With history on, the server leaves it to us to ask for missed messages.
+        if (!Has("batch") && Has("draft/chathistory") && !AskingFor("-draft/chathistory"))
+        {
+            Ask(["-draft/chathistory"]);
+        }
+    }
+
     private void Request()
     {
         if (_isEnding)
@@ -383,13 +424,17 @@ internal sealed partial class IrcSession
             wanted.Add(noList);
         }
 
-        if (_offered.ContainsKey("draft/chathistory"))
+        wanted.RemoveAll(c => _turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)) || AskingFor(c));
+        if (!Has("batch") && !wanted.Contains("batch"))
+        {
+            wanted.RemoveAll(NeedsBatch);
+        }
+
+        if (wanted.Contains("draft/chathistory") || Has("draft/chathistory") || AskingFor("draft/chathistory"))
         {
             // Ergo has both, and this way of doing it is the poorer one.
             wanted.RemoveAll(c => c.StartsWith("znc.in/", StringComparison.Ordinal));
         }
-
-        wanted.RemoveAll(c => _turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)) || _requests.Any(r => r.Contains(c)));
 
         // Short enough for any server's line, with room for its answer's longer start.
         List<string> request = [];
@@ -431,13 +476,21 @@ internal sealed partial class IrcSession
         {
             foreach (var name in request)
             {
-                Ask([name]);
+                // Wait for the answer about batches before trying what needs them.
+                if (Has("batch") || !NeedsBatch(name))
+                {
+                    Ask([name]);
+                }
             }
         }
         else if (!request[0].StartsWith('-'))
         {
             _offered.Remove(request[0]);
             _refused.Add(request[0]);
+            if (request[0] is "batch" or "draft/chathistory")
+            {
+                Request();
+            }
         }
     }
 
