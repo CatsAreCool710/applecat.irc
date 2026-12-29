@@ -170,15 +170,29 @@ public sealed class AuditTests
     [Fact]
     public async Task Channels_that_need_an_account_are_not_kept_without_end()
     {
-        await using var p = new Pretend(Pretend.Settings("#a"));
+        var settings = Pretend.Settings() with { Pace = SendPace.None };
+        await using var p = new Pretend(settings);
         p.Network.Connect();
         var server = await p.Arrive();
-        await server.Expect("JOIN #a");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        for (var i = 0; i < 1500; i++)
+        {
+            await p.Network.JoinAsync($"#x{i}").WaitAsync(limit.Token);
+        }
+
+        await server.Expect("JOIN #x1499");
+        var sent = server.Transcript.Count;
         server.Send([.. Enumerable.Range(0, 1500).Select(i => $":s 477 me #x{i} :Log in")]);
         server.Send(":s 900 me me!u@h acc :You are now logged in");
         await p.Next<OwnAccountChangedEvent>();
-        await p.Settle();
-        Assert.DoesNotContain(server.Transcript, l => l.Contains("#x1400", StringComparison.Ordinal));
+
+        // Another automatic join goes at the end of the same queue.
+        p.Network.UpdateSettings(settings with { Channels = [new("#last")] });
+        await server.Expect("JOIN #last");
+        var again = server.Transcript.Skip(sent).Where(l => l.StartsWith("JOIN #x", StringComparison.Ordinal)).SelectMany(l => l[5..].Split(',')).ToList();
+        Assert.Equal(1000, again.Count);
+        Assert.Contains("#x999", again);
+        Assert.DoesNotContain("#x1000", again);
     }
 
     [Theory]

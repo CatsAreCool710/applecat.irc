@@ -438,13 +438,12 @@ public sealed class IrcNetwork : IAsyncDisposable
         return WithConnection(connection =>
         {
             CheckLength(connection, message);
-            _leaving.RemoveAll(c => SameName(c, channel));
             if (key is not null)
             {
                 KeepKey(channel, key);
             }
 
-            connection.Asked.Add(channel);
+            AskedToJoin(connection, channel);
             Enqueue(connection, message, SendPriority.User, null);
             return true;
         });
@@ -459,6 +458,11 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         _wanted.RemoveAll(c => SameName(c.Name, channel));
         DropRetry(_connection, channel);
+        if (_connection is { } connection && connection.Asked.Exists(c => SameName(c, channel))
+            && !connection.Unwanted.Exists(c => SameName(c, channel)) && connection.Session.Snapshot(channel) is null)
+        {
+            connection.Unwanted.Add(channel);
+        }
     });
 
     /// <summary>Changes our nick. It is also the one to get back whenever it was taken.</summary>
@@ -492,8 +496,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                     Array.ForEach(left, c => DropRetry(connection, c));
                     break;
                 case "JOIN":
-                    var names = message[0].Split(',');
-                    _leaving.RemoveAll(c => names.Any(n => SameName(n, c)));
+                    AskedToJoin(connection, message[0]);
                     break;
             }
 
@@ -1668,8 +1671,15 @@ public sealed class IrcNetwork : IAsyncDisposable
 
                     break;
                 case RaiseEffect raise:
-                    Raise(raise.Event);
-                    Notice(connection, raise.Event);
+                    var happened = raise.Event;
+                    if (happened is JoinedEvent { IsSelf: true, IsHistory: false } joined
+                        && connection.Unwanted.RemoveAll(c => SameName(c, joined.Channel)) > 0)
+                    {
+                        happened = joined with { IsUnwanted = true };
+                    }
+
+                    Raise(happened);
+                    Notice(connection, happened);
                     break;
                 case StaySecureEffect promise when connection.IsVouchedFor:
                     _promises.Keep(connection.Host, promise.Duration <= TimeSpan.Zero ? null
@@ -1749,6 +1759,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             case ReadyEvent:
                 Arrive(connection);
                 break;
+            case JoinedEvent { IsUnwanted: true } unwanted:
+                Enqueue(connection, new IrcMessage("PART", unwanted.Channel), SendPriority.Automatic, null);
+                break;
             case ChannelRenamedEvent or JoinedEvent or ChannelKeyChangedEvent or PartedEvent or KickedEvent when !IsSameNetwork(connection):
                 // The settings are for another network by now, and this isn't about it.
                 break;
@@ -1764,9 +1777,15 @@ public sealed class IrcNetwork : IAsyncDisposable
             case ChannelKeyChangedEvent changed:
                 Rekey(changed.Channel, changed.Key);
                 break;
+            case ChannelForwardedEvent forwarded:
+                connection.Asked.RemoveAll(a => SameName(a, forwarded.Channel));
+                connection.Unwanted.RemoveAll(c => SameName(c, forwarded.Channel));
+                break;
             case JoinFailedEvent failed:
-                connection.Asked.RemoveAll(a => SameName(a, failed.Channel));
-                if (failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount && !_leaving.Exists(c => SameName(c, failed.Channel)))
+                var asked = connection.Asked.RemoveAll(a => SameName(a, failed.Channel)) > 0;
+                var closed = connection.Unwanted.RemoveAll(c => SameName(c, failed.Channel)) > 0;
+                if (asked && !closed && failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount
+                    && !_leaving.Exists(c => SameName(c, failed.Channel)))
                 {
                     // It may be only that we aren't logged in yet.
                     connection.NeedAccount.TryAdd(failed.Channel, false);
@@ -1976,6 +1995,19 @@ public sealed class IrcNetwork : IAsyncDisposable
         (_settings.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !_settings.UseTls))
         || _settings.OtherServers.Any(s => s.Host.Equals(connection.Host, StringComparison.OrdinalIgnoreCase) && (connection.Session.IsSecure || !s.UseTls));
 
+    private void AskedToJoin(Connection connection, string names)
+    {
+        foreach (var name in names.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            _leaving.RemoveAll(c => SameName(c, name));
+            connection.Unwanted.RemoveAll(c => SameName(c, name));
+            if (!connection.Asked.Exists(c => SameName(c, name)))
+            {
+                connection.Asked.Add(name);
+            }
+        }
+    }
+
     private void Join(Connection connection, IEnumerable<ChannelToJoin> channels)
     {
         // Keys go by position, so channels with one have to come first.
@@ -1993,7 +2025,6 @@ public sealed class IrcNetwork : IAsyncDisposable
         });
         var encoding = EncodingOf(connection);
         var most = Math.Clamp(connection.Session.Rules.TargetLimit("JOIN") ?? 10, 1, 10);
-        ordered.ForEach(c => connection.Asked.Add(c.Name));
         while (ordered.Count > 0)
         {
             var count = 0;
@@ -2017,6 +2048,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 Enqueue(connection, keys.Length > 0 ? new IrcMessage("JOIN", names, keys) : new IrcMessage("JOIN", names),
                     SendPriority.Automatic, null);
+                AskedToJoin(connection, names);
             }
             catch (FormatException e)
             {

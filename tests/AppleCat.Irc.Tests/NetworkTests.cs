@@ -223,6 +223,83 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
 public sealed class NetworkTests
 {
     [Fact]
+    public async Task A_channel_closed_before_its_refusal_stays_closed_after_login()
+    {
+        await using var p = new Pretend(Pretend.Settings("#Cats[1]", "#dogs") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        p.Network.Forget("#cats{1}");
+        await p.Network.GetChannelAsync("#none");
+        server.Send(":s 477 me #Cats[1] :Log in", ":s 477 me #dogs :Log in", ":s 900 me me!u@h acc :In");
+        Assert.Equal("JOIN #dogs", await server.Expect("JOIN"));
+    }
+
+    [Fact]
+    public async Task Leaves_a_channel_that_was_closed_while_joining_it()
+    {
+        await using var p = new Pretend(Pretend.Settings("#keep") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #keep");
+        await p.Network.JoinAsync("#a");
+        await server.Expect("JOIN #a");
+        p.Network.Forget("#A");
+        await p.Network.GetChannelAsync("#none");
+        server.Send(":me!u@h JOIN #a");
+        Assert.True((await p.Next<JoinedEvent>()).IsUnwanted);
+        Assert.Equal("PART #a", await server.Expect("PART"));
+
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #keep", await server.Expect("JOIN"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Can_ask_again_for_a_channel_closed_while_joining(bool raw)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.JoinAsync("#a");
+        p.Network.Forget("#a");
+        if (raw)
+        {
+            await p.Network.SendAsync(new IrcMessage("JOIN", "#A,#b"));
+        }
+        else
+        {
+            await p.Network.JoinAsync("#A");
+        }
+
+        await server.Expect("JOIN #A");
+        server.Send(":me!u@h JOIN #a");
+        Assert.False((await p.Next<JoinedEvent>()).IsUnwanted);
+    }
+
+    [Fact]
+    public async Task Only_retries_channels_that_were_asked_for()
+    {
+        await using var p = new Pretend(Pretend.Settings("#saved") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #saved");
+        await p.Network.JoinAsync("#a,#b");
+        await p.Network.SendAsync(new IrcMessage("JOIN", "#c,#d"));
+        await p.Network.JoinAsync("#from");
+        await p.Network.SendAsync(new IrcMessage("MODE", "#other"));
+        await server.Expect("MODE #other");
+        server.Send(":s 470 me #from #to :Forwarded");
+        server.Send([.. new[] { "#other", "#from", "#saved", "#a", "#b", "#c", "#d" }.Select(c => $":s 477 me {c} :Log in")]);
+        server.Send(":s 900 me me!u@h acc :In");
+        Assert.Equal("JOIN #saved,#a,#b,#c,#d", await server.Expect("JOIN"));
+    }
+
+    [Fact]
     public async Task Connects_and_joins_its_channels_together()
     {
         await using var p = new Pretend(new NetworkSettings

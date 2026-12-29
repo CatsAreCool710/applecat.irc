@@ -250,6 +250,9 @@ public sealed record CtcpReplyEvent(IrcSource Sender, string Command, string Arg
 /// <summary>Someone joined a channel.</summary>
 public sealed record JoinedEvent(string Channel, UserInfo User, bool IsSelf) : IrcEvent
 {
+    /// <summary>We closed this channel before the server let us in, and are leaving it again.</summary>
+    public bool IsUnwanted { get; init; }
+
     /// <summary>They never really left: servers that had lost each other are together again.</summary>
     public bool IsNetjoin { get; init; }
 }

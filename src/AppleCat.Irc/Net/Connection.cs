@@ -105,6 +105,9 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>Channels we asked to be let into, until we are out of them again.</summary>
     public List<string> Asked { get; } = [];
 
+    /// <summary>Channels closed while we were waiting to be let in.</summary>
+    public List<string> Unwanted { get; } = [];
+
     /// <summary>When writing failed, and why. The server may still say goodbye.</summary>
     public long? BrokenAt { get; set; }
 
