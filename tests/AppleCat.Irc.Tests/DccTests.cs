@@ -19,6 +19,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using AppleCat.Irc.Dcc;
+using AppleCat.Irc.Text;
 
 namespace AppleCat.Irc.Tests;
 
@@ -149,6 +150,37 @@ public sealed class DccTests
         Assert.Equal(("waves", true), await ann.ReadAsync(Stop));
         await bob.DisposeAsync();
         Assert.Null(await ann.ReadAsync(Stop));
+    }
+
+    [Fact]
+    public async Task Direct_chat_reads_old_text_and_utf8_in_the_same_conversation()
+    {
+        var input = new MemoryStream([.. "caf"u8, 0xE9, .. "\ncafé\n@Andr"u8, 0xE9, .. " hi\n"u8]);
+        await using var chat = new DccChat(input, fallback: TextEncodings.Western);
+        Assert.Equal(("café", false), await chat.ReadAsync(Stop));
+        Assert.Equal(("café", false), await chat.ReadAsync(Stop));
+        Assert.Equal(("@André hi", false), await chat.ReadAsync(Stop));
+        Assert.Null(await chat.ReadAsync(Stop));
+    }
+
+    [Fact]
+    public async Task Direct_chat_sends_text_and_actions_in_the_chosen_encoding()
+    {
+        var output = new MemoryStream();
+        await using var chat = new DccChat(output, sending: TextEncodings.Western);
+        await chat.SayAsync("café", false, Stop);
+        await chat.SayAsync("café", true, Stop);
+        Assert.Equal<byte>([.. "caf"u8, 0xE9, .. "\n\u0001ACTION caf"u8, 0xE9, 1, 10], output.ToArray());
+    }
+
+    [Fact]
+    public async Task A_symbol_in_an_old_encoding_does_not_start_a_line_in_a_direct_chat()
+    {
+        var output = new MemoryStream();
+        var old = System.Text.CodePagesEncodingProvider.Instance.GetEncoding("koi8-r")!;
+        await using var chat = new DccChat(output, sending: old);
+        await chat.SayAsync("one\u25D9two\r\nthree", false, Stop);
+        Assert.Equal("one?two\nthree\n"u8.ToArray(), output.ToArray());
     }
 
     [Fact]
