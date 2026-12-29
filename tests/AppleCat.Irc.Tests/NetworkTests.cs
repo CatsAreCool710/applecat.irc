@@ -281,6 +281,57 @@ public sealed class NetworkTests
         Assert.False((await p.Next<JoinedEvent>()).IsUnwanted);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closing_a_channel_also_cancels_a_forward_to_another_unless_wanted(bool wanted)
+    {
+        await using var p = new Pretend(Pretend.Settings("#keep") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #keep");
+        await p.Network.JoinAsync("#from");
+        await server.Expect("JOIN #from");
+        p.Network.Forget("#from");
+        if (wanted)
+        {
+            await p.Network.JoinAsync("#to");
+            await server.Expect("JOIN #to");
+        }
+
+        await p.Network.GetChannelAsync("#none");
+        server.Send(":s 470 me #FROM #to :Forwarded", ":me!u@h JOIN #to");
+        Assert.Equal(!wanted, (await p.Next<JoinedEvent>()).IsUnwanted);
+        if (!wanted)
+        {
+            Assert.Equal("PART #to", await server.Expect("PART"));
+        }
+
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal(wanted ? "JOIN #keep,#to" : "JOIN #keep", await server.Expect("JOIN"));
+    }
+
+    [Fact]
+    public async Task Adding_a_channel_back_to_settings_keeps_its_pending_join()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.JoinAsync("#a");
+        await server.Expect("JOIN #a");
+        p.Network.Forget("#a");
+        p.Network.UpdateSettings(Pretend.Settings("#A") with { Pace = SendPace.None });
+        await p.Network.GetChannelAsync("#none");
+        server.Send(":me!u@h JOIN #a");
+        Assert.False((await p.Next<JoinedEvent>()).IsUnwanted);
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        await server.Expect("TIME");
+        Assert.Single(server.Transcript, l => l.StartsWith("JOIN ", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Only_retries_channels_that_were_asked_for()
     {

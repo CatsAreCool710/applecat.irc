@@ -380,9 +380,13 @@ public sealed class IrcNetwork : IAsyncDisposable
 
             added.ForEach(Want);
             _connection?.Session.DoWithout(settings.UnwantedCapabilities);
-            if (_connection is { HasJoined: true, QuitAt: null } connection && !connection.Session.IsBouncer && IsStillFor(connection))
+            if (_connection is { QuitAt: null } connection && IsStillFor(connection))
             {
-                Join(connection, added.Where(c => connection.Session.Snapshot(c.Name) is null && !connection.Asked.Any(a => SameName(a, c.Name))));
+                connection.Unwanted.RemoveAll(c => added.Exists(a => SameName(a.Name, c)));
+                if (connection.HasJoined && !connection.Session.IsBouncer)
+                {
+                    Join(connection, added.Where(c => connection.Session.Snapshot(c.Name) is null && !connection.Asked.Any(a => SameName(a, c.Name))));
+                }
             }
 
             if (_retryIn is not null && !settings.ReconnectsAutomatically)
@@ -1800,7 +1804,13 @@ public sealed class IrcNetwork : IAsyncDisposable
                 break;
             case ChannelForwardedEvent forwarded:
                 connection.Asked.RemoveAll(a => SameName(a, forwarded.Channel));
-                connection.Unwanted.RemoveAll(c => SameName(c, forwarded.Channel));
+                if (connection.Unwanted.RemoveAll(c => SameName(c, forwarded.Channel)) > 0
+                    && !_wanted.Exists(c => SameName(c.Name, forwarded.To)) && !connection.Asked.Exists(c => SameName(c, forwarded.To))
+                    && !connection.Unwanted.Exists(c => SameName(c, forwarded.To)) && connection.Session.Snapshot(forwarded.To) is null)
+                {
+                    connection.Unwanted.Add(forwarded.To);
+                }
+
                 break;
             case ServerReplyEvent { Code: "442" or "403", Context: [var channel, ..] }:
                 _leaving.RemoveAll(c => SameName(c, channel));
