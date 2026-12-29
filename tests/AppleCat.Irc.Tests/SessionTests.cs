@@ -489,6 +489,109 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void An_unfinished_list_of_conversations_is_not_an_empty_answer()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskConversations(t.Session.Now.AddDays(-1), t.Session.Now, 100).Effects);
+        t.Server(":s BATCH +t draft/chathistory-targets");
+        t.Clock.Advance(TimeSpan.FromSeconds(31));
+        t.Do(t.Session.Tick());
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        t.Server("@batch=t :s CHATHISTORY TARGETS ann 2026-12-26T11:00:00Z", ":s BATCH -t", ":s CHATHISTORY TARGETS bob 2026-12-26T11:00:00Z");
+        Assert.Empty(t.Events);
+        Assert.Single(t.Others);
+    }
+
+    [Fact]
+    public void A_late_list_of_conversations_does_not_fill_the_server_buffer()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Server(":s BATCH +t draft/chathistory-targets", "@batch=t :s CHATHISTORY TARGETS ann 2026-12-26T11:00:00Z", ":s BATCH -t");
+        Assert.Empty(t.Events);
+    }
+
+    [Theory]
+    [InlineData("time")]
+    [InlineData("name")]
+    [InlineData("room")]
+    [InlineData("size")]
+    public void An_unfinished_page_is_shown_but_does_not_count_as_a_page(string why)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server(":s BATCH +a chathistory #a", "@batch=a :ann!u@h PRIVMSG #a :old");
+        switch (why)
+        {
+            case "time":
+                t.Clock.Advance(TimeSpan.FromSeconds(31));
+                t.Do(t.Session.Tick());
+                break;
+            case "name": t.Server(":s BATCH +a chathistory #a"); break;
+            case "room":
+                for (var i = 0; i < 200; i++)
+                {
+                    t.Server($":s BATCH +x{i} chathistory #b");
+                }
+
+                break;
+            case "size":
+                var line = "@batch=a :s NOTICE #a :" + new string('a', 512);
+                for (var i = 0; i < 10_000; i++)
+                {
+                    t.Server(line);
+                }
+
+                break;
+        }
+
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        Assert.Empty(answer.Events);
+        var first = Assert.IsType<MessageEvent>(t.Events[0]);
+        Assert.True(first.IsHistory);
+        Assert.Equal("old", first.Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_page_that_keeps_coming_can_take_more_than_a_minute(bool inside)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        if (inside)
+        {
+            t.Server("@label=q1 :s BATCH +l labeled-response");
+            t.Clock.Advance(TimeSpan.FromSeconds(20));
+            t.Server("@batch=l :s BATCH +a chathistory #a");
+        }
+        else
+        {
+            t.Server(":s BATCH +a chathistory #a");
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(20));
+            t.Do(t.Session.Tick());
+            Assert.Empty(t.Others);
+            t.Server($"@batch=a :ann!u@h PRIVMSG #a :line {i}");
+        }
+
+        t.Clock.Advance(TimeSpan.FromSeconds(10));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Others);
+        t.Server(inside ? "@batch=l :s BATCH -a" : ":s BATCH -a", inside ? ":s BATCH -l" : "");
+        var page = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Null(page.Code);
+        Assert.Equal(4, page.Events.Length);
+        Assert.Empty(t.Events);
+    }
+
+    [Fact]
     public void Gathers_whois_into_one_answer()
     {
         var t = Tester.Ready();

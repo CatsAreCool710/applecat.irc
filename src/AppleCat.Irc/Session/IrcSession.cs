@@ -283,8 +283,8 @@ internal sealed partial class IrcSession
             case "PERSISTENCE":
                 Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), message[2].Equals("ON", StringComparison.OrdinalIgnoreCase)), time);
                 break;
-            case "CHATHISTORY" when _gathering is not null && message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
-                if (DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
+            case "CHATHISTORY" when message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
+                if (_gathering is not null && DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
                 {
                     Raise(new ConversationFoundEvent(message[1]), last);
                 }
@@ -382,7 +382,7 @@ internal sealed partial class IrcSession
 
         public string? Label { get; } = opening.Tags.GetValueOrDefault("label");
 
-        public long StartedAt { get; } = startedAt;
+        public long LastLineAt { get; set; } = startedAt;
 
         /// <summary>Counts up, since several can start at the same moment.</summary>
         public long Order { get; } = order;
@@ -453,15 +453,15 @@ internal sealed partial class IrcSession
                 return true;
             }
 
-            if (_batches.Remove(name[1..], out var same) && same.Parent is null)
+            if (_batches.Remove(name[1..], out var same))
             {
-                Release(same);
+                Release(same.Outermost, hasEnded: false);
             }
 
             while (_batches.Count >= MostOpenBatches)
             {
                 var (oldest, open) = _batches.MinBy(b => b.Value.Order);
-                Release(open.Outermost);
+                Release(open.Outermost, hasEnded: false);
                 _batches.Remove(oldest);
             }
 
@@ -472,9 +472,16 @@ internal sealed partial class IrcSession
                 Keep(parent, batch);
             }
         }
-        else if (name.StartsWith('-') && _batches.Remove(name[1..], out var ended) && ended.Parent is null)
+        else if (name.StartsWith('-') && _batches.Remove(name[1..], out var ended))
         {
-            Release(ended);
+            if (ended.Parent is null)
+            {
+                Release(ended, hasEnded: true);
+            }
+            else
+            {
+                ended.Outermost.LastLineAt = _options.Clock.GetTimestamp();
+            }
         }
 
         return true;
@@ -482,13 +489,14 @@ internal sealed partial class IrcSession
 
     private void Keep(OpenBatch batch, object item)
     {
+        batch.Outermost.LastLineAt = _options.Clock.GetTimestamp();
         batch.Items.Add(item);
         _batchedLines += Weight(item);
         if (_batchedLines > MostBatchedLines)
         {
             foreach (var open in _batches.Values.ToList())
             {
-                Release(open.Outermost);
+                Release(open.Outermost, hasEnded: false);
             }
         }
     }
@@ -497,7 +505,7 @@ internal sealed partial class IrcSession
     private static int Weight(object item) =>
         item is IrcMessage message ? 1 + ((message.Parameters.Sum(p => p.Length) + message.Tags.Sum(t => t.Value.Length)) / 512) : 1;
 
-    private void Release(OpenBatch batch)
+    private void Release(OpenBatch batch, bool hasEnded)
     {
         if (batch.IsReleased)
         {
@@ -507,6 +515,13 @@ internal sealed partial class IrcSession
         batch.IsReleased = true;
         if (AnswerIn(batch) is not { } answer)
         {
+            HandleItems(batch);
+            return;
+        }
+
+        if (!hasEnded)
+        {
+            Answer([], isEnd: false, "INCOMPLETE", "The answer stopped in the middle.");
             HandleItems(batch);
             return;
         }
@@ -588,12 +603,12 @@ internal sealed partial class IrcSession
 
     private void ReleaseStuckBatches()
     {
-        foreach (var batch in _batches.Values.Where(b => _options.Clock.GetElapsedTime(b.StartedAt) > LongestBatch).ToList())
+        foreach (var batch in _batches.Values.Where(b => b.Parent is null && !b.IsReleased && _options.Clock.GetElapsedTime(b.LastLineAt) > LongestBatch).ToList())
         {
-            Release(batch.Outermost);
+            Release(batch, hasEnded: false);
         }
 
-        foreach (var (name, _) in _batches.Where(b => _options.Clock.GetElapsedTime(b.Value.StartedAt) > ForgetBatchAfter).ToList())
+        foreach (var (name, _) in _batches.Where(b => _options.Clock.GetElapsedTime(b.Value.Outermost.LastLineAt) > ForgetBatchAfter).ToList())
         {
             _batches.Remove(name);
         }

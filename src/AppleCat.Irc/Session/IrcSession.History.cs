@@ -339,7 +339,8 @@ internal sealed partial class IrcSession
 
     private void GiveUpOnQuestions()
     {
-        if (_questions.TryPeek(out var question) && question.LeftAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin)
+        if (_questions.TryPeek(out var question) && question.LeftAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin
+            && !_batches.Values.Any(b => !b.IsReleased && AnswerIn(b) is not null))
         {
             Answer([], isEnd: false, "TIMEOUT", "The server didn't answer.");
         }
