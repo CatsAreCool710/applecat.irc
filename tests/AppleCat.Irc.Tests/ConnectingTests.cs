@@ -123,6 +123,29 @@ public sealed class ConnectingTests
         Assert.False((await p.Next<DisconnectedEvent>()).LeavesIPv6);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_the_server_promised_counts_from_the_end_of_the_connection(bool isByUser)
+    {
+        var promises = new MemorySecurePromiseStore();
+        await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", PingEvery = TimeSpan.FromDays(1) }, promises);
+        p.Network.Connect();
+        var server = await p.Arrive("sts=duration=60");
+        Assert.Equal(p.Clock.GetUtcNow() + TimeSpan.FromMinutes(1), promises.Find("irc.test")!.ExpiresAt);
+        await p.Pass(120);
+        var leaving = isByUser ? p.Network.DisconnectAsync("Bye") : Task.CompletedTask;
+        if (isByUser)
+        {
+            await server.Expect("QUIT");
+        }
+
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await leaving;
+        Assert.InRange(promises.Find("irc.test")!.ExpiresAt - p.Clock.GetUtcNow(), TimeSpan.FromSeconds(50), TimeSpan.FromMinutes(1));
+    }
+
     [Fact]
     public async Task IPv6_is_tried_first_when_it_is_preferred()
     {
