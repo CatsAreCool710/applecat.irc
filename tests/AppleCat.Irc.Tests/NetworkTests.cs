@@ -595,6 +595,27 @@ public sealed class NetworkTests
         Assert.InRange((p.Network.ServerTime - there).Duration(), TimeSpan.Zero, TimeSpan.FromMinutes(1));
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(-6)]
+    [InlineData(-7200)]
+    public async Task Lines_without_a_time_get_the_servers(int seconds)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var connection = await p.Arrive("server-time message-tags");
+        var there = p.Clock.GetUtcNow().AddSeconds(seconds);
+
+        // What a line says of its own time can be from long ago, so it isn't sure.
+        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} :ann!u@h PRIVMSG me :hi", ":ann!u@h PRIVMSG me :one");
+        await p.Next<MessageEvent>();
+        Assert.InRange(((await p.Next<MessageEvent>()).Time - p.Clock.GetUtcNow()).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        Assert.InRange((p.Network.Now - p.Clock.GetUtcNow()).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} PING :x", ":ann!u@h PRIVMSG me :two");
+        Assert.InRange(((await p.Next<MessageEvent>()).Time - there).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        Assert.InRange((p.Network.Now - there).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+    }
+
     [Fact]
     public async Task Counts_what_went_over_the_connection()
     {

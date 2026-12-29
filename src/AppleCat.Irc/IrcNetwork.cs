@@ -115,6 +115,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private DateTimeOffset? _seenUpTo;
     private long _seenTicks;
     private long _ticksAhead;
+    private long _sureTicksAhead;
     private long _linesReceived;
     private long _bytesReceived;
     private long _linesSent;
@@ -179,7 +180,14 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// What time it is for the server, which can be minutes from this computer's clock. Messages
     /// carry the server's time, so this is what to compare them with.
     /// </summary>
+    /// <remarks>Until the server tells, it is a guess from what it sent.</remarks>
     public DateTimeOffset ServerTime => _clock.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _ticksAhead));
+
+    /// <summary>
+    /// The time for a line of the program's own that goes among those of the server: what
+    /// <see cref="ServerTime"/> is once the server told it, and this computer's time before that.
+    /// </summary>
+    public DateTimeOffset Now => _clock.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _sureTicksAhead));
 
     /// <summary>Nobody reads the events, so nothing more is read from the server until someone does. For tests.</summary>
     internal bool IsHeldBack => Volatile.Read(ref _connection) is { IsHeldBack: true };
@@ -963,7 +971,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         _connection is { QuitAt: null, RegisteredAt: not null } connection ? action(connection) : throw new NotConnectedException());
 
     private void Raise(IrcEvent happened) =>
-        _events.Writer.TryWrite(happened.Time == default ? happened with { Time = _clock.GetUtcNow() } : happened);
+        _events.Writer.TryWrite(happened.Time == default ? happened with { Time = Now } : happened);
 
     private void SetState(ConnectionState state)
     {
@@ -1693,7 +1701,9 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     private void Notice(Connection connection, IrcEvent happened)
     {
-        Interlocked.Exchange(ref _ticksAhead, (connection.Session.ServerTime - _clock.GetUtcNow()).Ticks);
+        var ours = _clock.GetUtcNow();
+        Interlocked.Exchange(ref _ticksAhead, (connection.Session.ServerTime - ours).Ticks);
+        Interlocked.Exchange(ref _sureTicksAhead, (connection.Session.Now - ours).Ticks);
 
         // Live lines can come before a bouncer has sent all we missed. If the connection breaks
         // in between, the rest must still be asked for, so they don't count until it is done.

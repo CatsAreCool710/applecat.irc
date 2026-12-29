@@ -67,7 +67,13 @@ internal sealed partial class IrcSession
 
     public bool IsReady { get; private set; }
 
-    private DateTimeOffset Now => _options.Clock.GetUtcNow();
+    /// <summary>
+    /// What time it is for lines that say none, and for our own. By the server's clock as soon as
+    /// that is known for sure, as lines by two clocks would be out of order.
+    /// </summary>
+    public DateTimeOffset Now => _serverTime is { IsSure: true } ? ServerTime : OurNow;
+
+    private DateTimeOffset OurNow => _options.Clock.GetUtcNow();
 
     /// <summary>Takes passwords that were only just made, in place of those in the options. Call it before <see cref="Start"/>.</summary>
     public void Use(FreshSecrets secrets)
@@ -303,7 +309,7 @@ internal sealed partial class IrcSession
         }
 
         // A line from far in the future would make all that follows look old. One from long before IRC is a mistake.
-        var present = _serverTime is { IsSure: true } ? ServerTime : Now;
+        var present = Now;
         if (time.Year is < 1980 or > 9000 || (!isPresent && time > present && time - present > TimeSpan.FromDays(1)))
         {
             return present;
@@ -323,7 +329,7 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>The server's present. Until it tells, the newest time it gave, or our own.</summary>
-    public DateTimeOffset ServerTime => _serverTime is { } known ? known.Time + _options.Clock.GetElapsedTime(known.At) : Now;
+    public DateTimeOffset ServerTime => _serverTime is { } known ? known.Time + _options.Clock.GetElapsedTime(known.At) : OurNow;
 
     /// <summary>Takes the server's present from a line that wasn't given to <see cref="Receive"/>.</summary>
     public void LearnTime(IrcMessage message) => TimeOf(message);

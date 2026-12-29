@@ -433,14 +433,14 @@ internal sealed partial class IrcSession
     /// </summary>
     private AwayInfo AwayAlreadyFor(string nick, string? reason, DateTimeOffset time)
     {
-        var before = _options.AwayBefore is { } memory && Now - memory.At <= CountsOnWithin && Now >= memory.At
+        var before = _options.AwayBefore is { } memory && OurNow - memory.At <= CountsOnWithin && OurNow >= memory.At
             ? memory.People.FirstOrDefault(p => Same(p.Key, nick)).Value : null;
         return before is not null && before.Since < time && (reason is null || before.Reason is null || reason == before.Reason)
             ? new AwayInfo(reason ?? before.Reason, before.Since, IsExact: false) : new AwayInfo(reason, time, IsExact: false);
     }
 
     /// <summary>Who is away now, for the next connection to know.</summary>
-    public AwayMemory WhoIsAway() => new(Now, _friends.Concat(_users).Where(u => u.Value.Away is not null)
+    public AwayMemory WhoIsAway() => new(OurNow, _friends.Concat(_users).Where(u => u.Value.Away is not null)
         .GroupBy(u => u.Value.Nick, StringComparer.Ordinal).ToImmutableDictionary(g => g.Key, g => g.Last().Value.Away!, StringComparer.Ordinal));
 
     /// <summary>Someone we wrote to or asked about is away. Gives what is known of it.</summary>
