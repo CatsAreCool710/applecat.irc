@@ -315,9 +315,14 @@ public sealed class IrcNetwork : IAsyncDisposable
         else if (_connection is { RegisteredAt: not null, QuitAt: null } connection)
         {
             TakeTime(connection);
-            // A question from before may have gone out on a connection that is long gone.
-            Ping(connection);
-            connection.IsHurried = true;
+
+            // Ask anew after waking, but keep the deadline if we are still waiting for that answer.
+            if (!connection.IsHurried || connection.PingToken is null)
+            {
+                Ping(connection);
+                connection.IsHurried = true;
+            }
+
             if (connection is { AddressGoneAt: null, OwnAddress: { } own } && !IsOwnAddress(own))
             {
                 connection.AddressGoneAt = _clock.GetTimestamp();

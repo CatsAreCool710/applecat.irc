@@ -141,6 +141,28 @@ public sealed class ConnectingTests
     }
 
     [Fact]
+    public async Task Checking_again_does_not_give_a_dead_connection_more_time()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        p.Network.MeasureLag();
+        var before = await server.Expect("PING ");
+        await p.Pass(1);
+
+        // The first check after waking asks anew. Further checks wait for that answer.
+        p.Network.CheckNow();
+        Assert.NotEqual(before, await server.Expect("PING "));
+        await p.Pass(9);
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+        p.Network.CheckNow();
+        await p.Pass(2);
+        Assert.Equal(ConnectionState.WaitingToReconnect, p.Network.State);
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+        Assert.Equal(2, server.Transcript.Count(l => l.StartsWith("PING ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task Asks_as_often_and_waits_as_long_as_chosen()
     {
         await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", PingEvery = TimeSpan.FromSeconds(20), PingTimeout = TimeSpan.FromSeconds(5) });
