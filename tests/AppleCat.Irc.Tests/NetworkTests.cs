@@ -16,6 +16,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using AppleCat.Irc.Net;
@@ -114,8 +115,8 @@ internal sealed class Pretend : ITransportFactory, IAsyncDisposable
 {
     private readonly Channel<PretendConnection> _connections = Channel.CreateUnbounded<PretendConnection>();
 
-    public Pretend(NetworkSettings? settings = null, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null) =>
-        Network = new IrcNetwork(settings ?? Settings(), promises, this, Clock, new Random(1), turns);
+    public Pretend(NetworkSettings? settings = null, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null, TimeProvider? clock = null) =>
+        Network = new IrcNetwork(settings ?? Settings(), promises, this, clock ?? Clock, new Random(1), turns);
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
 
@@ -929,6 +930,63 @@ public sealed class NetworkTests
         await p.Network.DisconnectAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
+    private static string Stamp(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData("PONG")]
+    [InlineData("pOnG")]
+    public async Task The_lag_event_already_knows_the_servers_time(string command)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        p.Network.MeasureLag();
+        var ping = await server.Expect("PING ");
+        var there = p.Clock.GetUtcNow().AddHours(1);
+        server.Send($"@time={Stamp(there)} :s {command} s :{ping[5..]}");
+        var lag = await p.Next<LagEvent>();
+        Assert.Equal(there, lag.Time);
+        Assert.Equal(there, p.Network.Now);
+        Assert.Equal(there, p.Network.ServerTime);
+    }
+
+    private sealed class AdjustableClock : TimeProvider
+    {
+        public TimeSpan Elapsed { get; set; }
+        public TimeSpan Correction { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Elapsed.Ticks;
+        public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero) + Elapsed + Correction;
+    }
+
+    [Fact]
+    public async Task Changing_the_computers_clock_does_not_change_the_servers()
+    {
+        var clock = new AdjustableClock();
+        await using var p = new Pretend(clock: clock);
+        p.Network.Connect();
+        var server = await p.Arrive();
+        var there = clock.GetUtcNow().AddHours(1);
+        server.Send($"@time={Stamp(there)} pInG :here");
+        await server.Expect("PONG here");
+        Assert.Equal(there, p.Network.Now);
+
+        clock.Correction = TimeSpan.FromHours(-2);
+        clock.Elapsed = TimeSpan.FromSeconds(3);
+        p.Network.CheckNow();
+        var ping = await server.Expect("PING ");
+        Assert.Equal(there.AddSeconds(3), p.Network.Now);
+        server.Send($":s PONG s :{ping[5..]}");
+        Assert.Equal(there.AddSeconds(3), (await p.Next<LagEvent>()).Time);
+        Assert.Equal(there.AddSeconds(3), p.Network.ServerTime);
+
+        clock.Correction = TimeSpan.Zero;
+        clock.Elapsed = TimeSpan.FromSeconds(9);
+        await p.Network.GetChannelAsync("#none");
+        await p.Network.GetChannelAsync("#none");
+        Assert.Equal(there.AddSeconds(9), p.Network.Now);
+    }
+
     [Fact]
     public async Task Knows_what_time_it_is_for_the_server()
     {
@@ -936,7 +994,7 @@ public sealed class NetworkTests
         p.Network.Connect();
         var connection = await p.Arrive("server-time message-tags");
         var there = p.Clock.GetUtcNow().AddMinutes(12);
-        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} :ann!u@h PRIVMSG me :hi");
+        connection.Send($"@time={Stamp(there)} :ann!u@h PRIVMSG me :hi");
         await p.Next<MessageEvent>();
         Assert.InRange((p.Network.ServerTime - there).Duration(), TimeSpan.Zero, TimeSpan.FromMinutes(1));
     }
@@ -953,11 +1011,11 @@ public sealed class NetworkTests
         var there = p.Clock.GetUtcNow().AddSeconds(seconds);
 
         // What a line says of its own time can be from long ago, so it isn't sure.
-        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} :ann!u@h PRIVMSG me :hi", ":ann!u@h PRIVMSG me :one");
+        connection.Send($"@time={Stamp(there)} :ann!u@h PRIVMSG me :hi", ":ann!u@h PRIVMSG me :one");
         await p.Next<MessageEvent>();
         Assert.InRange(((await p.Next<MessageEvent>()).Time - p.Clock.GetUtcNow()).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
         Assert.InRange((p.Network.Now - p.Clock.GetUtcNow()).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
-        connection.Send($"@time={there:yyyy-MM-ddTHH:mm:ss.fffZ} PING :x", ":ann!u@h PRIVMSG me :two");
+        connection.Send($"@time={Stamp(there)} PING :x", ":ann!u@h PRIVMSG me :two");
         Assert.InRange(((await p.Next<MessageEvent>()).Time - there).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
         Assert.InRange((p.Network.Now - there).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
     }

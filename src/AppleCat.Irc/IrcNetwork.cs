@@ -313,6 +313,7 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
         else if (_connection is { RegisteredAt: not null, QuitAt: null } connection)
         {
+            TakeTime(connection);
             // A question from before may have gone out on a connection that is long gone.
             Ping(connection);
             connection.IsHurried = true;
@@ -1039,6 +1040,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             return;
         }
 
+        TakeTime(connection);
         if (connection.QuitAt is { } quitAt)
         {
             if (IsPast(quitAt, QuitWithin))
@@ -1580,6 +1582,8 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         if (connection.WaitsForChannels && message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase) && message.Last == ChannelsMark)
         {
+            connection.Session.LearnTime(message);
+            TakeTime(connection);
             connection.WaitsForChannels = false;
             if (connection.QuitAt is null)
             {
@@ -1594,11 +1598,14 @@ public sealed class IrcNetwork : IAsyncDisposable
             connection.PingToken = null;
             connection.IsHurried = false;
             connection.Session.LearnTime(message);
+            TakeTime(connection);
             Raise(new LagEvent(_clock.GetElapsedTime(connection.PingedAt!.Value)));
             return;
         }
 
-        Apply(connection, connection.Session.Receive(message));
+        var effects = connection.Session.Receive(message);
+        TakeTime(connection);
+        Apply(connection, effects);
         if (connection == _connection)
         {
             Nick = connection.Session.Nick;
@@ -1726,6 +1733,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                         happened = joined with { IsUnwanted = true };
                     }
 
+                    TakeTime(connection);
                     Raise(happened);
                     Notice(connection, happened);
                     break;
@@ -1757,12 +1765,15 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     }
 
-    private void Notice(Connection connection, IrcEvent happened)
+    private void TakeTime(Connection connection)
     {
         var ours = _clock.GetUtcNow();
         Interlocked.Exchange(ref _ticksAhead, (connection.Session.ServerTime - ours).Ticks);
         Interlocked.Exchange(ref _sureTicksAhead, (connection.Session.Now - ours).Ticks);
+    }
 
+    private void Notice(Connection connection, IrcEvent happened)
+    {
         // Live lines can come before a bouncer has sent all we missed. If the connection breaks
         // in between, the rest must still be asked for, so they don't count until it is done.
         // Nor do our own that no echo confirmed: their time is by our clock, not the server's.

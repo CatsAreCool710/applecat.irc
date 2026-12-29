@@ -310,7 +310,7 @@ internal sealed partial class IrcSession
 
     private DateTimeOffset TimeOf(IrcMessage message)
     {
-        var isPresent = message.Command is "PING" or "PONG";
+        var isPresent = message.Command.Equals("PING", StringComparison.OrdinalIgnoreCase) || message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase);
         if (!message.Tags.TryGetValue("time", out var text)
             || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
         {
