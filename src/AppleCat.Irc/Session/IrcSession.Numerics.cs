@@ -368,11 +368,8 @@ internal sealed partial class IrcSession
 
     private void ListEnded(DateTimeOffset time)
     {
-        if (_listsAsked > 0)
-        {
-            _listsAsked--;
-            Raise(new ListEndedEvent(), time);
-        }
+        _listsAsked = Math.Max(_listsAsked - 1, 0);
+        Raise(new ListEndedEvent(), time);
     }
 
     // ---- Lists of bans and the like, gathered into one answer.

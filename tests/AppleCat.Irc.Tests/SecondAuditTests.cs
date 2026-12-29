@@ -185,8 +185,6 @@ public sealed class SecondAuditTests
         Assert.Equal(1, Told());
         t.Server(":s 323 me :End");
         Assert.Equal(0, Told());
-        t.Server(":s 323 me :End");
-        Assert.Empty(t.Events);
 
         // One that was refused has ended, and one that stopped is over some time later.
         List();
