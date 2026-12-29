@@ -203,7 +203,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
         var host = ToAscii(options.Host);
         var opened = options.Proxy is null && (options.AddressKind is AddressKind.IPv4 or AddressKind.IPv6 || options.LocalAddress is not null)
             ? new NetworkStream(await OpenFromAsync(host, options, cancellation).ConfigureAwait(false), ownsSocket: true)
-            : (options is { AddressKind: AddressKind.PreferIPv4 or AddressKind.PreferIPv6, Proxy: null } ? await TryPreferredAsync(host, options, cancellation).ConfigureAwait(false) : null)
+            : (options is { AddressKind: AddressKind.PreferIPv4 or AddressKind.PreferIPv6, Proxy: null } ? await TryPreferredAsync(host, options, TimeProvider.System, OpenFromAsync, cancellation).ConfigureAwait(false) : null)
                 ?? await OpenStreamAsync(host, options.Port, options.Proxy, cancellation).ConfigureAwait(false);
         var own = options.Proxy is null ? (opened.Socket.LocalEndPoint as IPEndPoint)?.Address : null;
         own = own is { IsIPv4MappedToIPv6: true } ? own.MapToIPv4() : own;
@@ -230,7 +230,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
         Socket socket;
         try
         {
-            socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? port, cancellation).ConfigureAwait(false);
+            socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? port, AddressFamily.Unspecified, null, cancellation).ConfigureAwait(false);
         }
         catch (SocketException e) when (proxy is not null)
         {
@@ -277,13 +277,15 @@ internal sealed class TcpTransportFactory : ITransportFactory
     }
 
     /// <summary>Connects over the kind of address that is preferred, or gives null when that isn't possible soon.</summary>
-    private static async Task<NetworkStream?> TryPreferredAsync(string host, TransportOptions options, CancellationToken cancellation)
+    internal static async Task<NetworkStream?> TryPreferredAsync(
+        string host, TransportOptions options, TimeProvider clock,
+        Func<string, TransportOptions, CancellationToken, Task<Socket>> open, CancellationToken cancellation)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        limit.CancelAfter(options.PreferredWithin);
+        using var timeout = new CancellationTokenSource(options.PreferredWithin, clock);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeout.Token);
         try
         {
-            return new NetworkStream(await OpenFromAsync(host, options with { AddressKind = options.AddressKind == AddressKind.PreferIPv4 ? AddressKind.IPv4 : AddressKind.IPv6 }, limit.Token).ConfigureAwait(false), ownsSocket: true);
+            return new NetworkStream(await open(host, options with { AddressKind = options.AddressKind == AddressKind.PreferIPv4 ? AddressKind.IPv4 : AddressKind.IPv6 }, limit.Token).ConfigureAwait(false), ownsSocket: true);
         }
         catch (Exception e) when (e is SocketException or OperationCanceledException && !cancellation.IsCancellationRequested)
         {
@@ -292,7 +294,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
     }
 
     /// <summary>Connects with one kind of address, or from one of this computer's own.</summary>
-    private static async Task<Socket> OpenFromAsync(string host, TransportOptions options, CancellationToken cancellation)
+    private static Task<Socket> OpenFromAsync(string host, TransportOptions options, CancellationToken cancellation)
     {
         var family = options.AddressKind switch
         {
@@ -300,30 +302,30 @@ internal sealed class TcpTransportFactory : ITransportFactory
             AddressKind.IPv6 => AddressFamily.InterNetworkV6,
             _ => options.LocalAddress!.AddressFamily,
         };
-        var addresses = (IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, family, cancellation).ConfigureAwait(false))
-            .Where(a => a.AddressFamily == family).ToArray();
-        if (addresses.Length == 0)
-        {
-            throw new SocketException((int)SocketError.HostNotFound);
-        }
+        return OpenAsync(host, options.Port, family, options.LocalAddress, cancellation);
+    }
 
-        for (var i = 0; ; i++)
+    private static async Task<Socket> OpenAsync(
+        string host, int port, AddressFamily family, IPAddress? local, CancellationToken cancellation)
+    {
+        var addresses = IPAddress.TryParse(host, out var literal)
+            ? family == AddressFamily.Unspecified || literal.AddressFamily == family ? [literal] : Array.Empty<IPAddress>()
+            : await Dns.GetHostAddressesAsync(host, family, cancellation).ConfigureAwait(false);
+        return await OpenAddressesAsync(addresses, Connect, TimeProvider.System, cancellation).ConfigureAwait(false);
+
+        async Task<Socket> Connect(IPAddress address, CancellationToken stop)
         {
-            var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
-                if (options.LocalAddress is { } own)
+                if (local is not null)
                 {
-                    socket.Bind(new IPEndPoint(own, 0));
+                    socket.Bind(new IPEndPoint(local, 0));
                 }
 
-                await socket.ConnectAsync(addresses[i], options.Port, cancellation).ConfigureAwait(false);
+                await socket.ConnectAsync(address, port, stop).ConfigureAwait(false);
                 socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 return socket;
-            }
-            catch (SocketException) when (i < addresses.Length - 1)
-            {
-                socket.Dispose();
             }
             catch
             {
@@ -333,35 +335,84 @@ internal sealed class TcpTransportFactory : ITransportFactory
         }
     }
 
-    // Tries IPv6 and IPv4 side by side, so a broken one doesn't hold us up.
-    private static async Task<Socket> OpenAsync(string host, int port, CancellationToken cancellation)
+    // Keep the first address that the system gave us, but don't use up all the time on one kind.
+    private static IEnumerable<IPAddress> ByTurns(IPAddress[] addresses)
     {
-        using var arguments = new SocketAsyncEventArgs();
-        arguments.RemoteEndPoint = IPAddress.TryParse(host, out var address) ? new IPEndPoint(address, port) : new DnsEndPoint(host, port);
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        arguments.Completed += (_, _) => done.TrySetResult();
-        if (Socket.ConnectAsync(SocketType.Stream, ProtocolType.Tcp, arguments, ConnectAlgorithm.Parallel))
+        var family = addresses[0].AddressFamily;
+        var others = new Queue<IPAddress>(addresses.Where(a => a.AddressFamily != family));
+        foreach (var address in addresses.Where(a => a.AddressFamily == family))
         {
-            await using (cancellation.Register(() => Socket.CancelConnectAsync(arguments)).ConfigureAwait(false))
+            yield return address;
+            if (others.TryDequeue(out var next))
             {
-                await done.Task.ConfigureAwait(false);
+                yield return next;
             }
         }
 
-        if (cancellation.IsCancellationRequested)
+        foreach (var address in others)
         {
-            arguments.ConnectSocket?.Dispose();
-            cancellation.ThrowIfCancellationRequested();
+            yield return address;
+        }
+    }
+
+    /// <summary>Start the next attempt after a second, or right away on a refusal.</summary>
+    internal static async Task<Socket> OpenAddressesAsync(
+        IPAddress[] addresses, Func<IPAddress, CancellationToken, Task<Socket>> connect, TimeProvider clock, CancellationToken cancellation)
+    {
+        if (addresses.Length == 0)
+        {
+            throw new SocketException((int)SocketError.HostNotFound);
         }
 
-        if (arguments.SocketError != SocketError.Success || arguments.ConnectSocket is not { } socket)
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var left = new Queue<IPAddress>(ByTurns(addresses));
+        List<Task<Socket>> trying = [];
+        try
         {
-            throw new SocketException((int)arguments.SocketError);
-        }
+            while (true)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (left.TryDequeue(out var next))
+                {
+                    trying.Add(connect(next, stop.Token));
+                }
 
-        socket.NoDelay = true;
-        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-        return socket;
+                Task<Socket> first;
+                try
+                {
+                    var wait = left.Count == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(1);
+                    first = await Task.WhenAny(trying).WaitAsync(wait, clock, cancellation).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    continue;
+                }
+
+                cancellation.ThrowIfCancellationRequested();
+                trying.Remove(first);
+                try
+                {
+                    return await first.ConfigureAwait(false);
+                }
+                catch (SocketException) when (trying.Count > 0 || left.Count > 0)
+                {
+                    // Another address can still answer.
+                }
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            foreach (var attempt in trying)
+            {
+                // An attempt may have succeeded just before it was cancelled.
+                await ((Task)attempt).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (attempt.IsCompletedSuccessfully)
+                {
+                    attempt.Result.Dispose();
+                }
+            }
+        }
     }
 
     private static async Task<(Stream Stream, bool IsVouchedFor)> EncryptAsync(

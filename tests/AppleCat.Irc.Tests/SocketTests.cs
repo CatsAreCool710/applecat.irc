@@ -23,6 +23,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Session;
+using Microsoft.Extensions.Time.Testing;
 
 namespace AppleCat.Irc.Tests;
 
@@ -55,6 +56,162 @@ public sealed class SocketTests : IDisposable
 
         // Windows can't serve one whose key was never stored, so it goes round by a file's bytes.
         return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+    }
+
+    [Fact]
+    public async Task A_slow_address_gives_the_next_one_a_turn()
+    {
+        var clock = new FakeTimeProvider();
+        var second = IPAddress.Parse("127.0.0.2");
+        using var winner = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        var cancelled = false;
+        async Task<Socket> Try(IPAddress address, CancellationToken stop)
+        {
+            if (address.Equals(second))
+            {
+                return winner;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, stop);
+                throw new InvalidOperationException();
+            }
+            finally
+            {
+                cancelled = stop.IsCancellationRequested;
+            }
+        }
+
+        var opening = TcpTransportFactory.OpenAddressesAsync([IPAddress.Loopback, second], Try, clock, _limit.Token);
+        clock.Advance(TimeSpan.FromMilliseconds(999));
+        Assert.False(opening.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Same(winner, await opening.WaitAsync(_limit.Token));
+        Assert.True(cancelled);
+    }
+
+    [Fact]
+    public async Task An_address_that_connects_too_late_is_closed()
+    {
+        var clock = new FakeTimeProvider();
+        using var late = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using var winner = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        var handle = late.SafeHandle;
+        async Task<Socket> Try(IPAddress address, CancellationToken stop)
+        {
+            if (address.Equals(IPAddress.Loopback))
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, stop);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    // The socket opened just as the other attempt won.
+                }
+
+                return late;
+            }
+
+            return winner;
+        }
+
+        var opening = TcpTransportFactory.OpenAddressesAsync([IPAddress.Loopback, IPAddress.Parse("127.0.0.2")], Try, clock, _limit.Token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Same(winner, await opening.WaitAsync(_limit.Token));
+        Assert.True(handle.IsClosed);
+        Assert.False(winner.SafeHandle.IsClosed);
+    }
+
+    [Fact]
+    public async Task Cancelling_connect_stops_all_address_attempts()
+    {
+        var clock = new FakeTimeProvider();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_limit.Token);
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = 0;
+        async Task<Socket> Try(IPAddress address, CancellationToken stop)
+        {
+            if (!address.Equals(IPAddress.Loopback))
+            {
+                both.SetResult();
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, stop);
+                throw new InvalidOperationException();
+            }
+            finally
+            {
+                Interlocked.Increment(ref stopped);
+            }
+        }
+
+        var opening = TcpTransportFactory.OpenAddressesAsync([IPAddress.Loopback, IPAddress.Parse("127.0.0.2")], Try, clock, cancel.Token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await both.Task.WaitAsync(_limit.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(_limit.Token));
+        Assert.Equal(2, stopped);
+    }
+
+    [Fact]
+    public async Task A_refusal_tries_the_next_address_right_away_and_keeps_the_last_error()
+    {
+        var clock = new FakeTimeProvider();
+        var second = IPAddress.Parse("127.0.0.2");
+        var last = new SocketException((int)SocketError.ConnectionRefused);
+        List<IPAddress> tried = [];
+        Task<Socket> Try(IPAddress address, CancellationToken stop)
+        {
+            tried.Add(address);
+            return Task.FromException<Socket>(address.Equals(second) ? last : new SocketException((int)SocketError.HostUnreachable));
+        }
+
+        var error = await Assert.ThrowsAsync<SocketException>(() =>
+            TcpTransportFactory.OpenAddressesAsync([IPAddress.Loopback, second], Try, clock, _limit.Token));
+        Assert.Equal([IPAddress.Loopback, second], tried);
+        Assert.Same(last, error);
+    }
+
+    [Fact]
+    public async Task The_two_kinds_of_addresses_take_turns()
+    {
+        var first = IPAddress.IPv6Loopback;
+        var third = IPAddress.Parse("2001:db8::2");
+        var another = IPAddress.Loopback;
+        var clock = new FakeTimeProvider();
+        List<IPAddress> tried = [];
+        Task<Socket> Try(IPAddress address, CancellationToken stop)
+        {
+            tried.Add(address);
+            return Task.FromException<Socket>(new SocketException((int)SocketError.ConnectionRefused));
+        }
+
+        await Assert.ThrowsAsync<SocketException>(() =>
+            TcpTransportFactory.OpenAddressesAsync([first, third, another], Try, clock, _limit.Token));
+        Assert.Equal([first, another, third], tried);
+    }
+
+    [Fact]
+    public async Task The_preferred_kind_of_address_gets_only_its_share_of_the_time()
+    {
+        var clock = new FakeTimeProvider();
+        var options = Options() with { AddressKind = AddressKind.PreferIPv6, PreferredWithin = TimeSpan.FromSeconds(3) };
+        async Task<Socket> Try(string host, TransportOptions wanted, CancellationToken stop)
+        {
+            Assert.Equal(AddressKind.IPv6, wanted.AddressKind);
+            await Task.Delay(Timeout.Infinite, stop);
+            throw new InvalidOperationException();
+        }
+
+        var opening = TcpTransportFactory.TryPreferredAsync("localhost", options, clock, Try, _limit.Token);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.False(opening.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(await opening.WaitAsync(_limit.Token));
     }
 
     [Fact]
