@@ -401,6 +401,13 @@ public static class DccConnection
                 }
                 catch (IOException)
                 {
+                    if (half is not null && !_isEverything)
+                    {
+                        // Half of eight bytes is no answer of that kind, so all of them had four.
+                        _fits[1] = false;
+                        Decide();
+                    }
+
                     return;
                 }
 
@@ -415,9 +422,7 @@ public static class DccConnection
 
                 half = half is null ? four : null;
 
-                // The first that fits is the one that the protocol has.
-                var way = Array.IndexOf(_fits, true);
-                _isEverything = way >= 0 && _told[way] == size;
+                Decide();
                 if (_isAllSent)
                 {
                     if (_isEverything)
@@ -428,6 +433,13 @@ public static class DccConnection
                     limit.CancelAfter(Patience);
                 }
             }
+        }
+
+        private void Decide()
+        {
+            // The first that fits is the one that the protocol has.
+            var way = Array.IndexOf(_fits, true);
+            _isEverything = way >= 0 && _told[way] == size;
         }
 
         /// <summary>Four bytes start again at 0 past 4 GB.</summary>

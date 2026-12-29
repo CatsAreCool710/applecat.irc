@@ -103,6 +103,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Every friend is asked about in turn on servers that can't watch for them. Only the first hundred were.
 - When the user asks for several nicks in a row, each refusal names the one that it is about, and the last one that worked is kept.
 - A channel that was closed, left or joined after it refused us for having no account isn't joined again by logging in.
+- A direct transfer is complete when the other side tells so only once, with the bytes the other way around.
 - With `ClearsPlayback`, ZNC no longer forgets what it left out because of a limit for this device. ZNC is asked for the limit, and with one, or without an answer, it keeps everything.
 - With `ClearsPlayback`, the names of conversations no longer pile up in memory where ZNC was never asked to play anything.
 - The password of a bouncer stays away from another server without encryption, as other passwords did.

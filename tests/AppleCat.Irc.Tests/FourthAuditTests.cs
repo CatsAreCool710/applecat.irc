@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using AppleCat.Irc.Dcc;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
@@ -285,5 +286,46 @@ public sealed class FourthAuditTests
         server.Send(":s BATCH +1 soju.im/search", ":s BATCH -1");
         Assert.Empty(await searching.WaitAsync(TimeSpan.FromSeconds(10), Stop));
         Assert.DoesNotContain(server.Transcript, l => l.Contains(many, StringComparison.Ordinal));
+    }
+
+    // ---- Files.
+
+    [Theory]
+    [InlineData(new byte[] { 5, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 2, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 0, 0, 0, 5 }, true)]
+    [InlineData(new byte[] { 0, 0, 0, 0, 0, 0, 0, 5 }, true)]
+    [InlineData(new byte[] { 4, 0, 0, 0 }, false)]
+    [InlineData(new byte[] { 0, 0, 0, 4 }, false)]
+    public async Task One_answer_the_other_way_around_is_enough(byte[] told, bool isEverything)
+    {
+        var sending = DccConnection.SendAsync(new Answers(told), new MemoryStream(new byte[5]), null, Stop);
+        if (isEverything)
+        {
+            await sending;
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(() => sending);
+        }
+    }
+
+    /// <summary>Someone who takes a small file, answers, and hangs up.</summary>
+    private sealed class Answers(byte[] told) : MemoryStream
+    {
+        private readonly TaskCompletionSource _isSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MemoryStream _told = new(told);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _isSent.Task.WaitAsync(cancellationToken);
+            return await _told.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            _isSent.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
     }
 }
