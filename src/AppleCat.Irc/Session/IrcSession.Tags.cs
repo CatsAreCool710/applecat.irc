@@ -346,7 +346,7 @@ internal sealed partial class IrcSession
 
         foreach (var (name, value) in tags)
         {
-            if (!isOwn && !_inHistory && name.StartsWith('+') && !OwnEventTags.Contains(name.Split('/')[^1].TrimStart('+')))
+            if (!isOwn && !_inHistory && name.StartsWith('+') && !OwnEventTags.Contains(name[1..]))
             {
                 Raise(new ClientTagEvent(source, conversation, name[1..], value), time);
             }
@@ -370,7 +370,11 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>Tags that are told in events of their own.</summary>
-    private static readonly ImmutableArray<string> OwnEventTags = ["typing", "reply", "react", "unreact", "react-removed", "channel-context"];
+    private static readonly ImmutableArray<string> OwnEventTags =
+    [
+        "typing", "reply", "react", "unreact", "react-removed", "channel-context",
+        "draft/typing", "draft/reply", "draft/react", "draft/unreact", OldUnreact, "draft/channel-context",
+    ];
 
     private static string? RepliesTo(IrcMessage message) =>
         NullIfEmpty(message.Tags.GetValueOrDefault("+reply") ?? message.Tags.GetValueOrDefault("+draft/reply"));
