@@ -168,6 +168,28 @@ public sealed class SocketTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    public async Task The_proxy_reply_ends_within_eight_kilobytes(int length)
+    {
+        var proxy = new ProxySettings { Kind = ProxyKind.Http, Host = "127.0.0.1", Port = Port };
+        var opening = new TcpTransportFactory().ConnectAsync(Options(proxy: proxy), _limit.Token);
+        await using var server = await Accept();
+        const string Start = "HTTP/1.1 200 OK\r\nX: ";
+        var reply = Start + new string('a', length - Start.Length - 4) + "\r\n\r\nhello\r\n";
+        await server.WriteAsync(Encoding.ASCII.GetBytes(reply), _limit.Token);
+        if (length > 8192)
+        {
+            await Assert.ThrowsAsync<ProxyException>(() => opening);
+        }
+        else
+        {
+            await using var transport = await opening;
+            Assert.Equal("hello"u8.ToArray(), await transport.ReadLineAsync(_limit.Token));
+        }
+    }
+
     [Fact]
     public async Task A_whole_network_works_over_a_real_socket()
     {
