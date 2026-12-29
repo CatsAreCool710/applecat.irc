@@ -616,7 +616,7 @@ public sealed class NetworkTests
         }
 
         Assert.InRange(waits[3], 32, 48);
-        Assert.All(waits, w => Assert.InRange(w, 4, 360));
+        Assert.All(waits, w => Assert.InRange(w, 4, 300));
         Assert.True(waits[7] >= 240);
         var server = await p.Arrive();
         for (var i = 0; i < 5; i++)

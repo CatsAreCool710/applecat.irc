@@ -122,6 +122,18 @@ public sealed class ConnectingTests
         Assert.True(Wait(400) > Wait(10));
     }
 
+    [Theory]
+    [InlineData(9)]
+    [InlineData(10)]
+    public void The_wait_is_spread_out_even_near_the_limit(int seconds)
+    {
+        var random = new Random(1);
+        var longest = TimeSpan.FromSeconds(10);
+        var waits = Enumerable.Range(0, 40).Select(_ => new ReconnectDelay(random).Next(TimeSpan.FromSeconds(seconds), longest)).ToList();
+        Assert.All(waits, wait => Assert.InRange(wait.TotalSeconds, 0.8 * seconds, 10));
+        Assert.DoesNotContain(longest, waits);
+    }
+
     [Fact]
     public async Task Waits_no_longer_than_it_may()
     {
@@ -135,7 +147,7 @@ public sealed class ConnectingTests
         for (var i = 0; i < 5; i++)
         {
             var wait = (await p.Next<DisconnectedEvent>()).RetryIn!.Value.TotalSeconds;
-            Assert.InRange(wait, i == 0 ? 4 : 8, i == 0 ? 6 : 12);
+            Assert.InRange(wait, i == 0 ? 4 : 8, i == 0 ? 6 : 10);
             await p.Pass(13);
         }
     }
