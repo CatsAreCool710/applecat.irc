@@ -696,6 +696,21 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void Ending_the_outer_batch_does_not_finish_a_page_inside_it()
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server("@label=q1 :s BATCH +l labeled-response", "@batch=l :s BATCH +a chathistory #a",
+            "@batch=a :ann!u@h PRIVMSG #a :one", ":s BATCH -l");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        t.Server("@batch=a :ann!u@h PRIVMSG #a :two", "@batch=l :s BATCH -a");
+        Assert.Single(t.Others);
+        Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Where(m => m.IsHistory).Select(m => m.Text));
+    }
+
+    [Fact]
     public void Gathers_whois_into_one_answer()
     {
         var t = Tester.Ready();

@@ -522,7 +522,7 @@ internal sealed partial class IrcSession
             return;
         }
 
-        if (!hasEnded)
+        if (!hasEnded || _batches.Values.Any(b => b.Outermost == batch))
         {
             Answer([], isEnd: false, "INCOMPLETE", "The answer stopped in the middle.");
             HandleItems(batch);
