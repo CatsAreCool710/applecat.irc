@@ -692,6 +692,50 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Read_positions_follow_the_servers_case_mapping()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :draft/read-marker", ":s CAP * ACK :draft/read-marker", ":s 001 me :Hi",
+            ":s 005 me CASEMAPPING=ascii :ok", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        var time = p.Clock.GetUtcNow();
+        p.Network.MarkRead("#Ä", time);
+        p.Network.MarkRead("#ä", time.AddSeconds(1));
+        p.Network.MarkRead("#a", time.AddSeconds(3));
+        p.Network.MarkRead("#A", time.AddSeconds(2));
+        var leaving = p.Network.DisconnectAsync();
+        await server.Expect("QUIT");
+        server.Hang();
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        var sent = server.Transcript.Where(l => l.StartsWith("MARKREAD ", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, sent.Length);
+        Assert.Contains("MARKREAD #Ä timestamp=2026-12-26T12:00:00.000Z", sent);
+        Assert.Contains("MARKREAD #ä timestamp=2026-12-26T12:00:01.000Z", sent);
+        Assert.Contains("MARKREAD #a timestamp=2026-12-26T12:00:03.000Z", sent);
+    }
+
+    [Fact]
+    public async Task Channels_that_need_an_account_follow_the_servers_case_mapping()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        server.Send(":s 005 me CASEMAPPING=ascii :ok", "PING :ready");
+        await server.Expect("PONG ready");
+        await p.Network.JoinAsync("#Ä,#ä,#a");
+        await server.Expect("JOIN");
+        server.Send(":s 477 me #Ä :Log in", ":s 477 me #ä :Log in", ":s 477 me #a :Log in");
+        await p.Next<JoinFailedEvent>(e => e.Channel == "#a");
+        await p.Network.JoinAsync("#A");
+        await server.Expect("JOIN");
+        server.Send(":s 477 me #A :Log in", ":s 900 me me!u@h acc :In");
+        Assert.Equal("JOIN #Ä,#ä,#a", await server.Expect("JOIN"));
+    }
+
+    [Fact]
     public async Task Says_goodbye_and_waits_for_the_server()
     {
         await using var p = new Pretend();

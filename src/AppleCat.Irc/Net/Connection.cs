@@ -47,7 +47,7 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public bool IsHeldBack { get; set; }
 
     /// <summary>Channels that let in only those with an account, and whether that was tried again after logging in.</summary>
-    public Dictionary<string, bool> NeedAccount { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, bool> NeedAccount { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Where it goes, which later settings don't change.</summary>
     public required string Host { get; init; }

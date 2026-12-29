@@ -100,7 +100,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Who we are to <see cref="ConnectionTurns"/>, which remembers it for longer than we may live.</summary>
     private readonly object _turn = new();
     private readonly List<TaskCompletionSource> _awaitingDisconnect = [];
-    private readonly Dictionary<string, DateTimeOffset> _readUpTo = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _readUpTo = new(StringComparer.Ordinal);
     private NetworkSettings _settings;
     private Connection? _connection;
     private bool _isWanted;
@@ -805,12 +805,17 @@ public sealed class IrcNetwork : IAsyncDisposable
     {
         if (connection.Session.IsReady && _readUpTo.Count > 0)
         {
-            foreach (var (conversation, upTo) in connection.Session.ReadCommand is null ? [] : _readUpTo.ToArray())
+            if (connection.Session.ReadCommand is { } command)
             {
-                var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-                var message = new IrcMessage(connection.Session.ReadCommand!, conversation, time);
-                Enqueue(connection, message, priority, null);
-                connection.ReadOnTheWay.Add((message, conversation, upTo));
+                // We may have heard how the server compares names only after reading the lines.
+                foreach (var names in _readUpTo.GroupBy(r => r.Key, connection.Session.Rules.CaseMapping))
+                {
+                    var (conversation, upTo) = names.MaxBy(r => r.Value);
+                    var time = "timestamp=" + upTo.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+                    var message = new IrcMessage(command, conversation, time);
+                    Enqueue(connection, message, priority, null);
+                    connection.ReadOnTheWay.Add((message, conversation, upTo));
+                }
             }
 
             _readUpTo.Clear();
@@ -1867,7 +1872,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 var asked = connection.Asked.RemoveAll(a => SameName(a, failed.Channel)) > 0;
                 var closed = connection.Unwanted.RemoveAll(c => SameName(c, failed.Channel)) > 0;
                 if (asked && !closed && failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount
-                    && !_leaving.Exists(c => SameName(c, failed.Channel)))
+                    && !_leaving.Exists(c => SameName(c, failed.Channel)) && !connection.NeedAccount.Keys.Any(c => SameName(c, failed.Channel)))
                 {
                     // It may be only that we aren't logged in yet.
                     connection.NeedAccount.TryAdd(failed.Channel, false);
