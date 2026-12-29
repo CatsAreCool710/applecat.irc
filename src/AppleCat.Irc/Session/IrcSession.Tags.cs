@@ -142,14 +142,20 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> React(string target, string messageId, string reaction, bool isAdded)
     {
         CheckTarget(target);
-        if (!CanTag("draft/react"))
+        var takeBack = !isAdded && Rules.AllowsTag("draft/unreact");
+        var oldTakeBack = !isAdded && Rules.AllowsTag(OldUnreact);
+        if (!Has("message-tags") || !Rules.AllowsReactions || !(isAdded || takeBack || oldTakeBack))
         {
             throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass on reactions.");
         }
 
-        var message = Replying(new IrcMessage("TAGMSG", target), messageId)
-            .WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
-        if (!isAdded && CanTag(OldUnreact))
+        var message = Replying(new IrcMessage("TAGMSG", target), messageId);
+        if (isAdded || takeBack)
+        {
+            message = message.WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
+        }
+
+        if (oldTakeBack)
         {
             // Programs from before 2026 know only this one. Taking a reaction back twice does nothing.
             message = message.WithTag("+" + OldUnreact, reaction);

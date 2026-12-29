@@ -622,10 +622,43 @@ public sealed class BouncerAndDraftTests
         Assert.Empty(t.Sent);
 
         var denied = Tester.Ready("message-tags", "CLIENTTAGDENY=*,-draft/react");
+        Assert.False(denied.Session.Rules.AllowsReactions);
         denied.Do(denied.Session.Type("#a", TypingState.Active));
         Assert.Empty(denied.Sent);
-        denied.Do(denied.Session.React("#a", "m1", "x", isAdded: true));
-        Assert.Single(denied.Sent);
+        Assert.Equal("UNSUPPORTED", Assert.Throws<RequestFailedException>(() => denied.Session.React("#a", "m1", "x", isAdded: true)).Code);
+        Assert.Empty(denied.Sent);
+    }
+
+    [Theory]
+    [InlineData("reply")]
+    [InlineData("draft/reply")]
+    public void Reactions_need_a_reply_and_a_way_to_take_them_back(string reply)
+    {
+        var t = Tester.Ready("message-tags", "CLIENTTAGDENY=*,-draft/react,-" + reply);
+        Assert.True(t.Session.Rules.AllowsReactions);
+        t.Do(t.Session.React("#a", "m1", "x", isAdded: true));
+        Assert.True(IrcMessage.TryParse(Assert.Single(t.Sent), out var line));
+        Assert.Equal("m1", line.Tags["+" + reply]);
+        Assert.Equal("x", line.Tags["+draft/react"]);
+        Assert.Equal(2, line.Tags.Count);
+
+        t.Clear();
+        Assert.Equal("UNSUPPORTED", Assert.Throws<RequestFailedException>(() => t.Session.React("#a", "m1", "x", isAdded: false)).Code);
+        Assert.Empty(t.Sent);
+    }
+
+    [Theory]
+    [InlineData("draft/unreact", false, true)]
+    [InlineData("draft/react-removed", true, false)]
+    [InlineData("", true, true)]
+    public void Taking_back_a_reaction_uses_only_the_tags_that_get_through(string denied, bool current, bool old)
+    {
+        var t = Tester.Ready("message-tags", "CLIENTTAGDENY=" + denied);
+        t.Do(t.Session.React("#a", "m1", "x", isAdded: false));
+        Assert.True(IrcMessage.TryParse(Assert.Single(t.Sent), out var line));
+        Assert.Equal("m1", line.Tags["+reply"]);
+        Assert.Equal(current, line.Tags.ContainsKey("+draft/unreact"));
+        Assert.Equal(old, line.Tags.ContainsKey("+draft/react-removed"));
     }
 
     [Fact]
