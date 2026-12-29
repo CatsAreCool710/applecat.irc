@@ -99,6 +99,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- A channel that was closed, left or joined after it refused us for having no account isn't joined again by logging in.
 - The password of a bouncer stays away from another server without encryption, as other passwords did.
 - After quitting, a server can't bring the user back by offering encryption.
 - A service with a name of its own is known in a line in small letters too, so what it is told is hidden.

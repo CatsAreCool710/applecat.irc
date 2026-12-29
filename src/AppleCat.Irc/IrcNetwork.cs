@@ -444,7 +444,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         SendAsync(reason.Length == 0 ? new IrcMessage("PART", channel) : new IrcMessage("PART", channel, reason));
 
     /// <summary>Doesn't join a channel again after the next reconnect. For leaving one while there is no connection.</summary>
-    public void Forget(string channel) => Post(() => _wanted.RemoveAll(c => SameName(c.Name, channel)));
+    public void Forget(string channel) => Post(() =>
+    {
+        _wanted.RemoveAll(c => SameName(c.Name, channel));
+        DropRetry(_connection, channel);
+    });
 
     /// <summary>Changes our nick. It is also the one to get back whenever it was taken.</summary>
     public Task ChangeNickAsync(string nick) => WithConnection(connection =>
@@ -473,7 +477,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             {
                 case "PART":
                     // If the connection breaks before the server answers, we aren't to come back there.
-                    _leaving.AddRange(message[0].Split(','));
+                    var left = message[0].Split(',');
+                    _leaving.AddRange(left);
+                    Array.ForEach(left, c => DropRetry(connection, c));
                     break;
                 case "JOIN":
                     var names = message[0].Split(',');
@@ -1745,6 +1751,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 Want(new ChannelToJoin(renamed.NewName, key));
                 break;
             case JoinedEvent { IsSelf: true } joined:
+                DropRetry(connection, joined.Channel);
                 Want(new ChannelToJoin(joined.Channel, KeyOf(joined.Channel)));
                 break;
             case ChannelKeyChangedEvent changed:
@@ -1752,7 +1759,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 break;
             case JoinFailedEvent failed:
                 connection.Asked.RemoveAll(a => SameName(a, failed.Channel));
-                if (failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount)
+                if (failed.Code == "477" && connection.NeedAccount.Count < MostWaitingForAccount && !_leaving.Exists(c => SameName(c, failed.Channel)))
                 {
                     // It may be only that we aren't logged in yet.
                     connection.NeedAccount.TryAdd(failed.Channel, false);
@@ -1767,6 +1774,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 Join(connection, again.Select(c => new ChannelToJoin(c, IsStillFor(connection) ? KeyOf(c) ?? _wanted.Find(w => SameName(w.Name, c))?.Key : null)));
                 break;
             case PartedEvent { IsSelf: true } parted:
+                DropRetry(connection, parted.Channel);
                 _wanted.RemoveAll(c => SameName(c.Name, parted.Channel));
                 _leaving.RemoveAll(c => SameName(c, parted.Channel));
                 connection.Asked.RemoveAll(a => SameName(a, parted.Channel));
@@ -1783,6 +1791,15 @@ public sealed class IrcNetwork : IAsyncDisposable
     }
 
     private bool SameName(string a, string b) => Rules.CaseMapping.Equals(a, b);
+
+    /// <summary>Logging in is no reason any more to try this channel again.</summary>
+    private void DropRetry(Connection? connection, string channel)
+    {
+        foreach (var name in connection?.NeedAccount.Keys.Where(c => SameName(c, channel)).ToList() ?? [])
+        {
+            connection!.NeedAccount.Remove(name);
+        }
+    }
 
     /// <summary>A channel has another key, or none, so joining with the one we had won't work.</summary>
     private void Rekey(string channel, string? key)
