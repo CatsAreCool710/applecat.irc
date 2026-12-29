@@ -221,8 +221,9 @@ internal sealed partial class IrcSession
             return;
         }
 
-        Raise(new QuitEvent(user, reason, [.. shared.Select(c => c.Name)], inNetsplit || IsNetsplit(reason)), time);
-        NickIsFree(source.Name);
+        var split = inNetsplit || IsNetsplit(reason);
+        Raise(new QuitEvent(user, reason, [.. shared.Select(c => c.Name)], split), time);
+        NickIsFree(source.Name, split);
     }
 
     /// <summary>Someone who seems to have left, but may be back in a moment.</summary>
@@ -302,6 +303,7 @@ internal sealed partial class IrcSession
             }
         }
 
+        NickIsHere(newNick);
         _friends.Remove(source.Name, out var friend);
         if (_users.Remove(source.Name, out var user))
         {
@@ -572,6 +574,7 @@ internal sealed partial class IrcSession
 
     private User Meet(IrcSource source)
     {
+        NickIsHere(source.Name);
         if (!_users.TryGet(source.Name, out var user))
         {
             user = _friends.TryGet(source.Name, out var friend) ? friend : new User(source.Name, ServerTime);

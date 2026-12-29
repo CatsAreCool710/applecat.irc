@@ -350,6 +350,55 @@ public sealed class SessionTests
         Assert.Matches("^NICK " + expected + "$", t.Sent[^1]);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void A_nick_lost_in_a_split_is_left_alone_for_ten_minutes(bool monitor, bool batch)
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s CAP * LS :batch", ":s CAP * ACK :batch", ":s 433 * me :in use", ":s 001 me2 :Hi",
+            monitor ? ":s 005 me MONITOR=100 :ok" : "", ":s 376 me2 :End", monitor ? ":s 730 me :me!x@y" : ":s 303 me2 :me",
+            ":me2!u@h JOIN #a", ":me!x@y JOIN #a");
+        t.Clear();
+        if (batch)
+        {
+            t.Server(":s BATCH +s netsplit a.net b.net", "@batch=s :me!x@y QUIT :Gone", ":s BATCH -s");
+        }
+        else
+        {
+            t.Server(":me!x@y QUIT :*.net *.split");
+        }
+
+        Assert.True(t.One<QuitEvent>().IsNetsplit);
+        Assert.Empty(t.Sent);
+        t.Clock.Advance(TimeSpan.FromMinutes(9));
+        t.Do(t.Session.Tick());
+        t.Server(monitor ? ":s 731 me2 :me" : ":s 303 me2 :");
+        Assert.DoesNotContain("NICK me", t.Sent);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(1));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["ISON me"], t.Sent);
+        t.Server(":s 303 me2 :");
+        Assert.Equal(["ISON me", "NICK me"], t.Sent);
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+    }
+
+    [Fact]
+    public void A_nick_back_after_a_split_can_still_be_taken_after_a_real_quit()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 005 me2 MONITOR=100 :ok", ":s 376 me2 :End");
+        t.Clear();
+        t.Server(":me!x@y QUIT :one.net two.net", ":s 731 me2 :me", ":s 730 me2 :me!x@y");
+        t.Clock.Advance(TimeSpan.FromMinutes(11));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Server(":me!x@y QUIT :bye");
+        Assert.Equal(["NICK me"], t.Sent);
+    }
+
     // ---- Channels.
 
     [Fact]

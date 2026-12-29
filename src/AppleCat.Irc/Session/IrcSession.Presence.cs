@@ -195,12 +195,14 @@ internal sealed partial class IrcSession
             }
         }
 
-        SendInGroups(asked, " ", g =>
-        {
-            var line = new IrcMessage("ISON", g);
-            _queuedPolls.Add(line, _watchVersion);
-            _effects.Add(new SendEffect(line, SendPriority.Background));
-        });
+        SendInGroups(asked, " ", AskIfHere);
+    }
+
+    private void AskIfHere(string names)
+    {
+        var line = new IrcMessage("ISON", names);
+        _queuedPolls.Add(line, _watchVersion);
+        _effects.Add(new SendEffect(line, SendPriority.Background));
     }
 
     private void PollIfDue()
@@ -216,9 +218,23 @@ internal sealed partial class IrcSession
             _polled.Dequeue();
         }
 
-        if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
-            && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery()
-            && !_queuedPolls.ContainsValue(_watchVersion) && !_polled.Any(p => p.Version == _watchVersion))
+        if (!IsReady || _queuedPolls.ContainsValue(_watchVersion) || _polled.Any(p => p.Version == _watchVersion))
+        {
+            return;
+        }
+
+        if (_lostInSplit is { } lost && _options.Clock.GetElapsedTime(lost.At) >= TimeSpan.FromMinutes(10))
+        {
+            _lostInSplit = null;
+            if (NeedsNick && Same(lost.Nick, _wantedNick))
+            {
+                AskIfHere(_wantedNick);
+                return;
+            }
+        }
+
+        if ((Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
+            && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery())
         {
             Poll();
         }
@@ -383,7 +399,11 @@ internal sealed partial class IrcSession
             _friends[nick] = _users.TryGet(nick, out var user) ? user : new User(nick, time);
         }
 
-        if (!isOnline)
+        if (isOnline)
+        {
+            NickIsHere(nick);
+        }
+        else
         {
             _friends.Remove(nick);
             _askedAbout.Remove(nick);

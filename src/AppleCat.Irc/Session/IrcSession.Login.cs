@@ -1078,10 +1078,30 @@ internal sealed partial class IrcSession
         // Some servers cut a nick that is too long. This is the most of it we can have.
         && !(Nick.Length == Rules.NickLength && _wantedNick.StartsWith(Nick, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Someone's nick may just have become free.</summary>
-    private void NickIsFree(string nick)
+    private (string Nick, long At)? _lostInSplit;
+
+    private void NickIsHere(string nick)
     {
-        if (NeedsNick && Same(nick, _wantedNick))
+        if (_lostInSplit is { } lost && Same(lost.Nick, nick))
+        {
+            _lostInSplit = null;
+        }
+    }
+
+    /// <summary>Someone's nick may just have become free.</summary>
+    private void NickIsFree(string nick, bool inNetsplit = false)
+    {
+        if (!NeedsNick || !Same(nick, _wantedNick))
+        {
+            return;
+        }
+
+        if (inNetsplit)
+        {
+            // Two servers can still have someone with this nick when they meet again.
+            _lostInSplit = (nick, _options.Clock.GetTimestamp());
+        }
+        else if (_lostInSplit is not { } lost || !Same(lost.Nick, nick))
         {
             _regaining = _wantedNick;
             Send(SendPriority.Automatic, "NICK", _wantedNick);
