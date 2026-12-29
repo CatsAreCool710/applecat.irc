@@ -190,6 +190,22 @@ public sealed class SocketTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("2001:db8::1")]
+    [InlineData("[2001:db8::1]")]
+    public async Task Http_connect_brackets_an_IPv6_address_once(string host)
+    {
+        var proxy = new ProxySettings { Kind = ProxyKind.Http, Host = "127.0.0.1", Port = Port };
+        var options = Options(proxy: proxy) with { Host = host, Port = 6697 };
+        var opening = new TcpTransportFactory().ConnectAsync(options, _limit.Token);
+        await using var server = await Accept();
+        const string Expected = "CONNECT [2001:db8::1]:6697 HTTP/1.1\r\nHost: [2001:db8::1]:6697\r\n\r\n";
+        var request = await Read(server, Expected.Length);
+        await server.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), _limit.Token);
+        await using var transport = await opening;
+        Assert.Equal(Expected, Encoding.ASCII.GetString(request));
+    }
+
     [Fact]
     public async Task A_whole_network_works_over_a_real_socket()
     {

@@ -34,6 +34,16 @@ public sealed class ProtocolTests
         Assert.Throws<FormatException>(() => new IrcMessage(command, target, text).ToLine());
 
     [Fact]
+    public void An_IPv6_link_keeps_the_brackets_only_in_the_link()
+    {
+        var link = IrcLink.Parse("irc://[2001:db8::1]/cats");
+        Assert.NotNull(link);
+        Assert.Equal("2001:db8::1", link.Host);
+        Assert.Equal("ircs://[2001:db8::1]:6697/#cats", link.ToString());
+        Assert.Equal(link, IrcLink.Parse(link.ToString()));
+    }
+
+    [Fact]
     public void Case_mappings_fold_as_the_server_does()
     {
         Assert.True(CaseMapping.Rfc1459.Equals("Nick[]\\~", "nick{}|^"));

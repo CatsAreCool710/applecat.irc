@@ -16,7 +16,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers.Binary;
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -87,7 +86,7 @@ internal static class ProxyGreeting
     private static async Task HttpAsync(
         Stream stream, ProxySettings proxy, string host, int port, CancellationToken cancellation)
     {
-        var where = (host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host) + ":" + port.ToString(CultureInfo.InvariantCulture);
+        var where = Protocol.IrcLink.HostAndPort(host, port);
         var request = $"CONNECT {where} HTTP/1.1\r\nHost: {where}\r\n";
         if (!string.IsNullOrEmpty(proxy.UserName))
         {
