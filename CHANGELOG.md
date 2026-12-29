@@ -99,6 +99,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- When the user asks for several nicks in a row, each refusal names the one that it is about, and the last one that worked is kept.
 - A channel that was closed, left or joined after it refused us for having no account isn't joined again by logging in.
 - The password of a bouncer stays away from another server without encryption, as other passwords did.
 - After quitting, a server can't bring the user back by offering encryption.

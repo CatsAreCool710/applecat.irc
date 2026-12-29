@@ -189,9 +189,19 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ChangeNick(string nick)
     {
         CheckTarget(nick);
-        _nickWantedBefore = _nickAskedFor is null ? _wantedNick : _nickWantedBefore;
-        _wantedNick = _nickAskedFor = nick;
-        _isRegaining = false;
+        _nickWantedBefore = _nicksAskedFor.Count == 0 ? _wantedNick : _nickWantedBefore;
+        _wantedNick = nick;
+        if (_nicksAskedFor.Count >= MostNicksAskedFor)
+        {
+            _nicksAskedFor.RemoveAt(0);
+        }
+
+        if (nick != Nick || _nicksAskedFor.Count > 0)
+        {
+            // Asked for the one we have, servers say nothing.
+            _nicksAskedFor.Add(nick);
+        }
+
         Send(SendPriority.User, "NICK", nick);
         return Take();
     }

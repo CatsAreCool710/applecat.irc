@@ -454,7 +454,6 @@ public sealed class IrcNetwork : IAsyncDisposable
     public Task ChangeNickAsync(string nick) => WithConnection(connection =>
     {
         Apply(connection, connection.Session.ChangeNick(nick));
-        _askedNick = nick;
         return true;
     });
 
@@ -1601,8 +1600,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     private const int MostUnsent = 256 * 1024;
     private TimeSpan? _sendWait;
 
-    /// <summary>The nick the user asked for last, and the one they got that way.</summary>
-    private string? _askedNick;
+    /// <summary>The nick that the user asked for and got.</summary>
     private string? _chosenNick;
 
     /// <summary>Hands the writer every line that may go now.</summary>
@@ -1709,9 +1707,9 @@ public sealed class IrcNetwork : IAsyncDisposable
             connection.SeenUpTo = happened.Time < present ? happened.Time : present;
         }
 
-        if (happened is NickChangedEvent { IsSelf: true, IsHistory: false } taken && taken.NewNick == _askedNick)
+        if (happened is NickChangedEvent { IsSelf: true, IsHistory: false } taken && taken.NewNick == connection.Session.GrantedNick)
         {
-            _chosenNick = _askedNick;
+            _chosenNick = taken.NewNick;
         }
 
         connection.IsCaughtUp |= happened is PlaybackEndedEvent;

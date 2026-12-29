@@ -178,10 +178,10 @@ internal sealed partial class IrcSession
 
             // Servers have four numbers for not letting us change nick, and use 437 for channels too.
             case "437" when !Rules.IsChannel(message[1]) || IsJoined(message[1]): NickRefused(message, isTaken: true, time); break;
-            case "435" or "438" or "447" when _nickAskedFor is not null || _isRegaining: NickRefused(message, isTaken: true, time); break;
+            case "435" or "438" or "447" when IsAskingForNick: NickRefused(message, isTaken: true, time); break;
 
             // Ergo's refusal of a nick that isn't the account's name.
-            case "400" when message[1].Equals("NICK", StringComparison.OrdinalIgnoreCase) && (_nickAskedFor is not null || _isRegaining):
+            case "400" when message[1].Equals("NICK", StringComparison.OrdinalIgnoreCase) && IsAskingForNick:
                 NickRefused(message, isTaken: true, time);
                 break;
 
@@ -310,7 +310,7 @@ internal sealed partial class IrcSession
                 return;
             }
 
-            if (command == "NICK" && (_nickAskedFor is not null || _isRegaining))
+            if (command == "NICK" && IsAskingForNick)
             {
                 NickRefused(message, isTaken: true, time);
                 return;

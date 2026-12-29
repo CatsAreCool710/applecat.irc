@@ -309,15 +309,14 @@ internal sealed partial class IrcSession
 
         if (isSelf)
         {
-            if (IsReady && _nickAskedFor is null && !_isRegaining && !char.IsAsciiDigit(newNick[0]))
+            if (!NickGranted(newNick) && IsReady && !char.IsAsciiDigit(newNick[0]))
             {
                 // Services gave us this one. Taking the other back only starts a fight. One that
                 // begins with a digit is our number on the server, after two people had one nick.
-                _wantedNick = newNick;
+                (_wantedNick, _nickWantedBefore) = (_nicksAskedFor.Count == 0 ? newNick : _wantedNick, newNick);
             }
 
             Nick = newNick;
-            (_nickAskedFor, _isRegaining) = (null, false);
             UpdateWatching();
         }
 

@@ -218,7 +218,7 @@ public sealed class AuditTests
         t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 376 me2 :End", ":me2!u@h JOIN #a", ":me!x@y JOIN #a", ":cat!x@y JOIN #a");
         t.Do(t.Session.ChangeNick("dog"));
         t.Do(t.Session.ChangeNick("cat"));
-        t.Server(refusal);
+        t.Server(":s 433 me2 dog :in use", refusal);
         Assert.Equal("cat", t.Events.OfType<NickRefusedEvent>().Last().Nick);
         t.Clear();
         t.Server(":cat!x@y QUIT :bye");
