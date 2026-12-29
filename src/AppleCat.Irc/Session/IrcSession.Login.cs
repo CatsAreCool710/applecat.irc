@@ -308,6 +308,9 @@ internal sealed partial class IrcSession
         return Take();
     }
 
+    private bool NeededForBinding(string name) =>
+        _options.BouncerNetworkId is not null && name == "soju.im/bouncer-networks";
+
     private void Offer(string[] names)
     {
         foreach (var entry in names)
@@ -327,7 +330,7 @@ internal sealed partial class IrcSession
                 _refused.Remove(name);
             }
 
-            if (name is not ("sts" or "sasl") && _unwanted.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (name is not ("sts" or "sasl") && !NeededForBinding(name) && _unwanted.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -424,7 +427,8 @@ internal sealed partial class IrcSession
             wanted.Add(noList);
         }
 
-        wanted.RemoveAll(c => _turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)) || AskingFor(c));
+        wanted.RemoveAll(c => AskingFor(c) || (!NeededForBinding(c)
+            && (_turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)))));
         if (!Has("batch") && !wanted.Contains("batch"))
         {
             wanted.RemoveAll(NeedsBatch);
@@ -503,11 +507,28 @@ internal sealed partial class IrcSession
             Withdrawn = [.. _withdrawn],
         }, time);
 
+    private void CannotBind(DateTimeOffset time)
+    {
+        if (!_isEnding)
+        {
+            const string reason = "The bouncer can't connect to the chosen network.";
+            Raise(new LoginFailedEvent(LoginFailure.NotOffered, reason), time);
+            _isEnding = true;
+            _effects.Add(new EndEffect(SessionEnd.LoginUnavailable, reason));
+        }
+    }
+
     /// <summary>The only place that ends negotiation: every request answered and no login left to do.</summary>
     private void EndNegotiationIfDone(DateTimeOffset time)
     {
         if (_negotiationEnded || _isEnding || IsRegistered || !_listed || _requests.Count > 0 || _login is not null)
         {
+            return;
+        }
+
+        if (_options.BouncerNetworkId is not null && !Has("soju.im/bouncer-networks"))
+        {
+            CannotBind(time);
             return;
         }
 
@@ -522,7 +543,7 @@ internal sealed partial class IrcSession
         }
 
         _negotiationEnded = true;
-        if (_options.BouncerNetworkId is { } network && Has("soju.im/bouncer-networks"))
+        if (_options.BouncerNetworkId is { } network)
         {
             SendNow("BOUNCER", "BIND", network);
         }
@@ -819,6 +840,13 @@ internal sealed partial class IrcSession
             }
 
             Raise(new BouncerReturnedEvent(), time);
+            return;
+        }
+
+        if (_options.BouncerNetworkId is not null && !_negotiationEnded)
+        {
+            // A server that doesn't know CAP never let us choose a network.
+            CannotBind(time);
             return;
         }
 

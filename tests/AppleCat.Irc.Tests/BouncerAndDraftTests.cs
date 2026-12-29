@@ -134,6 +134,41 @@ public sealed class BouncerAndDraftTests
         Assert.Single(t.Sent, "CAP END");
     }
 
+    [Fact]
+    public void Asks_for_the_network_even_when_the_list_is_turned_off()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            BouncerNetworkId = "42",
+            UnwantedCapabilities = ["soju.im/bouncer-networks"],
+        }));
+        t.Clear();
+        t.Server(":s CAP * LS :soju.im/bouncer-networks", ":s CAP * ACK :soju.im/bouncer-networks");
+        Assert.Equal(["CAP REQ soju.im/bouncer-networks", "BOUNCER BIND 42", "CAP END"], t.Sent);
+    }
+
+    [Theory]
+    [InlineData(":s CAP * LS :soju.im/bouncer-networks", ":s CAP * NAK :soju.im/bouncer-networks")]
+    [InlineData(":s CAP * LS :", "")]
+    [InlineData(":s 421 me CAP :Unknown command", ":s 001 me :Hi")]
+    public void Says_when_it_cannot_reach_the_chosen_network(string first, string second)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            BouncerNetworkId = "42",
+            Login = new LoginDetails { Account = "ann", IsOptional = true },
+        }));
+        t.Server(first, second);
+        var failed = t.One<LoginFailedEvent>();
+        Assert.Equal(LoginFailure.NotOffered, failed.Failure);
+        Assert.Contains("network", failed.Detail, StringComparison.Ordinal);
+        Assert.Equal(SessionEnd.LoginUnavailable, Assert.IsType<EndEffect>(Assert.Single(t.Others)).Reason);
+        Assert.DoesNotContain("CAP END", t.Sent);
+        Assert.False(t.Session.IsRegistered);
+    }
+
     [Theory]
     [InlineData("connected", null)]
     [InlineData("disconnected", "operation was canceled")]
