@@ -496,6 +496,24 @@ public sealed class BouncerAndDraftTests
     }
 
     [Theory]
+    [InlineData("echo-message", "hi (filtered)")]
+    [InlineData("echo-message batch labeled-response message-tags", "hi (filtered)")]
+    [InlineData("echo-message", "hi")]
+    public void A_changed_message_to_ourselves_is_still_only_one(string capabilities, string secondCopy)
+    {
+        var t = Tester.Ready(capabilities);
+        var id = Assert.Single(t.Say("me", "hi"));
+        var label = t.Session.Has("labeled-response") ? $"@label=s{id} " : "";
+        t.Server($"{label}:me!u@h PRIVMSG me :hi (filtered)", $":me!u@h PRIVMSG me :{secondCopy}");
+        var heard = t.One<MessageEvent>();
+        Assert.Equal(id, heard.SendId);
+        Assert.Equal("hi (filtered)", heard.Text);
+
+        t.Server($":me!u@h PRIVMSG me :{secondCopy}");
+        Assert.Equal(2, t.Events.OfType<MessageEvent>().Count());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Does_not_guess_which_message_changed_or_who_sent_it(bool throughBouncer)

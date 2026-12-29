@@ -65,8 +65,10 @@ internal sealed partial class IrcSession
         /// <summary>The server was still there a while after, so it has arrived.</summary>
         public bool HasArrived { get; set; }
 
-        /// <summary>It was to ourselves, so one more copy will come.</summary>
-        public bool AwaitsSecondCopy { get; set; }
+        /// <summary>The server can change a message to ourselves in either or both copies.</summary>
+        public string? FirstCopy { get; set; }
+
+        public bool AwaitsSecondCopy => FirstCopy is not null;
     }
 
     /// <summary>
@@ -421,7 +423,8 @@ internal sealed partial class IrcSession
             // One we labelled comes back with its label, so without it this is another device's. To
             // ourselves it comes twice, and only one of the two has it.
             ?? _sending.Find(s => s.WrittenAt is not null && (s.Label is null || IsMe(target))
-                && Same(s.Target, target) && s.Kind == kind && IsSameText(s.Text, text));
+                && Same(s.Target, target) && s.Kind == kind
+                && (IsSameText(s.Text, text) || (s.FirstCopy is { } first && IsSameText(first, text))));
         // A server can change the text. With no label, only guess if just one line
         // is waiting and it cannot have come from another device on the bouncer.
         if (sending is null && label is null && !IsBouncer)
@@ -450,7 +453,7 @@ internal sealed partial class IrcSession
         sendId = sending.Id;
         if (IsMe(target))
         {
-            sending.AwaitsSecondCopy = true;
+            sending.FirstCopy = text;
         }
         else
         {
