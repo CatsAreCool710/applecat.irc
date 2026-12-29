@@ -54,7 +54,6 @@ ZNC's password goes out as typed. Without encryption, others can read it.
 - **`Session`:** one connection as a state machine. A line goes in; what to send and what happened come out. No network, threads or clock of its own.
 - **`Net`:** sockets, encryption, proxies, the sending queue, the wait between attempts.
 - **`IrcNetwork`:** ties them together on a single loop, across reconnects.
-
 - **`Dcc`:** files that go straight from one person to another.
 
 Not included: FiSH, OTR and web push. FiSH and OTR can be added from outside, through `NetworkSettings.Cipher`.
