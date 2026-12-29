@@ -67,8 +67,8 @@ public sealed class CertificateRefusedException : IOException
 /// <summary>The proxy couldn't or wouldn't connect us.</summary>
 public sealed class ProxyException : IOException
 {
-    internal ProxyException(string message)
-        : base(message)
+    internal ProxyException(string message, Exception? inner = null)
+        : base(message, inner)
     {
     }
 }
@@ -227,7 +227,16 @@ internal sealed class TcpTransportFactory : ITransportFactory
 
     internal static async Task<NetworkStream> OpenStreamAsync(string host, int port, ProxySettings? proxy, CancellationToken cancellation)
     {
-        var socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? port, cancellation).ConfigureAwait(false);
+        Socket socket;
+        try
+        {
+            socket = await OpenAsync(proxy?.Host ?? host, proxy?.Port ?? port, cancellation).ConfigureAwait(false);
+        }
+        catch (SocketException e) when (proxy is not null)
+        {
+            throw new ProxyException(e.Message, e);
+        }
+
         var stream = new NetworkStream(socket, ownsSocket: true);
         try
         {

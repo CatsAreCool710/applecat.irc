@@ -203,6 +203,25 @@ public sealed class SocketTests : IDisposable
     }
 
     [Fact]
+    public async Task A_closed_proxy_port_is_reported_as_a_proxy_failure()
+    {
+        var proxy = new ProxySettings { Host = "127.0.0.1", Port = Port };
+        _listener.Stop();
+        await using var network = new IrcNetwork(Pretend.Settings() with { Proxy = proxy, ReconnectsAutomatically = false });
+        network.Connect();
+        await foreach (var happened in network.Events.ReadAllAsync(_limit.Token))
+        {
+            if (happened is DisconnectedEvent ended)
+            {
+                Assert.Equal(DisconnectReason.ProxyFailed, ended.Reason);
+                return;
+            }
+        }
+
+        Assert.Fail("No disconnection was reported.");
+    }
+
+    [Fact]
     public async Task A_closed_port_is_unreachable()
     {
         var port = Port;
