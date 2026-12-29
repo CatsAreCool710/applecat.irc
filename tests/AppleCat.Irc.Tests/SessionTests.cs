@@ -337,6 +337,19 @@ public sealed class SessionTests
         Assert.Empty(t.Sent);
     }
 
+    [Theory]
+    [InlineData("abcde\U0001F600", 9, "433", "abcde[0-9]{3}")]
+    [InlineData("abcdef\u0301", 9, "433", "abcde[0-9]{3}")]
+    [InlineData("abcdef", 6, "433", "abc[0-9]{3}")]
+    [InlineData("abcdef", 4, "432", "G[0-9]{3}")]
+    [InlineData("abcdef", 2, "433", "a[0-9]")]
+    public void A_generated_nick_has_whole_characters_and_fits_the_limit(string nick, int limit, string code, string expected)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = nick }));
+        t.Server($":s 005 * NICKLEN={limit} :ok", $":s {code} * {nick} :Try another");
+        Assert.Matches("^NICK " + expected + "$", t.Sent[^1]);
+    }
+
     // ---- Channels.
 
     [Fact]

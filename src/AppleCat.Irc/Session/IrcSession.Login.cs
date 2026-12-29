@@ -984,8 +984,28 @@ internal sealed partial class IrcSession
 
         // Nine characters suit the oldest servers. A nick refused for its spelling won't get
         // better with a number on it, so then use one that is fine anywhere.
+        var limit = Math.Min(9, Rules.NickLength ?? 9);
+        if (limit == 1)
+        {
+            return ((char)_options.Random.Next('A', 'Z' + 1)).ToString();
+        }
+
+        var name = isTaken ? _options.Nick : "Guest";
+        var end = 0;
+        while (end < name.Length)
+        {
+            var next = end + StringInfo.GetNextTextElementLength(name, end);
+            if (next > Math.Max(1, limit - 3))
+            {
+                break;
+            }
+
+            end = next;
+        }
+
+        var prefix = end == 0 ? "G" : name[..end];
         var digits = _options.Random.Next(100, 1000).ToString(CultureInfo.InvariantCulture);
-        return isTaken ? _options.Nick[..Math.Min(6, _options.Nick.Length)] + digits : "Guest" + digits;
+        return prefix + digits[..Math.Min(3, limit - prefix.Length)];
     }
 
     private const int MostNicksAskedFor = 10;
