@@ -591,9 +591,10 @@ internal sealed partial class IrcSession
             SendNow("BOUNCER", "BIND", network);
         }
 
-        if (_options.AwayReason is { } reason && Has(PreAway))
+        if (Has(PreAway) && _options.AwayReason?.Invoke() is { } reason)
         {
             // Nobody sees us come back when we haven't.
+            _sentAway = true;
             SendNow("AWAY", reason);
         }
 
@@ -950,15 +951,25 @@ internal sealed partial class IrcSession
         Raise(new RegisteredEvent(Nick), time);
     }
 
+    private bool _sentAway;
+
+    /// <summary>We may already have sent AWAY between registration and the end of the greeting.</summary>
+    public void SentAway(bool isAway) => _sentAway = isAway;
+
     private void BecomeReady(DateTimeOffset time)
     {
         if (IsRegistered && !IsReady)
         {
             IsReady = true;
             Raise(new ReadyEvent(Bouncer), time);
-            if (_options.AwayReason is { } reason && !Has(PreAway))
+            var reason = _options.AwayReason?.Invoke();
+            if (reason is not null && !_sentAway)
             {
                 Send(SendPriority.Automatic, "AWAY", reason);
+            }
+            else if (reason is null && _sentAway)
+            {
+                Send(SendPriority.Automatic, "AWAY");
             }
 
             FollowMetadata();

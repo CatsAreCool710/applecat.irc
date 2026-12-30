@@ -887,6 +887,115 @@ public sealed class NetworkTests
         Assert.False(p.HasNewConnection);
     }
 
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 0)]
+    [InlineData(true, true, 2)]
+    public async Task A_return_while_reconnecting_does_not_repeat_the_away_message(bool timed, bool early, int left)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var first = await p.Arrive();
+        await p.Network.SendAsync(new IrcMessage("AWAY", "lunch"));
+        await first.Expect("AWAY lunch");
+        if (timed)
+        {
+            p.Network.StopRestoringAway(p.Clock.GetUtcNow().AddSeconds(2 + left));
+        }
+
+        first.Hang();
+        await p.Next<DisconnectedEvent>();
+        p.Network.CheckNow();
+        var next = await p.Accept();
+        await next.Expect("USER");
+        if (timed)
+        {
+            await p.Pass(2);
+        }
+        else
+        {
+            p.Network.StopRestoringAway();
+        }
+
+        next.Send(early ? ":s CAP * LS :draft/pre-away" : ":s CAP * LS :");
+        if (early)
+        {
+            await next.Expect("CAP REQ");
+            next.Send(":s CAP * ACK :draft/pre-away");
+        }
+
+        await next.Expect("CAP END");
+        next.Send(":s 001 me :Welcome", ":s 422 me :No greeting");
+        await p.Next<ReadyEvent>();
+        await p.Network.SendAsync(new IrcMessage("END"));
+        await next.Expect("END");
+        Assert.Equal(left == 0 ? [] : new[] { "AWAY lunch" }, next.Transcript.Where(l => l.StartsWith("AWAY", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_return_after_an_early_away_is_sent_once_login_finishes()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var first = await p.Arrive();
+        await p.Network.SendAsync(new IrcMessage("AWAY", "lunch"));
+        await first.Expect("AWAY lunch");
+        first.Hang();
+        await p.Next<DisconnectedEvent>();
+        p.Network.CheckNow();
+        var next = await p.Accept();
+        await next.Expect("USER");
+        next.Send(":s CAP * LS :draft/pre-away");
+        await next.Expect("CAP REQ");
+        next.Send(":s CAP * ACK :draft/pre-away");
+        await next.Expect("AWAY lunch");
+        await next.Expect("CAP END");
+        p.Network.StopRestoringAway();
+        next.Send(":s 001 me :Welcome", ":s 422 me :No greeting");
+        await p.Next<ReadyEvent>();
+        await p.Network.SendAsync(new IrcMessage("END"));
+        await next.Expect("END");
+        Assert.Equal(["AWAY lunch", "AWAY"], next.Transcript.Where(l => l.StartsWith("AWAY", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_choice_during_the_greeting_is_not_sent_twice(bool comesBack)
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var first = await p.Arrive();
+        await p.Network.SendAsync(new IrcMessage("AWAY", "lunch"));
+        await first.Expect("AWAY lunch");
+        first.Hang();
+        await p.Next<DisconnectedEvent>();
+        p.Network.CheckNow();
+        var next = await p.Accept();
+        await next.Expect("USER");
+        next.Send(comesBack ? ":s CAP * LS :draft/pre-away" : ":s CAP * LS :");
+        if (comesBack)
+        {
+            await next.Expect("CAP REQ");
+            next.Send(":s CAP * ACK :draft/pre-away");
+            await next.Expect("AWAY lunch");
+        }
+
+        await next.Expect("CAP END");
+        next.Send(":s 001 me :Welcome");
+        await p.Next<RegisteredEvent>();
+        await p.Network.SendAsync(comesBack ? new IrcMessage("AWAY") : new IrcMessage("AWAY", "dinner"));
+        await next.Expect("AWAY");
+        next.Send(":s 422 me :No greeting");
+        await p.Next<ReadyEvent>();
+        await p.Network.SendAsync(new IrcMessage("END"));
+        await next.Expect("END");
+        string[] expected = comesBack ? ["AWAY lunch", "AWAY"] : ["AWAY dinner"];
+        Assert.Equal(expected, next.Transcript.Where(l => l.StartsWith("AWAY", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task Stays_away_longer_when_told_it_comes_too_often()
     {
