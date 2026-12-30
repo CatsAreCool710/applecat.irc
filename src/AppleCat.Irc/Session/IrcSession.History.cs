@@ -337,7 +337,7 @@ internal sealed partial class IrcSession
         // Another label is that of an earlier request, which we stopped waiting for.
         if (batch.Parent is not null || batch.IsLate || !_questions.TryPeek(out var question) || question.AskedAt is null
             || batch.Order <= question.AfterBatch || question.BatchType.Length == 0
-            || (batch.Label is not null && question.Label is not null && batch.Label != question.Label))
+            || (batch.Label is not null && batch.Label != question.Label))
         {
             return null;
         }
