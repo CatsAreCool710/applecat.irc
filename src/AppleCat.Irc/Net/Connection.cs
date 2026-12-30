@@ -48,7 +48,7 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public bool IsHeldBack { get; set; }
 
     /// <summary>Channels that let in only those with an account, and whether that was tried again after logging in.</summary>
-    public Dictionary<string, bool> NeedAccount { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, bool> NeedAccount { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Where it goes, which later settings don't change.</summary>
     public required string Host { get; init; }
@@ -97,14 +97,23 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     /// <summary>The settings it was opened with, with the server that was chosen.</summary>
     public required NetworkSettings Settings { get; init; }
 
+    /// <summary>Includes channels joined by hand before this attempt, even if the settings change during it.</summary>
+    public required IReadOnlyList<ChannelToJoin> ChannelsAtOpen { get; init; }
+
     /// <summary>The channels of the settings were joined, so new ones have to be joined at once.</summary>
     public bool HasJoined { get; set; }
+
+    /// <summary>Waiting for the server to put us back in the channels it kept.</summary>
+    public bool WaitsForChannels { get; set; }
 
     /// <summary>What the queue still holds of how far conversations were read.</summary>
     public List<(IrcMessage Message, string Conversation, DateTimeOffset UpTo)> ReadOnTheWay { get; } = [];
 
     /// <summary>Channels we asked to be let into, until we are out of them again.</summary>
     public List<string> Asked { get; } = [];
+
+    /// <summary>Channels closed while we were waiting to be let in.</summary>
+    public List<string> Unwanted { get; } = [];
 
     /// <summary>When writing failed, and why. The server may still say goodbye.</summary>
     public long? BrokenAt { get; set; }
@@ -124,6 +133,8 @@ internal sealed class Connection(IrcSession session, SendQueue queue, long start
     public Dictionary<long, TaskCompletionSource<AnswerEffect>> Requests { get; } = [];
 
     public long? QuitAt { get; set; }
+
+    public bool HasWrittenQuit { get; set; }
 
     /// <summary>What the server said as it closed the connection.</summary>
     public string Farewell { get; set; } = "";

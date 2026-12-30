@@ -58,6 +58,38 @@ public sealed class SmallerNetworkTests
     }
 
     [Fact]
+    public async Task Tags_stay_in_utf8_when_text_goes_out_in_an_old_encoding()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { SendEncoding = TextEncodings.Western });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :message-tags", ":s CAP * ACK :message-tags", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+
+        await p.Network.ReactAsync("#a", "m1", "👍");
+        await server.Expect("@");
+        Assert.Contains(server.SentBytes, line => line.AsSpan().StartsWith("@+draft/react=👍;"u8));
+
+        await p.Network.SayAsync("#a", "é", replyTo: "m1");
+        await server.Expect("@");
+        Assert.Contains(server.SentBytes, line => line.AsSpan().SequenceEqual([.. "@+draft/reply=m1;+reply=m1 PRIVMSG #a "u8, (byte)0xE9]));
+    }
+
+    [Fact]
+    public async Task The_tag_limit_counts_utf8_bytes_even_in_an_old_encoding()
+    {
+        await using var p = new Pretend(Pretend.Settings() with { SendEncoding = TextEncodings.Western });
+        p.Network.Connect();
+        var server = await p.Accept();
+        await server.Expect("USER");
+        server.Send(":s CAP * LS :message-tags", ":s CAP * ACK :message-tags", ":s 001 me :Hi", ":s 376 me :End");
+        await p.Next<ReadyEvent>();
+        var tooLong = string.Concat(Enumerable.Repeat("👍", 1024));
+        Assert.Equal("TOO_LONG", (await Assert.ThrowsAsync<RequestFailedException>(() => p.Network.ReactAsync("#a", "m1", tooLong))).Code);
+    }
+
+    [Fact]
     public async Task Typing_on_BitlBee_goes_its_own_way()
     {
         await using var p = new Pretend();
@@ -74,6 +106,7 @@ public sealed class SmallerNetworkTests
         await p.Network.SetTypingAsync("ann", TypingState.Active);
         Assert.Equal("PRIVMSG ann :\u0001TYPING 1\u0001", await server.Expect("PRIVMSG"));
         await p.Network.SetTypingAsync("ann", TypingState.Done);
+        await p.Pass(5);
         Assert.Equal("PRIVMSG ann :\u0001TYPING 0\u0001", await server.Expect("PRIVMSG"));
     }
 

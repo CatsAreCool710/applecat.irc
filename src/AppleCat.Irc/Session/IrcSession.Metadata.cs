@@ -47,8 +47,8 @@ internal sealed partial class IrcSession
     /// Whether people can say something about themselves here. soju only keeps its users' own
     /// settings, and tells so by leaving room for no fact at all.
     /// </summary>
-    public bool KeepsProfiles => Has(Metadata) && !_offered.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
-        && !_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase));
+    public bool KeepsProfiles => Has(Metadata) && !_seen.GetValueOrDefault(Metadata, "").Split(',').Contains("max-keys=0", StringComparer.Ordinal)
+        && !_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.Ordinal));
 
     private const string SojuPrefix = "soju.im/";
 
@@ -58,7 +58,7 @@ internal sealed partial class IrcSession
     private void FollowMetadata()
     {
         ImmutableArray<string> keys = [.. _options.MetadataKeys.Where(k => KeepsProfiles || k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase))];
-        if (Has(Metadata) && !keys.IsEmpty)
+        if (Has(Metadata) && Has("batch") && !keys.IsEmpty)
         {
             _followed.UnionWith(keys);
             Send(SendPriority.Automatic, "METADATA", ["*", "SUB", .. keys]);
@@ -77,7 +77,7 @@ internal sealed partial class IrcSession
     private void SyncLater(string target, string wait)
     {
         var canBeSent = target.Length > 0 && target[0] != ':' && target.All(c => c > ' ');
-        if (canBeSent && (_syncLater.Count < MostSyncsWaiting || _syncLater.ContainsKey(target)))
+        if (Has(Metadata) && Has("batch") && canBeSent && (_syncLater.Count < MostSyncsWaiting || _syncLater.ContainsKey(target)))
         {
             var isNumber = int.TryParse(wait, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds);
             _syncLater[target] = (_options.Clock.GetTimestamp(), isNumber ? TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 3600)) : SyncAfter);

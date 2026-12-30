@@ -46,13 +46,40 @@ public static class TextEncodings
     /// <summary>Whether this is the first part of a character, and not all of it.</summary>
     private static bool IsBegun(ReadOnlySpan<byte> bytes) => Rune.DecodeFromUtf8(bytes, out _, out _) == OperationStatus.NeedMoreData;
 
-    /// <summary>Reads a line as UTF-8 if it is valid, and otherwise in the fallback.</summary>
+    /// <summary>Tags are always in UTF-8. The rest is read as UTF-8 if valid, and otherwise in the fallback.</summary>
     public static string Decode(ReadOnlySpan<byte> line, Encoding fallback)
     {
         ArgumentNullException.ThrowIfNull(fallback);
+        var tags = line.StartsWith("@"u8) ? line.IndexOf((byte)' ') + 1 : 0;
+        var text = DecodeText(line[tags..], fallback, mayBeCut: true);
+        return tags == 0 ? text : PlainUtf8.GetString(line[..tags]) + text;
+    }
+
+    /// <summary>Writes one part of a line. Some encodings turn symbols into line ends.</summary>
+    internal static byte[] EncodeText(string text, Encoding encoding)
+    {
+        var bytes = encoding.GetBytes(text);
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] is 0 or 10 or 13)
+            {
+                bytes[i] = (byte)'?';
+            }
+        }
+
+        return bytes;
+    }
+
+    internal static string DecodeText(ReadOnlySpan<byte> line, Encoding fallback, bool mayBeCut)
+    {
         if (System.Text.Unicode.Utf8.IsValid(line))
         {
             return PlainUtf8.GetString(line);
+        }
+
+        if (!mayBeCut)
+        {
+            return fallback.GetString(line);
         }
 
         // A server may have cut a long line in the middle of a character. The rest is still good.

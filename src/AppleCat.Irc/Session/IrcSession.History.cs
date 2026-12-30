@@ -31,6 +31,7 @@ internal sealed partial class IrcSession
     private static readonly TimeSpan AnswerQuestionWithin = TimeSpan.FromSeconds(60);
 
     private readonly Queue<Question> _questions = new();
+    private readonly List<(string Type, string? Place, long At)> _timedOut = [];
     private readonly NameMap<DateTimeOffset> _leftAt = new(CaseMapping.Rfc1459);
     private bool _isPlayed;
 
@@ -65,10 +66,12 @@ internal sealed partial class IrcSession
 
         public void Mark(string label) => (Label, Message) = (label, Message.WithTag("label", label));
 
-        public long? AskedAt { get; set; }
+        public bool IsQueued { get; set; }
 
         /// <summary>When it went out, after waiting its turn.</summary>
-        public long? LeftAt { get; set; }
+        public long? AskedAt { get; set; }
+
+        public long AfterBatch { get; set; }
     }
 
     public (long Id, ImmutableArray<SessionEffect> Effects) AskHistory(string conversation, HistoryRange range, HistoryPoint? point, int limit)
@@ -117,9 +120,8 @@ internal sealed partial class IrcSession
     {
         if (Has("znc.in/playback"))
         {
-            // It gives what came after that moment, and counts finer than the times it told us:
-            // from the very end of that millisecond, or what we have would come again.
-            var from = since is { } time ? Seconds(time) + "999" : "0";
+            // It plays only what came later, but another line may share the last millisecond we saw.
+            var from = since is { } time && time.ToUnixTimeMilliseconds() > 0 ? Seconds(time.AddMilliseconds(-1)) + "999" : "0";
             Send(SendPriority.Automatic, "ZNC", "*playback", "PLAY", "*", from);
             _isPlaying = true;
             if (_options.ClearsPlayback && (_limitOf = DeviceOnZnc()) is { } device)
@@ -273,9 +275,9 @@ internal sealed partial class IrcSession
 
     private void AskNext()
     {
-        if (_questions.TryPeek(out var next) && next.AskedAt is null)
+        if (_questions.TryPeek(out var next) && !next.IsQueued)
         {
-            next.AskedAt = _options.Clock.GetTimestamp();
+            next.IsQueued = true;
             if (next.BatchType.Length > 0 && Has("labeled-response") && Has("batch"))
             {
                 next.Mark("q" + next.Id.ToString(CultureInfo.InvariantCulture));
@@ -307,28 +309,50 @@ internal sealed partial class IrcSession
         return newest;
     }
 
+    private bool Fits(OpenBatch batch, string type, string? place) =>
+        batch.Type == type && (place is null || Same(place, batch.Place));
+
+    /// <summary>Without labels, the first matching batch may still belong to a question we gave up on.</summary>
+    private bool WasAskedEarlier(OpenBatch batch)
+    {
+        if (_timedOut.Count == 0)
+        {
+            return false;
+        }
+
+        _timedOut.RemoveAll(q => _options.Clock.GetElapsedTime(q.At) >= ForgetBatchAfter);
+        var match = _timedOut.FindIndex(q => Fits(batch, q.Type, q.Place));
+        if (match < 0)
+        {
+            return false;
+        }
+
+        _timedOut.RemoveAt(match);
+        return true;
+    }
+
     /// <summary>The batch that answers the current request: this one, one inside it, or null when it is something else.</summary>
     private OpenBatch? AnswerIn(OpenBatch batch)
     {
         // Another label is that of an earlier request, which we stopped waiting for.
-        if (batch.Parent is not null || !_questions.TryPeek(out var question) || question.AskedAt is null || question.BatchType.Length == 0
+        if (batch.Parent is not null || batch.IsLate || !_questions.TryPeek(out var question) || question.AskedAt is null
+            || batch.Order <= question.AfterBatch || question.BatchType.Length == 0
             || (batch.Label is not null && question.Label is not null && batch.Label != question.Label))
         {
             return null;
         }
 
-        bool Fits(OpenBatch b) => b.Type == question.BatchType && (question.Place is null || Same(question.Place, b.Place));
-        return Fits(batch) ? batch
+        return Fits(batch, question.BatchType, question.Place) ? batch
             : batch.Type != "labeled-response" || batch.Label is null || batch.Label != question.Label ? null
             : batch.Items.Count == 0 ? batch
-            : batch.Items.OfType<OpenBatch>().FirstOrDefault(Fits);
+            : batch.Items.OfType<OpenBatch>().FirstOrDefault(b => Fits(b, question.BatchType, question.Place));
     }
 
     /// <summary>The server refused the request being answered. Returns false when it was about something else.</summary>
-    private bool RequestRefused(string command, string? label, string code, string detail)
+    private bool RequestRefused(string? command, string? label, string code, string detail)
     {
-        if (!_questions.TryPeek(out var question) || !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase)
-            || (label is not null && question.Label is not null && label != question.Label))
+        if (!_questions.TryPeek(out var question) || question.AskedAt is null
+            || (label is not null ? label != question.Label : !question.Message.Command.Equals(command, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
@@ -339,8 +363,15 @@ internal sealed partial class IrcSession
 
     private void GiveUpOnQuestions()
     {
-        if (_questions.TryPeek(out var question) && question.LeftAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin)
+        if (_questions.TryPeek(out var question) && question.AskedAt is { } at && _options.Clock.GetElapsedTime(at) > AnswerQuestionWithin
+            && !_batches.Values.Any(b => !b.IsReleased && AnswerIn(b) is not null))
         {
+            if (question.Label is null && question.BatchType.Length > 0)
+            {
+                _timedOut.RemoveAll(q => _options.Clock.GetElapsedTime(q.At) >= ForgetBatchAfter);
+                _timedOut.Add((question.BatchType, question.Place, _options.Clock.GetTimestamp()));
+            }
+
             Answer([], isEnd: false, "TIMEOUT", "The server didn't answer.");
         }
     }
@@ -365,7 +396,7 @@ internal sealed partial class IrcSession
                 case "PRIVMSG": Said(message, source, MessageKind.Message, context, time); break;
                 case "NOTICE": Said(message, source, MessageKind.Notice, context, time); break;
                 case "TAGMSG": Tagged(message, source, context, time); break;
-                case "REDACT": Redacted(message, time); break;
+                case "REDACT": Redacted(message, context, time); break;
                 case "JOIN":
                     var account = message.Parameters.Length >= 3 ? NullIfStar(message[1]) : null;
                     Raise(new JoinedEvent(ChannelName(message[0]), InfoFrom(source) with { Account = account }, isSelf), time);

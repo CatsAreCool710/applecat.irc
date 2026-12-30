@@ -181,6 +181,9 @@ public sealed partial class ServerRules
     /// <summary>True for a channel's name, false for a person's.</summary>
     public bool IsChannel(string name) => !string.IsNullOrEmpty(name) && ChannelTypes.Contains(name[0], StringComparison.Ordinal);
 
+    /// <summary>True when the server passes on a reaction and the message it refers to.</summary>
+    public bool AllowsReactions => AllowsTag("draft/react") && (AllowsTag("reply") || AllowsTag("draft/reply"));
+
     /// <summary>True when the server passes on a tag between programs. Its name goes without the +.</summary>
     public bool AllowsTag(string name)
     {

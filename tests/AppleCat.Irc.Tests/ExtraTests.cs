@@ -25,6 +25,16 @@ namespace AppleCat.Irc.Tests;
 public sealed class ExtraTests
 {
     [Fact]
+    public void A_programs_own_tag_can_end_in_the_word_reply()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Server("@+example.org/reply=hello :ann!u@h TAGMSG me",
+            "@+reply=m1;+draft/reply=m1;+typing=active;+draft/typing=active :ann!u@h TAGMSG me");
+        var tag = t.One<ClientTagEvent>();
+        Assert.Equal(("ann", "example.org/reply", "hello"), (tag.Conversation, tag.Name, tag.Value));
+    }
+
+    [Fact]
     public async Task Details_of_a_line_come_with_what_it_says()
     {
         await using var t = new Pretend();

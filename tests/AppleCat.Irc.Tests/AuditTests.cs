@@ -170,15 +170,29 @@ public sealed class AuditTests
     [Fact]
     public async Task Channels_that_need_an_account_are_not_kept_without_end()
     {
-        await using var p = new Pretend(Pretend.Settings("#a"));
+        var settings = Pretend.Settings() with { Pace = SendPace.None };
+        await using var p = new Pretend(settings);
         p.Network.Connect();
         var server = await p.Arrive();
-        await server.Expect("JOIN #a");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        for (var i = 0; i < 1500; i++)
+        {
+            await p.Network.JoinAsync($"#x{i}").WaitAsync(limit.Token);
+        }
+
+        await server.Expect("JOIN #x1499");
+        var sent = server.Transcript.Count;
         server.Send([.. Enumerable.Range(0, 1500).Select(i => $":s 477 me #x{i} :Log in")]);
         server.Send(":s 900 me me!u@h acc :You are now logged in");
         await p.Next<OwnAccountChangedEvent>();
-        await p.Settle();
-        Assert.DoesNotContain(server.Transcript, l => l.Contains("#x1400", StringComparison.Ordinal));
+
+        // Another automatic join goes at the end of the same queue.
+        p.Network.UpdateSettings(settings with { Channels = [new("#last")] });
+        await server.Expect("JOIN #last");
+        var again = server.Transcript.Skip(sent).Where(l => l.StartsWith("JOIN #x", StringComparison.Ordinal)).SelectMany(l => l[5..].Split(',')).ToList();
+        Assert.Equal(1000, again.Count);
+        Assert.Contains("#x999", again);
+        Assert.DoesNotContain("#x1000", again);
     }
 
     [Theory]
@@ -773,6 +787,48 @@ public sealed class AuditTests
         server.Hang();
         server = await p.AcceptLater();
         await server.Expect("NICK ann");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changing_the_port_keeps_channels_but_new_ones_wait_for_the_new_port(bool duringGreeting)
+    {
+        var settings = Pretend.Settings("#saved") with { Pace = SendPace.None };
+        await using var p = new Pretend(settings);
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN #saved");
+        await p.Network.JoinAsync("#mine");
+        await server.Expect("JOIN #mine");
+        server.Send(":me!u@h JOIN #mine");
+        await p.Next<JoinedEvent>();
+        if (duringGreeting)
+        {
+            server.Hang();
+            await p.Next<DisconnectedEvent>();
+            await p.Pass(7);
+            server = await p.Accept();
+            await server.Expect("USER");
+        }
+
+        p.Network.UpdateSettings(settings with { Port = 7000, Channels = [new("#saved"), new("#new")] });
+        if (duringGreeting)
+        {
+            server.Send(":s CAP * LS :", ":s 001 me :Welcome", ":s 376 me :End");
+            Assert.Equal("JOIN #saved,#mine", await server.Expect("JOIN"));
+        }
+
+        await p.Network.SendAsync(new IrcMessage("TIME"));
+        await server.Expect("TIME");
+        Assert.DoesNotContain(server.Transcript, l => l.Contains("#new", StringComparison.Ordinal));
+
+        server.Hang();
+        var lost = await p.Next<DisconnectedEvent>();
+        await p.Pass(lost.RetryIn!.Value.TotalSeconds + 1);
+        server = await p.Arrive();
+        Assert.Equal(7000, server.Options.Port);
+        Assert.Equal("JOIN #saved,#mine,#new", await server.Expect("JOIN"));
     }
 
     [Fact]

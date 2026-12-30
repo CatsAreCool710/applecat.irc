@@ -46,6 +46,12 @@ internal sealed partial class IrcSession
 
     private void HandleNumeric(IrcMessage message, string code, Context context, DateTimeOffset time)
     {
+        // Only these two numbers name the command. With a label, any error can answer a question.
+        if (code[0] is '4' or '5' && RequestRefused(code is "421" or "461" ? message[1] : null, LabelOf(message, context), code, message.Last))
+        {
+            return;
+        }
+
         // The first parameter is always our nick, so the interesting ones start at 1.
         switch (code)
         {
@@ -98,10 +104,10 @@ internal sealed partial class IrcSession
                 // Asked for several at once, some servers give one end for all.
                 foreach (var nick in message[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (_typingRefused is { } refused && Same(refused[1], nick))
+                    if (_typing.TryGet(nick, out var typing) && typing.Refused is { } refused)
                     {
                         // It was about this question, and not about typing.
-                        _typingRefused = null;
+                        typing.Refused = null;
                         Raise(new ServerReplyEvent(ReplySeverity.Error, refused.Command, [refused[1]], refused.Last), time);
                     }
 
@@ -152,6 +158,7 @@ internal sealed partial class IrcSession
             case "600" or "604": SetOnline(message[1], isOnline: true, time); break;
             case "601" or "605": SetOnline(message[1], isOnline: false, time); break;
             case "602" or "603" or "606" or "607": break;
+            case "421" when message[1].Equals("MONITOR", StringComparison.OrdinalIgnoreCase) && MonitorRefused(): break;
             case "734" when WatchRefused(message[2]): break;
             case "512" when Rules.HasWatch && WatchRefused(message[1]): break;
             case "352" or "354" when ToldWho(message, code, time): break;
@@ -230,6 +237,12 @@ internal sealed partial class IrcSession
             // Logged in already, on servers that allow it only once. Before being let in it proves nothing.
             case "907" when IsRegistered && _login is not null:
                 _login = null;
+                if (_loginAsked is not null && !string.Equals(_account, _details?.Account, StringComparison.OrdinalIgnoreCase))
+                {
+                    LoginFailed(LoginFailure.Refused, message.Last, time);
+                    break;
+                }
+
                 _loginSettled = true;
                 Raise(new ServerReplyEvent(ReplySeverity.Info, code, [], message.Last), time);
                 AnswerLogin();
@@ -255,7 +268,7 @@ internal sealed partial class IrcSession
                 break;
 
             case "403" or "405" or "437" or "439" or "448" or "470" or "471" or "473" or "474" or "475" or "476" or "477" or "479" or "480"
-                or "485" or "488" or "489" or "500" or "520" or "524"
+                or "485" or "488" or "489" or "500" or "520" or "524" or "926"
                 when Rules.IsChannel(message[1]) && !IsJoined(message[1]) && LabelOf(message, context) is null:
                 Raise(new JoinFailedEvent(message[1], code, message.Last), time);
                 break;
@@ -278,10 +291,10 @@ internal sealed partial class IrcSession
     [GeneratedRegex(@"^\[\+[^\]]*\] ?", RegexOptions.CultureInvariant)]
     private static partial Regex ListedModes();
 
-    private void EndFor(SessionEnd reason, IrcMessage message, string code, DateTimeOffset time)
+    private void EndFor(SessionEnd reason, IrcMessage message, string code, DateTimeOffset time, string? command = null)
     {
         _isEnding = true;
-        Raise(new ServerReplyEvent(ReplySeverity.Error, code, [], message.Last), time);
+        Raise(new ServerReplyEvent(ReplySeverity.Error, code, [], message.Last) { Command = command is "*" or "" ? null : command }, time);
         _effects.Add(new EndEffect(reason, message.Last));
     }
 
@@ -299,6 +312,8 @@ internal sealed partial class IrcSession
     // FAIL command code context... :description
     private void StandardReply(IrcMessage message, Context context, DateTimeOffset time)
     {
+        var command = message[0].ToUpperInvariant();
+        var code = message[1].ToUpperInvariant();
         var details = message.Parameters.Length > 3 ? message.Parameters[2..^1] : [];
         var severity = message.Command.ToUpperInvariant() switch
         {
@@ -309,12 +324,10 @@ internal sealed partial class IrcSession
         var label = LabelOf(message, context);
         if (severity == ReplySeverity.Error)
         {
-            var command = message[0].ToUpperInvariant();
-
             // soju says what is wrong, and only beside that with what.
-            var problem = command == "BOUNCER" && message[1].EndsWith("_ATTRIBUTE", StringComparison.Ordinal) && !details.IsEmpty
+            var problem = command == "BOUNCER" && code.EndsWith("_ATTRIBUTE", StringComparison.Ordinal) && !details.IsEmpty
                 ? $"{message.Last} ({details[^1]})" : message.Last;
-            if (RequestRefused(command, label, message[1], problem)
+            if (RequestRefused(command, label, code, problem)
                 || (command == "BATCH" && LongMessageRefused(label, message.Last, time))
                 || ((label is not null || command is "PRIVMSG" or "NOTICE")
                     && Undelivered(label, details.IsEmpty ? "" : details[0], message.Last, time)))
@@ -322,7 +335,7 @@ internal sealed partial class IrcSession
                 return;
             }
 
-            if (command == "METADATA" && WasOnlyFollowing(message[1], details))
+            if (command == "METADATA" && WasOnlyFollowing(code, details))
             {
                 return;
             }
@@ -333,14 +346,23 @@ internal sealed partial class IrcSession
                 return;
             }
 
-            if (message[1] == "ACCOUNT_REQUIRED" && !IsRegistered)
+            if (code == "ACCOUNT_REQUIRED" && !IsRegistered)
             {
-                EndFor(SessionEnd.LoginFailed, message, message[1], time);
+                EndFor(SessionEnd.LoginFailed, message, code, time, command);
+                return;
+            }
+
+            if (command == "JOIN" && !details.IsEmpty && Rules.IsChannel(details[0]) && !IsJoined(details[0]))
+            {
+                var detail = code == "CHANNEL_RENAMED" && details.Length > 1 && Rules.IsChannel(details[1])
+                    && !message.Last.Split(' ').Any(word => Same(word, details[1]) || Same(word.TrimEnd('.', ',', ':', ';', '!', '?'), details[1]))
+                    ? $"{message.Last} ({details[1]})" : message.Last;
+                Raise(new JoinFailedEvent(details[0], code, detail), time);
                 return;
             }
         }
 
-        Raise(new ServerReplyEvent(severity, message[1], details, message.Last), time);
+        Raise(new ServerReplyEvent(severity, code, details, message.Last) { Command = command is "*" or "" ? null : command }, time);
     }
 
     private int _greetingWeight;
@@ -469,7 +491,13 @@ internal sealed partial class IrcSession
                 whois.User = whois.User with { Nick = message[1], User = message[2], Host = message[3], RealName = message.Last };
                 break;
             case "312": whois.Server = message[2]; break;
-            case "313": whois.IsOperator = true; break;
+            case "313":
+                whois.IsOperator = true;
+                whois.User = whois.User with { IsServerOperator = true };
+                break;
+            case "335" when Rules.BotMode is not null:
+                whois.User = whois.User with { IsBot = true };
+                goto default;
             case "317":
                 if (long.TryParse(message[2], NumberStyles.None, CultureInfo.InvariantCulture, out var idle) && idle < int.MaxValue)
                 {

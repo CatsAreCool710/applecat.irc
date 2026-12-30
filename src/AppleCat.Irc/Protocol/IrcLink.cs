@@ -47,13 +47,17 @@ public sealed record IrcLink(string Host, int Port, bool UseTls, string? Channel
 
         var key = Uri.UnescapeDataString(uri.Query.TrimStart('?'));
         return new IrcLink(
-            uri.Host,
+            uri.HostNameType == UriHostNameType.IPv6 ? uri.DnsSafeHost : uri.Host,
             uri.Port == -1 ? 6697 : uri.Port,
             useTls,
             channel.Length == 0 ? null : channel[0] is '#' or '&' or '+' or '!' ? channel : "#" + channel,
             key.Length == 0 || key.AsSpan().ContainsAny("\r\n\0 ") ? null : key);
     }
 
+    internal static string HostAndPort(string host, int port) =>
+        (host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('[') ? $"[{host}]" : host)
+        + ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>The place only: never the key.</summary>
-    public override string ToString() => $"{(UseTls ? "ircs" : "irc")}://{Host}:{Port}/{Channel}";
+    public override string ToString() => $"{(UseTls ? "ircs" : "irc")}://{HostAndPort(Host, Port)}/{Channel}";
 }

@@ -29,15 +29,22 @@ internal sealed partial class IrcSession
     private const string Concatenated = "draft/multiline-concat";
     private static readonly TimeSpan TypingEvery = TimeSpan.FromSeconds(3);
 
-    private string? _typingTo;
-    private TypingState _typingState;
-    private long _typingSaidAt;
+    private readonly NameMap<Typing> _typing = new(CaseMapping.Rfc1459);
 
-    /// <summary>The server may still say that nobody is there to see us type. It says so once.</summary>
-    private bool _isTypingUnanswered;
+    private sealed class Typing
+    {
+        public TypingState State { get; set; }
 
-    /// <summary>What was kept quiet for that, in case it was the answer to a question about them.</summary>
-    private IrcMessage? _typingRefused;
+        public long SaidAt { get; set; }
+
+        public TypingState? Pending { get; set; }
+
+        /// <summary>The server may still say that nobody is there to see us type. It says so once.</summary>
+        public bool IsUnanswered { get; set; }
+
+        /// <summary>What was kept quiet for that, in case it was the answer to a question about them.</summary>
+        public IrcMessage? Refused { get; set; }
+    }
 
     // ---- Doing it.
 
@@ -45,24 +52,75 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> Type(string target, TypingState state)
     {
         CheckTarget(target);
-        var isSame = _typingTo is not null && Same(_typingTo, target);
-        var isNews = !isSame || state != _typingState;
-        var isTooSoon = isSame && _options.Clock.GetElapsedTime(_typingSaidAt) < TypingEvery;
-
-        // Its contacts are people. Channels and its own root aren't told.
-        var asRequest = IsBitlBee && !Rules.IsChannel(target) && !Same(target, "root") && !target.StartsWith('*');
-        if (!(asRequest || CanTag("typing")) || (!isSame && state != TypingState.Active)
-            || (state == TypingState.Active ? isTooSoon : !isNews || _typingState == TypingState.Done))
+        if (!_typing.TryGet(target, out var typing))
         {
-            return Take();
+            if (state != TypingState.Active)
+            {
+                return Take();
+            }
+
+            typing = new();
+        }
+        else
+        {
+            typing.Pending = null;
+            if (state != TypingState.Active && (state == typing.State || typing.State == TypingState.Done))
+            {
+                return Take();
+            }
+
+            if (_options.Clock.GetElapsedTime(typing.SaidAt) < TypingEvery)
+            {
+                typing.Pending = state == TypingState.Active ? null : state;
+                return Take();
+            }
         }
 
-        (_typingTo, _typingState, _typingSaidAt) = (target, state, _options.Clock.GetTimestamp());
-        _isTypingUnanswered = true;
+        TellTyping(target, typing, state);
+        return Take();
+    }
+
+    private void StopTyping(string target)
+    {
+        // A message says we're done, but a refusal to pass on the typing could still come.
+        if (_typing.TryGet(target, out var typing))
+        {
+            typing.Pending = null;
+            typing.State = TypingState.Done;
+        }
+    }
+
+    private void TellTypingIfDue()
+    {
+        foreach (var (target, typing) in _typing.ToList())
+        {
+            var since = _options.Clock.GetElapsedTime(typing.SaidAt);
+            if (since >= TimeSpan.FromMinutes(1))
+            {
+                _typing.Remove(target);
+            }
+            else if (typing.Pending is { } state && since >= TypingEvery)
+            {
+                typing.Pending = null;
+                TellTyping(target, typing, state);
+            }
+        }
+    }
+
+    private void TellTyping(string target, Typing typing, TypingState state)
+    {
+        // Its contacts are people. Channels and its own root aren't told.
+        var asRequest = IsBitlBee && !Rules.IsChannel(target) && !Same(target, "root") && !target.StartsWith('*');
+        if (!(asRequest || CanTag("typing")))
+        {
+            return;
+        }
+
+        (typing.State, typing.SaidAt, typing.IsUnanswered) = (state, _options.Clock.GetTimestamp(), true);
+        _typing[target] = typing;
         _effects.Add(new SendEffect(
             asRequest ? new IrcMessage("PRIVMSG", target, $"{Ctcp}TYPING {state switch { TypingState.Active => 1, TypingState.Paused => 2, _ => 0 }}{Ctcp}")
                 : new IrcMessage("TAGMSG", target).WithTag("+typing", state.ToString().ToLowerInvariant()), SendPriority.Background));
-        return Take();
     }
 
     /// <summary>BitlBee, which takes people on other chat networks into IRC, knows no tags, and tells of typing in its own way.</summary>
@@ -86,20 +144,26 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> React(string target, string messageId, string reaction, bool isAdded)
     {
         CheckTarget(target);
-        if (!CanTag("draft/react"))
+        var takeBack = !isAdded && Rules.AllowsTag("draft/unreact");
+        var oldTakeBack = !isAdded && Rules.AllowsTag(OldUnreact);
+        if (!Has("message-tags") || !Rules.AllowsReactions || !(isAdded || takeBack || oldTakeBack))
         {
             throw new RequestFailedException("UNSUPPORTED", "The server doesn't pass on reactions.");
         }
 
-        var message = Replying(new IrcMessage("TAGMSG", target), messageId)
-            .WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
-        if (!isAdded && CanTag(OldUnreact))
+        var message = new IrcMessage("TAGMSG", target);
+        if (isAdded || takeBack)
+        {
+            message = message.WithTag(isAdded ? "+draft/react" : "+draft/unreact", reaction);
+        }
+
+        if (oldTakeBack)
         {
             // Programs from before 2026 know only this one. Taking a reaction back twice does nothing.
             message = message.WithTag("+" + OldUnreact, reaction);
         }
 
-        _effects.Add(new SendEffect(NotTooLong(message), SendPriority.User));
+        _effects.Add(new SendEffect(NotTooLong(Replying(message, messageId)), SendPriority.User));
         return Take();
     }
 
@@ -114,7 +178,7 @@ internal sealed partial class IrcSession
     {
         var line = message.ToLine();
         var tags = message.Tags.IsEmpty ? 0 : line.IndexOf(' ', StringComparison.Ordinal) + 1;
-        return Encoding.GetByteCount(line.AsSpan(0, tags)) > MostTagBytes || Encoding.GetByteCount(line.AsSpan(tags)) > Rules.LineLength - 2;
+        return TextEncodings.Utf8.GetByteCount(line.AsSpan(0, tags)) > MostTagBytes || Encoding.GetByteCount(line.AsSpan(tags)) > Rules.LineLength - 2;
     }
 
     private IrcMessage NotTooLong(IrcMessage message) =>
@@ -128,8 +192,15 @@ internal sealed partial class IrcSession
     // The newer name is the standard's; many programs still know only the older one.
     private IrcMessage Replying(IrcMessage message, string messageId)
     {
-        message = Rules.AllowsTag("reply") ? message.WithTag("+reply", messageId) : message;
-        return Rules.AllowsTag("draft/reply") ? message.WithTag("+draft/reply", messageId) : message;
+        var current = Rules.AllowsTag("reply");
+        message = current ? message.WithTag("+reply", messageId) : message;
+        if (!Rules.AllowsTag("draft/reply"))
+        {
+            return message;
+        }
+
+        var both = message.WithTag("+draft/reply", messageId);
+        return current && IsTooLong(both) ? message : both;
     }
 
     /// <summary>
@@ -143,7 +214,7 @@ internal sealed partial class IrcSession
             return null;
         }
 
-        var limits = Limits(_offered.GetValueOrDefault(Multiline, ""));
+        var limits = Limits(_seen.GetValueOrDefault(Multiline, ""));
         var mostBytes = limits.GetValueOrDefault("max-bytes", 0);
         var mostLines = limits.GetValueOrDefault("max-lines", 100);
         room = Math.Min(room, mostBytes);
@@ -221,12 +292,12 @@ internal sealed partial class IrcSession
     /// </summary>
     private bool WasOnlyTyping(IrcMessage refusal)
     {
-        if (!_isTypingUnanswered || _typingTo is null || !Same(_typingTo, refusal[1]) || _options.Clock.GetElapsedTime(_typingSaidAt) >= TimeSpan.FromSeconds(30))
+        if (!_typing.TryGet(refusal[1], out var typing) || !typing.IsUnanswered || _options.Clock.GetElapsedTime(typing.SaidAt) >= TimeSpan.FromSeconds(30))
         {
             return false;
         }
 
-        (_isTypingUnanswered, _typingRefused) = (false, refusal);
+        (typing.IsUnanswered, typing.Refused) = (false, refusal);
         return true;
     }
 
@@ -277,7 +348,7 @@ internal sealed partial class IrcSession
 
         foreach (var (name, value) in tags)
         {
-            if (!isOwn && !_inHistory && name.StartsWith('+') && !OwnEventTags.Contains(name.Split('/')[^1].TrimStart('+')))
+            if (!isOwn && !_inHistory && name.StartsWith('+') && !OwnEventTags.Contains(name[1..]))
             {
                 Raise(new ClientTagEvent(source, conversation, name[1..], value), time);
             }
@@ -301,16 +372,19 @@ internal sealed partial class IrcSession
     }
 
     /// <summary>Tags that are told in events of their own.</summary>
-    private static readonly ImmutableArray<string> OwnEventTags = ["typing", "reply", "react", "unreact", "react-removed", "channel-context"];
+    private static readonly ImmutableArray<string> OwnEventTags =
+    [
+        "typing", "reply", "react", "unreact", "react-removed", "channel-context",
+        "draft/typing", "draft/reply", "draft/react", "draft/unreact", OldUnreact, "draft/channel-context",
+    ];
 
     private static string? RepliesTo(IrcMessage message) =>
         NullIfEmpty(message.Tags.GetValueOrDefault("+reply") ?? message.Tags.GetValueOrDefault("+draft/reply"));
 
-    private void Redacted(IrcMessage message, DateTimeOffset time)
+    private void Redacted(IrcMessage message, Context context, DateTimeOffset time)
     {
         var by = message.Source ?? new IrcSource("");
-        var target = message[0];
-        var conversation = Rules.IsChannel(target) ? ChannelName(target) : IsMe(target) ? by.Name : target;
+        var conversation = ConversationOf(message[0], by, IsMe(by.Name), context, out _) ?? message[0];
         Raise(new RedactedEvent(conversation, message[1], message.Source, message[2]), time);
     }
 

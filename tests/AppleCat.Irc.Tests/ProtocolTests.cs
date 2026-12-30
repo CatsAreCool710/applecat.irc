@@ -34,6 +34,16 @@ public sealed class ProtocolTests
         Assert.Throws<FormatException>(() => new IrcMessage(command, target, text).ToLine());
 
     [Fact]
+    public void An_IPv6_link_keeps_the_brackets_only_in_the_link()
+    {
+        var link = IrcLink.Parse("irc://[2001:db8::1]/cats");
+        Assert.NotNull(link);
+        Assert.Equal("2001:db8::1", link.Host);
+        Assert.Equal("ircs://[2001:db8::1]:6697/#cats", link.ToString());
+        Assert.Equal(link, IrcLink.Parse(link.ToString()));
+    }
+
+    [Fact]
     public void Case_mappings_fold_as_the_server_does()
     {
         Assert.True(CaseMapping.Rfc1459.Equals("Nick[]\\~", "nick{}|^"));
@@ -124,6 +134,13 @@ public sealed class ProtocolTests
         Assert.Equal([new string('a', 70)], MessageSplitter.Split(new string('a', 70), 70, null, marks));
         Assert.Equal(new string('a', 70), MessageSplitter.Split(new string('a', 90), 70, null, new(new string('.', 40), ""))[0]);
         Assert.Equal(["\x02" + new string('a', 66) + " ->", "<- \x02" + "aaaa"], MessageSplitter.Split("\x02" + new string('a', 70), 70, null, marks));
+    }
+
+    [Fact]
+    public void The_tags_and_the_text_can_have_different_encodings()
+    {
+        Assert.Equal("@+draft/react=👍 PRIVMSG me café", TextEncodings.Decode([.. "@+draft/react=👍 PRIVMSG me caf"u8, 0xE9], TextEncodings.Western));
+        Assert.Equal("PRIVMSG me café", TextEncodings.Decode([.. "PRIVMSG me café"u8, 0xC3], TextEncodings.Western));
     }
 
     [Fact]

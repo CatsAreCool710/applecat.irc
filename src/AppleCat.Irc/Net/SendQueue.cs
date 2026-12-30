@@ -45,14 +45,20 @@ internal sealed class SendQueue(TimeProvider clock)
     public void Add(OutgoingLine line, SendPriority priority) => _waiting[(int)priority].Enqueue(line);
 
     /// <summary>Takes the next line that may go now. If one must wait, says how long.</summary>
-    public OutgoingLine? Take(out TimeSpan? wait)
+    public OutgoingLine? Take(out TimeSpan? wait, bool immediateOnly = false)
     {
         wait = null;
         var now = Now;
         var queue = Array.Find(_waiting, q => q.Count > 0);
-        if (queue is null)
+        if (queue is null || (immediateOnly && !ReferenceEquals(queue, _waiting[(int)SendPriority.Immediate])))
         {
             return null;
+        }
+
+        if (Pace == SendPace.None)
+        {
+            // Even the highest byte rate would charge a tick for a long line.
+            return queue.Dequeue();
         }
 
         var ahead = _paidUntil - now;

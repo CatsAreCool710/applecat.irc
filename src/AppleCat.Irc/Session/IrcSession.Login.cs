@@ -61,14 +61,14 @@ internal sealed partial class IrcSession
     /// </summary>
     private static readonly ImmutableArray<string> NoListOnJoin = ["no-implicit-names", "draft/no-implicit-names", "soju.im/no-implicit-names"];
 
-    private readonly Dictionary<string, string> _offered = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _enabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _offered = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _enabled = new(StringComparer.Ordinal);
 
-    /// <summary>What the server said of each, whether we want it or not, for people to look at.</summary>
-    private readonly SortedDictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SortedSet<string> _refused = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SortedSet<string> _withdrawn = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<List<string>> _requests = [];
+    /// <summary>What the server said of each, also for those we never ask for.</summary>
+    private readonly SortedDictionary<string, string> _seen = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _refused = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _withdrawn = new(StringComparer.Ordinal);
+    private readonly List<CapabilityRequest> _requests = [];
     private readonly HashSet<string> _methodsTried = new(StringComparer.Ordinal);
     private ImmutableArray<string> _methodsNamed = [];
     private bool _listed;
@@ -93,7 +93,7 @@ internal sealed partial class IrcSession
     private ImmutableArray<string> _unwanted;
 
     /// <summary>What the user told the server to stop using on this connection.</summary>
-    private readonly HashSet<string> _turnedOff = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _turnedOff = new(StringComparer.Ordinal);
     private SaslExchange? _login;
 
     /// <summary>When the login last got further.</summary>
@@ -108,8 +108,8 @@ internal sealed partial class IrcSession
     /// <summary>The account that the server named while logging in.</summary>
     private string? _loggedInAs;
 
-    /// <summary>The request to log in that is being answered, and when it was made.</summary>
-    private (long Id, long At)? _loginAsked;
+    /// <summary>The request being answered and the account to go back to if it fails.</summary>
+    private (long Id, long At, LoginDetails? Previous)? _loginAsked;
     private string _challenge = "";
     private string _wantedNick;
     private int _nickTries;
@@ -197,6 +197,12 @@ internal sealed partial class IrcSession
                         _offered.Remove(name);
                         _enabled.Remove(name);
                         _refused.Remove(name);
+                        foreach (var request in _requests)
+                        {
+                            request.Forget(name);
+                            request.Forget("-" + name);
+                        }
+
                         if (_seen.Remove(name) && _withdrawn.Count < MostOffered)
                         {
                             _withdrawn.Add(name);
@@ -210,54 +216,108 @@ internal sealed partial class IrcSession
                     }
                 }
 
-                RaiseCapabilities(time);
+                FinishRequests(time);
                 break;
 
             case "ACK":
-                foreach (var name in names)
+                foreach (var answer in names)
                 {
-                    if (name.StartsWith('-'))
+                    // Some servers repeat the value they offered with the name.
+                    var name = answer.Split('=', 2)[0];
+                    if (_requests.Find(r => r.Waiting.Contains(name)) is { } request)
+                    {
+                        request.Waiting.Remove(name);
+                    }
+                    else if (name.StartsWith('-'))
                     {
                         _enabled.Remove(name[1..]);
                     }
-                    else if (_requests.Exists(r => r.Contains(name, StringComparer.OrdinalIgnoreCase)))
-                    {
-                        _enabled.Add(name);
-                    }
-
-                    foreach (var request in _requests)
-                    {
-                        request.RemoveAll(r => r.Equals(name, StringComparison.OrdinalIgnoreCase));
-                    }
                 }
 
-                _requests.RemoveAll(r => r.Count == 0);
-                RaiseCapabilities(time);
-                if (names.Contains(EarlyRules) && !IsRegistered)
-                {
-                    SendNow("ISUPPORT");
-                }
-
-                if (names.Contains("sasl"))
-                {
-                    StartLogin(time);
-                }
-
-                EndNegotiationIfDone(time);
+                FinishRequests(time);
                 break;
 
             case "NAK":
-                Refused(names);
+                var rejected = Refused(names);
                 if (_loginAsked is not null && !_offered.ContainsKey("sasl"))
                 {
                     LoginFailed(LoginFailure.NotOffered, "", time);
                 }
 
-                RaiseCapabilities(time);
+                RaiseCapabilities(time, rejected);
                 EndNegotiationIfDone(time);
                 break;
         }
     }
+
+    /// <summary>The server can answer in parts. None of it counts until we have the whole answer.</summary>
+    private sealed class CapabilityRequest(List<string> names)
+    {
+        public List<string> Names { get; } = names;
+        public HashSet<string> Waiting { get; } = new(names, StringComparer.Ordinal);
+
+        public void Forget(string name)
+        {
+            Waiting.Remove(name);
+            Names.RemoveAll(n => n == name);
+        }
+    }
+
+    private void FinishRequests(DateTimeOffset time)
+    {
+        List<string> started = [];
+        foreach (var request in _requests.Where(r => r.Waiting.Count == 0))
+        {
+            foreach (var name in request.Names)
+            {
+                if (name.StartsWith('-'))
+                {
+                    _enabled.Remove(name[1..]);
+                }
+                else if (_enabled.Add(name))
+                {
+                    started.Add(name);
+                }
+            }
+        }
+
+        _requests.RemoveAll(r => r.Waiting.Count == 0);
+        CheckBatches();
+        RaiseCapabilities(time);
+        if (started.Contains("batch"))
+        {
+            Request();
+        }
+
+        if (IsReady && (started.Contains(Metadata) || started.Contains("batch")))
+        {
+            FollowMetadata();
+        }
+
+        if (IsReady && (started.Contains("away-notify") || started.Contains("account-notify")))
+        {
+            foreach (var channel in _channels.Values)
+            {
+                AskWho(channel);
+            }
+        }
+
+        if (started.Contains(EarlyRules) && !IsRegistered)
+        {
+            SendNow("ISUPPORT");
+        }
+
+        if (started.Contains("sasl"))
+        {
+            StartLogin(time);
+        }
+
+        EndNegotiationIfDone(time);
+    }
+
+    /// <summary>Only people can leave out the capitals, and the exact name comes first.</summary>
+    private string AsOffered(string name) => _seen.ContainsKey(name) ? name
+        : _seen.Keys.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name;
 
     /// <summary>Asks for capabilities, or with a - before the name for the server to stop using one.</summary>
     public ImmutableArray<SessionEffect> RequestCapabilities(IReadOnlyList<string> names)
@@ -275,8 +335,10 @@ internal sealed partial class IrcSession
             }
         }
 
-        foreach (var name in names)
+        foreach (var typed in names)
         {
+            var name = typed.StartsWith('-') ? "-" + AsOffered(typed[1..]) : AsOffered(typed);
+
             // What the user turned off stays off, whatever else the server offers later.
             _ = name.StartsWith('-') ? _turnedOff.Add(name[1..]) : _turnedOff.Remove(name);
 
@@ -286,6 +348,9 @@ internal sealed partial class IrcSession
 
         return Take();
     }
+
+    private bool NeededForBinding(string name) =>
+        _options.BouncerNetworkId is not null && name == "soju.im/bouncer-networks";
 
     private void Offer(string[] names)
     {
@@ -304,11 +369,6 @@ internal sealed partial class IrcSession
                 _seen[name] = value;
                 _withdrawn.Remove(name);
                 _refused.Remove(name);
-            }
-
-            if (name is not ("sts" or "sasl") && _unwanted.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                continue;
             }
 
             _offered[name] = value;
@@ -344,6 +404,26 @@ internal sealed partial class IrcSession
         }
     }
 
+    private static bool NeedsBatch(string name) =>
+        name is "draft/chathistory" or "draft/event-playback" or Found or Multiline or "labeled-response" or Metadata;
+
+    private bool AskingFor(string name) => _requests.Exists(r => r.Names.Contains(name));
+
+    private void CheckBatches()
+    {
+        if (!Has("batch") || !Has(Metadata))
+        {
+            _syncLater.Clear();
+            _followed.Clear();
+        }
+
+        // With history on, the server leaves it to us to ask for missed messages.
+        if (!Has("batch") && Has("draft/chathistory") && !AskingFor("-draft/chathistory"))
+        {
+            Ask(["-draft/chathistory"]);
+        }
+    }
+
     private void Request()
     {
         if (_isEnding)
@@ -351,7 +431,10 @@ internal sealed partial class IrcSession
             return;
         }
 
-        var wanted = Understood.Where(c => _offered.ContainsKey(c) && !_enabled.Contains(c)).ToList();
+        var unwanted = _unwanted.Select(AsOffered).ToHashSet(StringComparer.Ordinal);
+        bool Offered(string name) => _offered.ContainsKey(name) && (NeededForBinding(name) || !unwanted.Contains(name));
+
+        var wanted = Understood.Where(c => Offered(c) && !_enabled.Contains(c)).ToList();
         if (_details is not null && _offered.ContainsKey("sasl") && !_enabled.Contains("sasl"))
         {
             wanted.Add("sasl");
@@ -360,36 +443,40 @@ internal sealed partial class IrcSession
         if (_options.WantsCapability is { } wants)
         {
             // Those two have ways of their own, and nobody wants encryption to begin halfway.
-            wanted.AddRange(_offered.Keys.Where(c => !_enabled.Contains(c) && !wanted.Contains(c) && c is not ("sts" or "sasl" or "tls") && wants(c)));
+            wanted.AddRange(_offered.Keys.Where(c => Offered(c) && !_enabled.Contains(c) && !wanted.Contains(c) && c is not ("sts" or "sasl" or "tls") && wants(c)));
         }
 
-        if (_offered.ContainsKey(OldExtendedMonitor) && !_offered.ContainsKey("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
+        if (Offered(OldExtendedMonitor) && !Offered("extended-monitor") && !_enabled.Contains(OldExtendedMonitor))
         {
             wanted.Add(OldExtendedMonitor);
         }
 
-        if (_offered.ContainsKey(OldServerTime) && !_offered.ContainsKey("server-time") && !_enabled.Contains(OldServerTime))
+        if (Offered(OldServerTime) && !Offered("server-time") && !_enabled.Contains(OldServerTime))
         {
             wanted.Add(OldServerTime);
         }
 
-        if (_offered.ContainsKey(OldReadMarker) && !_offered.ContainsKey(ReadMarker) && !_enabled.Contains(OldReadMarker))
+        if (Offered(OldReadMarker) && !Offered(ReadMarker) && !_enabled.Contains(OldReadMarker))
         {
             wanted.Add(OldReadMarker);
         }
 
-        if (_offered.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.OrdinalIgnoreCase)) && NoListOnJoin.FirstOrDefault(_offered.ContainsKey) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
+        if (_seen.Keys.Any(k => k.StartsWith(SojuPrefix, StringComparison.Ordinal)) && NoListOnJoin.FirstOrDefault(Offered) is { } noList && !NoListOnJoin.Any(_enabled.Contains))
         {
             wanted.Add(noList);
         }
 
-        if (_offered.ContainsKey("draft/chathistory"))
+        wanted.RemoveAll(c => AskingFor(c) || (!NeededForBinding(c) && _turnedOff.Contains(c)));
+        if (!Has("batch") && !wanted.Contains("batch"))
+        {
+            wanted.RemoveAll(NeedsBatch);
+        }
+
+        if (wanted.Contains("draft/chathistory") || Has("draft/chathistory") || AskingFor("draft/chathistory"))
         {
             // Ergo has both, and this way of doing it is the poorer one.
             wanted.RemoveAll(c => c.StartsWith("znc.in/", StringComparison.Ordinal));
         }
-
-        wanted.RemoveAll(c => _turnedOff.Contains(c) || (c != "sasl" && _unwanted.Contains(c, StringComparer.OrdinalIgnoreCase)) || _requests.Any(r => r.Contains(c)));
 
         // Short enough for any server's line, with room for its answer's longer start.
         List<string> request = [];
@@ -412,49 +499,78 @@ internal sealed partial class IrcSession
 
     private void Ask(List<string> request)
     {
-        _requests.Add(request);
+        _requests.Add(new CapabilityRequest(request));
         SendNow("CAP", "REQ", string.Join(' ', request));
     }
 
     // Servers refuse a whole request for one capability in it, so ask for each alone. They may
     // also cut the refused list short, so go by order too: answers come in the order we asked.
-    private void Refused(string[] names)
+    private string? Refused(string[] names)
     {
-        var request = _requests.Find(r => names.Length > 0 && r.Contains(names[0])) ?? _requests.FirstOrDefault();
-        if (request is null)
+        var pending = _requests.Find(r => names.Length > 0 && r.Names.Contains(names[0])) ?? _requests.FirstOrDefault();
+        if (pending is null)
         {
-            return;
+            return null;
         }
 
-        _requests.Remove(request);
+        _requests.Remove(pending);
+        var request = pending.Names;
         if (request.Count > 1)
         {
             foreach (var name in request)
             {
-                Ask([name]);
+                // Wait for the answer about batches before trying what needs them.
+                if (Has("batch") || !NeedsBatch(name))
+                {
+                    Ask([name]);
+                }
             }
         }
         else if (!request[0].StartsWith('-'))
         {
             _offered.Remove(request[0]);
             _refused.Add(request[0]);
+            if (request[0] is "batch" or "draft/chathistory")
+            {
+                Request();
+            }
         }
+
+        return request.Count == 1 ? request[0] : null;
     }
 
-    private void RaiseCapabilities(DateTimeOffset time) =>
-        Raise(new CapabilitiesChangedEvent([.. _enabled])
+    private void RaiseCapabilities(DateTimeOffset time, string? rejected = null) =>
+        Raise(new CapabilitiesChangedEvent(_enabled.ToImmutableSortedSet(StringComparer.Ordinal))
         {
             KeepsProfiles = KeepsProfiles,
-            Offered = _seen.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
-            Refused = [.. _refused],
-            Withdrawn = [.. _withdrawn],
+            Offered = _seen.ToImmutableSortedDictionary(StringComparer.Ordinal),
+            Refused = _refused.ToImmutableSortedSet(StringComparer.Ordinal),
+            Rejected = rejected is null ? [] : [rejected],
+            Withdrawn = _withdrawn.ToImmutableSortedSet(StringComparer.Ordinal),
         }, time);
+
+    private void CannotBind(DateTimeOffset time)
+    {
+        if (!_isEnding)
+        {
+            const string reason = "The bouncer can't connect to the chosen network.";
+            Raise(new LoginFailedEvent(LoginFailure.NotOffered, reason), time);
+            _isEnding = true;
+            _effects.Add(new EndEffect(SessionEnd.LoginUnavailable, reason));
+        }
+    }
 
     /// <summary>The only place that ends negotiation: every request answered and no login left to do.</summary>
     private void EndNegotiationIfDone(DateTimeOffset time)
     {
         if (_negotiationEnded || _isEnding || IsRegistered || !_listed || _requests.Count > 0 || _login is not null)
         {
+            return;
+        }
+
+        if (_options.BouncerNetworkId is not null && !Has("soju.im/bouncer-networks"))
+        {
+            CannotBind(time);
             return;
         }
 
@@ -469,7 +585,7 @@ internal sealed partial class IrcSession
         }
 
         _negotiationEnded = true;
-        if (_options.BouncerNetworkId is { } network && Has("soju.im/bouncer-networks"))
+        if (_options.BouncerNetworkId is { } network)
         {
             SendNow("BOUNCER", "BIND", network);
         }
@@ -500,7 +616,7 @@ internal sealed partial class IrcSession
         }
 
         var id = ++_lastQuestionId;
-        _loginAsked = (id, _options.Clock.GetTimestamp());
+        _loginAsked = (id, _options.Clock.GetTimestamp(), _details);
         _details = details;
         _loginSettled = false;
         _loggedInAs = null;
@@ -522,6 +638,11 @@ internal sealed partial class IrcSession
     {
         if (_loginAsked is { } asked)
         {
+            if (code is not null)
+            {
+                _details = asked.Previous;
+            }
+
             _loginAsked = null;
             _effects.Add(new AnswerEffect(asked.Id, [], IsEnd: true, code, detail));
         }
@@ -702,9 +823,15 @@ internal sealed partial class IrcSession
 
     private void LoginRefused(string code, string detail, DateTimeOffset time)
     {
-        if (_login is null || (_isBrokenOff && code is "904" or "906"))
+        if (_isBrokenOff && code is "904" or "906")
         {
-            // The end of a login that we broke off. It mustn't end one begun since.
+            // Only the first answer belongs to the login we broke off.
+            _isBrokenOff = false;
+            return;
+        }
+
+        if (_login is null)
+        {
             return;
         }
 
@@ -778,16 +905,23 @@ internal sealed partial class IrcSession
         {
             // A bouncer says this again when its own connection comes back: the server behind it
             // may be another one, but our channels follow on their own.
-            _rulesAreStale = _watchingIsStale = true;
+            _rulesAreStale = true;
+            _secondGreetingAt = _options.Clock.GetTimestamp();
             _online.Clear();
-            _notWatched.Clear();
-            _polledIn.Clear();
+            ResetPolling();
             if (message[0].Length > 0 && !IsMe(message[0]))
             {
                 ChangedNick(new IrcSource(Nick), message[0], time);
             }
 
             Raise(new BouncerReturnedEvent(), time);
+            return;
+        }
+
+        if (_options.BouncerNetworkId is not null && !_negotiationEnded)
+        {
+            // A server that doesn't know CAP never let us choose a network.
+            CannotBind(time);
             return;
         }
 
@@ -827,13 +961,14 @@ internal sealed partial class IrcSession
             }
 
             FollowMetadata();
-            UpdateWatching();
         }
-        else if (_watchingIsStale)
+        else if (_secondGreetingAt is null)
         {
-            _watchingIsStale = false;
-            UpdateWatching();
+            return;
         }
+
+        _secondGreetingAt = null;
+        UpdateWatching();
     }
 
     // ---- Nicks.
@@ -844,8 +979,9 @@ internal sealed partial class IrcSession
         if (IsRegistered || _isEnding)
         {
             // Where the nick is among the rest depends on the reply, and some don't have it.
-            ImmutableArray<string> about = message.Parameters.Length > 2 ? message.Parameters[1..^1] : [];
-            var at = _nicksAskedFor.FindIndex(n => about.Any(a => IsAnswerTo(a, n)));
+            var start = message.Command == "400" || message.Command.Equals("FAIL", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            ImmutableArray<string> about = message.Parameters.Length > start + 1 ? message.Parameters[start..^1] : [];
+            var at = _nicksAskedFor.FindIndex(n => about.Any(a => IsAnswerTo(a, n.Nick)));
             if (at < 0 && (_nicksAskedFor.Count == 0 || (_regaining is { } ours && about.Any(a => IsAnswerTo(a, ours)))))
             {
                 // Quiet when only we wanted it, or when it is an old answer from before we got in.
@@ -855,14 +991,8 @@ internal sealed partial class IrcSession
 
             // Servers answer in order, so without a name it is about the first.
             at = Math.Max(at, 0);
-            var asked = _nicksAskedFor[at];
-            _nicksAskedFor.RemoveRange(0, at + 1);
-            if (_nicksAskedFor.Count == 0)
-            {
-                // The user knows that it didn't work. Getting it an hour later would be a surprise.
-                _wantedNick = _nickWantedBefore;
-            }
-
+            var asked = _nicksAskedFor[at].Nick;
+            FinishNicks(at, Nick);
             Raise(new NickRefusedEvent(asked, null, message.Last), time);
             return;
         }
@@ -890,8 +1020,28 @@ internal sealed partial class IrcSession
 
         // Nine characters suit the oldest servers. A nick refused for its spelling won't get
         // better with a number on it, so then use one that is fine anywhere.
+        var limit = Math.Min(9, Rules.NickLength ?? 9);
+        if (limit == 1)
+        {
+            return ((char)_options.Random.Next('A', 'Z' + 1)).ToString();
+        }
+
+        var name = isTaken ? _options.Nick : "Guest";
+        var end = 0;
+        while (end < name.Length)
+        {
+            var next = end + StringInfo.GetNextTextElementLength(name, end);
+            if (next > Math.Max(1, limit - 3))
+            {
+                break;
+            }
+
+            end = next;
+        }
+
+        var prefix = end == 0 ? "G" : name[..end];
         var digits = _options.Random.Next(100, 1000).ToString(CultureInfo.InvariantCulture);
-        return isTaken ? _options.Nick[..Math.Min(6, _options.Nick.Length)] + digits : "Guest" + digits;
+        return prefix + digits[..Math.Min(3, limit - prefix.Length)];
     }
 
     private const int MostNicksAskedFor = 10;
@@ -900,7 +1050,7 @@ internal sealed partial class IrcSession
     private string? _regaining;
 
     /// <summary>The nicks that the user asked for and the server hasn't answered yet, in order.</summary>
-    private readonly List<string> _nicksAskedFor = [];
+    private readonly List<(string Nick, long At)> _nicksAskedFor = [];
 
     /// <summary>The nick to get back again when the server refuses those asked for.</summary>
     private string _nickWantedBefore = "";
@@ -914,15 +1064,39 @@ internal sealed partial class IrcSession
     private bool IsAnswerTo(string nick, string asked) =>
         Same(nick, asked) || (nick.Length == Rules.NickLength && asked.StartsWith(nick, StringComparison.OrdinalIgnoreCase));
 
+    private void GiveUpOnNicks()
+    {
+        var at = _nicksAskedFor.FindLastIndex(n => _options.Clock.GetElapsedTime(n.At) > AnswerQuestionWithin);
+        if (at >= 0)
+        {
+            FinishNicks(at, Nick);
+        }
+    }
+
+    private void FinishNicks(int at, string current)
+    {
+        // Asking for the nick we have gets no answer, even when another request came before it.
+        while (at + 1 < _nicksAskedFor.Count && _nicksAskedFor[at + 1].Nick == current)
+        {
+            at++;
+        }
+
+        _nicksAskedFor.RemoveRange(0, at + 1);
+        if (_nicksAskedFor.Count == 0)
+        {
+            _wantedNick = _nickWantedBefore;
+        }
+    }
+
     /// <summary>We have another nick now. Returns false when nobody here asked for it.</summary>
     private bool NickGranted(string nick)
     {
-        var at = _nicksAskedFor.FindIndex(n => IsAnswerTo(nick, n));
+        var at = _nicksAskedFor.FindIndex(n => IsAnswerTo(nick, n.Nick));
         if (at >= 0)
         {
             // If the server refuses the next one, this is the one to keep.
-            GrantedNick = _nickWantedBefore = _nicksAskedFor[at];
-            _nicksAskedFor.RemoveRange(0, at + 1);
+            GrantedNick = _nickWantedBefore = _nicksAskedFor[at].Nick;
+            FinishNicks(at, nick);
             return true;
         }
 
@@ -940,10 +1114,30 @@ internal sealed partial class IrcSession
         // Some servers cut a nick that is too long. This is the most of it we can have.
         && !(Nick.Length == Rules.NickLength && _wantedNick.StartsWith(Nick, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Someone's nick may just have become free.</summary>
-    private void NickIsFree(string nick)
+    private (string Nick, long At)? _lostInSplit;
+
+    private void NickIsHere(string nick)
     {
-        if (NeedsNick && Same(nick, _wantedNick))
+        if (_lostInSplit is { } lost && Same(lost.Nick, nick))
+        {
+            _lostInSplit = null;
+        }
+    }
+
+    /// <summary>Someone's nick may just have become free.</summary>
+    private void NickIsFree(string nick, bool inNetsplit = false)
+    {
+        if (!NeedsNick || !Same(nick, _wantedNick))
+        {
+            return;
+        }
+
+        if (inNetsplit)
+        {
+            // Two servers can still have someone with this nick when they meet again.
+            _lostInSplit = (nick, _options.Clock.GetTimestamp());
+        }
+        else if (_lostInSplit is not { } lost || !Same(lost.Nick, nick))
         {
             _regaining = _wantedNick;
             Send(SendPriority.Automatic, "NICK", _wantedNick);

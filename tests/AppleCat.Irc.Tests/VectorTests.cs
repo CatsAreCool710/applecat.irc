@@ -24,9 +24,13 @@ namespace AppleCat.Irc.Tests;
 /// <summary>The IRC community's own test data for parsers (ircdocs/parser-tests).</summary>
 public sealed class VectorTests
 {
-    private static IEnumerable<Dictionary<object, object>> Load(string name) =>
-        ((List<object>)new DeserializerBuilder().Build().Deserialize<Dictionary<string, object>>(
-            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Vectors", name + ".yaml")))["tests"]).Cast<Dictionary<object, object>>();
+    private static IEnumerable<Dictionary<object, object>> Load(string name)
+    {
+        var tests = (List<object>)new DeserializerBuilder().Build().Deserialize<Dictionary<string, object>>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Vectors", name + ".yaml")))["tests"];
+        Assert.NotEmpty(tests);
+        return tests.Cast<Dictionary<object, object>>();
+    }
 
     private static string? Text(Dictionary<object, object> from, string key) => from.GetValueOrDefault(key) as string;
 

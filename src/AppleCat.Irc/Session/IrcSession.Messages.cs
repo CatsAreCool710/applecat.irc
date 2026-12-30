@@ -65,8 +65,10 @@ internal sealed partial class IrcSession
         /// <summary>The server was still there a while after, so it has arrived.</summary>
         public bool HasArrived { get; set; }
 
-        /// <summary>It was to ourselves, so one more copy will come.</summary>
-        public bool AwaitsSecondCopy { get; set; }
+        /// <summary>The server can change a message to ourselves in either or both copies.</summary>
+        public string? FirstCopy { get; set; }
+
+        public bool AwaitsSecondCopy => FirstCopy is not null;
     }
 
     /// <summary>
@@ -77,9 +79,18 @@ internal sealed partial class IrcSession
         string target, string text, MessageKind kind, string? replyTo = null)
     {
         CheckTarget(target);
+        var useLabels = Has("labeled-response") && Has("batch");
+        var replies = IrcMessage.NoTags;
         if (replyTo is not null && Has("message-tags"))
         {
-            _ = NotTooLong(Replying(new IrcMessage("TAGMSG", target), replyTo));
+            // Even the longest label must fit before we queue any part of the text.
+            var check = new IrcMessage("TAGMSG", target);
+            if (useLabels)
+            {
+                check = check.WithTag("label", "s" + long.MaxValue.ToString(CultureInfo.InvariantCulture));
+            }
+
+            replies = NotTooLong(Replying(check, replyTo)).Tags.Remove("label");
         }
 
         // This character marks requests to people's programs. Pasted text mustn't make one.
@@ -89,7 +100,7 @@ internal sealed partial class IrcSession
         var room = Rules.LineLength - 2 - OwnPrefixLength() - command.Length - 3
             - Encoding.GetByteCount(target) - wrapping;
         var ids = ImmutableArray.CreateBuilder<long>();
-        room = Math.Max(room, 64);
+        CheckRoom(room);
         var place = WithoutStatus(target, out var onlyFor);
         var cipher = _options.Cipher;
         if (cipher?.RoomFor(place, room) is { } less)
@@ -103,23 +114,36 @@ internal sealed partial class IrcSession
             text = Encoding.GetString(Encoding.GetBytes(text));
         }
 
+        static void CheckRoom(int bytes)
+        {
+            // The splitter needs at least this much for a piece.
+            if (bytes < 64)
+            {
+                throw new RequestFailedException("TOO_LONG", "That is too long for the server.");
+            }
+        }
+
         IrcMessage One(string piece)
         {
             piece = cipher?.Encrypt(place, piece) ?? piece;
             return new(command, target, kind == MessageKind.Action ? $"\u0001ACTION {piece}\x01" : piece);
         }
 
+        CheckRoom(room);
         var messages = (kind == MessageKind.Action || cipher is not null ? null : Together(command, target, text, room))
             ?? [.. MessageSplitter.Split(text, room, cipher is null ? Encoding : TextEncodings.Utf8, _options.SplitMarks?.Invoke()).Select(p => (p, ImmutableArray.Create(One(p))))];
-        _typingTo = null;
+        StopTyping(target);
         foreach (var (piece, lines) in messages)
         {
             var id = ++_lastSendId;
-            var label = Has("labeled-response") && Has("batch") ? "s" + id.ToString(CultureInfo.InvariantCulture) : null;
+            var label = useLabels ? "s" + id.ToString(CultureInfo.InvariantCulture) : null;
             var first = label is null ? lines[0] : lines[0].WithTag("label", label);
-            if (replyTo is not null && ids.Count == 0 && Has("message-tags"))
+            if (ids.Count == 0)
             {
-                first = Replying(first, replyTo);
+                foreach (var (name, value) in replies)
+                {
+                    first = first.WithTag(name, value);
+                }
             }
 
             _sending.Add(new Sending(id, target, piece, kind, label, lines.Length > 1, cipher is not null));
@@ -143,7 +167,8 @@ internal sealed partial class IrcSession
         LeavingToList(lines);
         if (_questions.TryPeek(out var question) && lines.Any(l => ReferenceEquals(l, question.Message)))
         {
-            question.LeftAt = _options.Clock.GetTimestamp();
+            question.AskedAt = _options.Clock.GetTimestamp();
+            question.AfterBatch = _lastBatchOrder;
         }
     }
 
@@ -194,6 +219,7 @@ internal sealed partial class IrcSession
     public ImmutableArray<SessionEffect> ChangeNick(string nick)
     {
         CheckTarget(nick);
+        _ = NotTooLong(new IrcMessage("NICK", nick));
         _nickWantedBefore = _nicksAskedFor.Count == 0 ? _wantedNick : _nickWantedBefore;
         _wantedNick = nick;
         if (_nicksAskedFor.Count >= MostNicksAskedFor)
@@ -204,7 +230,7 @@ internal sealed partial class IrcSession
         if (nick != Nick || _nicksAskedFor.Count > 0)
         {
             // Asked for the one we have, servers say nothing.
-            _nicksAskedFor.Add(nick);
+            _nicksAskedFor.Add((nick, _options.Clock.GetTimestamp()));
         }
 
         Send(SendPriority.User, "NICK", nick);
@@ -373,7 +399,8 @@ internal sealed partial class IrcSession
 
     /// <summary>A server, even one on this computer whose name has no dot.</summary>
     private bool IsServer(IrcSource source) =>
-        source.IsServer || (source.User is null && source.Name.Length > 0 && source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase));
+        source.IsServer || (source.User is null && source.Name.Length > 0
+            && ((!IsRegistered && source.Host is null) || source.Name.Equals(_serverName, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>The channel in a name such as @#channel, and the status that limits it to.</summary>
     private string WithoutStatus(string target, out string onlyFor)
@@ -421,7 +448,20 @@ internal sealed partial class IrcSession
             // One we labelled comes back with its label, so without it this is another device's. To
             // ourselves it comes twice, and only one of the two has it.
             ?? _sending.Find(s => s.WrittenAt is not null && (s.Label is null || IsMe(target))
-                && Same(s.Target, target) && s.Kind == kind && IsSameText(s.Text, text));
+                && Same(s.Target, target) && s.Kind == kind
+                && (IsSameText(s.Text, text) || (s.FirstCopy is { } first && IsSameText(first, text))));
+        // A server can change the text. With no label, only guess if just one line
+        // is waiting and it cannot have come from another device on the bouncer.
+        if (sending is null && label is null && !IsBouncer)
+        {
+            var waiting = _sending.Where(s => s.WrittenAt is not null && s.Label is null && !s.IsShown
+                && !s.AwaitsSecondCopy && Same(s.Target, target) && s.Kind == kind).Take(2).ToArray();
+            if (waiting is [var only])
+            {
+                sending = only;
+            }
+        }
+
         if (sending is null)
         {
             // From another device of ours.
@@ -438,7 +478,7 @@ internal sealed partial class IrcSession
         sendId = sending.Id;
         if (IsMe(target))
         {
-            sending.AwaitsSecondCopy = true;
+            sending.FirstCopy = text;
         }
         else
         {
@@ -456,7 +496,7 @@ internal sealed partial class IrcSession
             _sending.Remove(sending);
             Raise(OwnMessage(sending), time);
         }
-        else if (label is not null && _questions.TryPeek(out var question) && question.Label == label)
+        else if (label is not null && _questions.TryPeek(out var question) && question.AskedAt is not null && question.Label == label)
         {
             // Accepted, and there was nothing to give.
             Answer([], isEnd: true);
@@ -483,6 +523,7 @@ internal sealed partial class IrcSession
     private bool Undelivered(string? label, string target, string detail, DateTimeOffset time)
     {
         bool CouldBe(Sending s) => s.WrittenAt is not null && !s.AwaitsSecondCopy
+            && (s.Label is null || !Has("labeled-response"))
             && Same(WithoutStatus(s.Target, out _), WithoutStatus(target, out _));
 
         // Refusals come soon and in order. One that was shown and not refused by now has arrived.

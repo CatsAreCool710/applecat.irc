@@ -27,18 +27,21 @@ internal sealed partial class IrcSession
     private const string WhoToken = "717";
     private const string AccountToken = "718";
     private const string AccountFields = "%tna," + AccountToken;
-    private const int MostWatched = 1000;
     private static readonly TimeSpan WhoisTimeout = TimeSpan.FromMinutes(1);
 
     private readonly NameMap<bool?> _online = new(CaseMapping.Rfc1459);
-    private readonly Queue<string[]> _polled = new();
+
+    // Any ISON can come first, including one typed by hand. Only the order at the wire counts.
+    private readonly Dictionary<IrcMessage, long> _queuedPolls = new(ReferenceEqualityComparer.Instance);
+    private readonly Queue<(string[] Nicks, long? Version, long At)> _polled = new();
+    private long _watchVersion;
 
     /// <summary>Those the server had no room to watch for, so we ask about them.</summary>
     private readonly NameMap<bool> _notWatched = new(CaseMapping.Rfc1459);
     private readonly NameMap<bool> _askedWho = new(CaseMapping.Rfc1459);
     private ImmutableArray<string> _watchedFor = [];
 
-    /// <summary>What we were told about friends who share no channel with us.</summary>
+    /// <summary>Friends we know, also while we share a channel with them.</summary>
     private readonly NameMap<User> _friends = new(CaseMapping.Rfc1459);
     private long _polledAt;
 
@@ -60,7 +63,17 @@ internal sealed partial class IrcSession
     private readonly NameMap<bool> _askedAccount = new(CaseMapping.Rfc1459);
     private long _askedAccountAt;
     private int _accountsToSend;
-    private bool _watchingIsStale;
+    private bool _monitorRefused;
+    private long? _secondGreetingAt;
+
+    private void ResetPolling()
+    {
+        _monitorRefused = false;
+        _notWatched.Clear();
+        _polledIn.Clear();
+        // The old answers still have their turn, but no longer say who is online.
+        _watchVersion++;
+    }
 
     /// <summary>Sets whose coming and going to report, in place of any set before.</summary>
     public ImmutableArray<SessionEffect> WatchFor(ImmutableArray<string> nicks)
@@ -86,18 +99,18 @@ internal sealed partial class IrcSession
     /// Tells the server whom to watch. Servers have one of two ways of doing it, or neither, and
     /// then we ask now and then.
     /// </summary>
-    private void UpdateWatching()
+    private void UpdateWatching(bool again = false)
     {
-        if (!IsReady || _watchingIsStale)
+        if (!IsReady || _secondGreetingAt is not null)
         {
             return;
         }
 
         IEnumerable<string> all = NeedsNick ? [_wantedNick, .. _watchedFor] : _watchedFor;
         var isWatching = Rules.HasMonitor || Rules.HasWatch;
-        var wanted = all.Distinct(Rules.CaseMapping).Take(MostWatched).ToList();
+        var wanted = all.Distinct(Rules.CaseMapping).Take(IrcNetwork.MostWatched).ToList();
         var gone = _online.Select(o => o.Key).Where(n => !wanted.Contains(n, Rules.CaseMapping)).ToList();
-        var added = wanted.Where(n => !_online.Contains(n)).ToList();
+        var added = wanted.Where(n => again || !_online.Contains(n)).ToList();
         gone.ForEach(n =>
         {
             _online.Remove(n);
@@ -106,11 +119,21 @@ internal sealed partial class IrcSession
         });
 
         // Those the server has no room for are asked about instead.
-        var room = Rules.WatchLimit - (_online.Count - _notWatched.Count);
+        var room = _monitorRefused ? 0 : Rules.WatchLimit - (again ? 0 : _online.Count - _notWatched.Count);
         var late = isWatching ? added.Skip(Math.Max(room, 0)).ToList() : [];
-        added.ForEach(n => _online[n] = null);
+        foreach (var nick in added.Where(n => !_online.Contains(n)))
+        {
+            _online[nick] = null;
+        }
+
         late.ForEach(n => _notWatched[n] = true);
         added.RemoveRange(added.Count - late.Count, late.Count);
+        if (_monitorRefused)
+        {
+            Poll();
+            return;
+        }
+
         if (Rules.HasMonitor)
         {
             SendInGroups(gone, ",", g => Send(SendPriority.Background, "MONITOR", "-", g));
@@ -136,6 +159,11 @@ internal sealed partial class IrcSession
         {
             // The server counts bytes, and letters can have several.
             var more = Encoding.GetByteCount(name) + 1;
+            if (more > 350)
+            {
+                continue;
+            }
+
             if (length + more > 350 && group.Length > 0)
             {
                 send(group);
@@ -172,20 +200,47 @@ internal sealed partial class IrcSession
             }
         }
 
-        SendInGroups(asked, " ", g =>
-        {
-            _polled.Enqueue(g.Split(' '));
-            Send(SendPriority.Background, "ISON", g);
-        });
+        SendInGroups(asked, " ", AskIfHere);
+    }
+
+    private void AskIfHere(string names)
+    {
+        var line = new IrcMessage("ISON", names);
+        _queuedPolls.Add(line, _watchVersion);
+        _effects.Add(new SendEffect(line, SendPriority.Background));
     }
 
     private void PollIfDue()
     {
-        if (IsReady && (Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
+        // A bouncer may repeat the greeting without ever sending its end.
+        if (IsReady && _secondGreetingAt is { } at && _options.Clock.GetElapsedTime(at) >= TimeSpan.FromSeconds(10))
+        {
+            BecomeReady(Now);
+        }
+
+        while (_polled.TryPeek(out var first) && _options.Clock.GetElapsedTime(first.At) >= TimeSpan.FromMinutes(2))
+        {
+            _polled.Dequeue();
+        }
+
+        if (!IsReady || _queuedPolls.ContainsValue(_watchVersion) || _polled.Any(p => p.Version == _watchVersion))
+        {
+            return;
+        }
+
+        if (_lostInSplit is { } lost && _options.Clock.GetElapsedTime(lost.At) >= TimeSpan.FromMinutes(10))
+        {
+            _lostInSplit = null;
+            if (NeedsNick && Same(lost.Nick, _wantedNick))
+            {
+                AskIfHere(_wantedNick);
+                return;
+            }
+        }
+
+        if ((Rules.HasMonitor || Rules.HasWatch ? _notWatched.Count : _online.Count) > 0
             && _options.Clock.GetElapsedTime(_polledAt) >= _options.CheckFriendsEvery())
         {
-            // Answers that never came mustn't shift the ones that do.
-            _polled.Clear();
             Poll();
         }
     }
@@ -224,6 +279,15 @@ internal sealed partial class IrcSession
     /// <summary>What we asked by ourselves goes to the server now, after waiting its turn.</summary>
     private void LeavingToAsk(ImmutableArray<IrcMessage> lines)
     {
+        foreach (var line in lines)
+        {
+            if (line.Command.Equals("ISON", StringComparison.OrdinalIgnoreCase))
+            {
+                var ours = _queuedPolls.Remove(line, out var version);
+                _polled.Enqueue((ours ? line.Last.Split(' ') : [], ours ? version : null, _options.Clock.GetTimestamp()));
+            }
+        }
+
         if (_askingLine is not null && lines.Any(l => ReferenceEquals(l, _askingLine)))
         {
             (_askingLine, _askingSince) = (null, _options.Clock.GetTimestamp());
@@ -265,6 +329,19 @@ internal sealed partial class IrcSession
         }
     }
 
+    // A bouncer without an upstream connection may refuse MONITOR until its next line of rules.
+    private bool MonitorRefused()
+    {
+        if (!Rules.HasMonitor || _online.Count == 0 || _monitorRefused)
+        {
+            return false;
+        }
+
+        _monitorRefused = true;
+        UpdateWatching(again: true);
+        return true;
+    }
+
     /// <summary>The server's list is full. Returns false when it was the user who asked.</summary>
     private bool WatchRefused(string nicks)
     {
@@ -281,16 +358,30 @@ internal sealed partial class IrcSession
     /// <summary>Who is there of those we asked for. Returns false when the user asked.</summary>
     private bool Polled(string online, DateTimeOffset time)
     {
+        if (!_polled.TryPeek(out var asked))
+        {
+            return false;
+        }
+
+        if (asked.Version is null)
+        {
+            _polled.Dequeue();
+            return false;
+        }
+
         var here = online.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (!_polled.TryPeek(out var asked) || here.Except(asked, Rules.CaseMapping).Any())
+        if (here.Except(asked.Nicks, Rules.CaseMapping).Any())
         {
             return false;
         }
 
         _polled.Dequeue();
-        foreach (var nick in asked)
+        if (asked.Version == _watchVersion)
         {
-            SetOnline(nick, here.Contains(nick, Rules.CaseMapping), time);
+            foreach (var nick in asked.Nicks)
+            {
+                SetOnline(nick, here.Contains(nick, Rules.CaseMapping), time);
+            }
         }
 
         return true;
@@ -310,10 +401,14 @@ internal sealed partial class IrcSession
         if (isOnline && !_friends.Contains(nick) && _watchedFor.Contains(nick, Rules.CaseMapping))
         {
             // Known from here on, so that we can tell since when they are away.
-            _friends[nick] = new User(nick, time);
+            _friends[nick] = _users.TryGet(nick, out var user) ? user : new User(nick, time);
         }
 
-        if (!isOnline)
+        if (isOnline)
+        {
+            NickIsHere(nick);
+        }
+        else
         {
             _friends.Remove(nick);
             _askedAbout.Remove(nick);
@@ -401,7 +496,11 @@ internal sealed partial class IrcSession
         {
             user.Name = code == "354" ? message[3] : message[2];
             user.Host = code == "354" ? message[4] : message[3];
-            user.Away = flags.StartsWith('G') ? user.Away ?? AwayAlreadyFor(nick, null, ServerTime) : null;
+            if (Has("away-notify"))
+            {
+                user.Away = flags.StartsWith('G') ? user.Away ?? AwayAlreadyFor(nick, null, ServerTime) : null;
+            }
+
             user.IsServerOperator = flags.Contains('*', StringComparison.Ordinal);
             user.IsBot = Rules.BotMode is { } bot && flags.Contains(bot, StringComparison.Ordinal);
             user.Account = code == "354" ? (message[7] is "0" or "*" or "" ? null : message[7]) : user.Account;

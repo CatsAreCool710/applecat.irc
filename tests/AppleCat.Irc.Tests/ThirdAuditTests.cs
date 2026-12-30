@@ -29,7 +29,7 @@ public sealed class ThirdAuditTests
 {
     private const string Later = "2026-12-26T12:";
 
-    private static readonly CancellationToken Stop = TestContext.Current.CancellationToken;
+    private static CancellationToken Stop => TestContext.Current.CancellationToken;
 
     private static async Task<Pretend> LessPrivate(NetworkSettings settings)
     {

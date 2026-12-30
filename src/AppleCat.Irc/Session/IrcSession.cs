@@ -72,6 +72,8 @@ internal sealed partial class IrcSession
 
     public bool IsReady { get; private set; }
 
+    public bool IsKeptConnected { get; private set; }
+
     /// <summary>
     /// What time it is for lines that say none, and for our own. By the server's clock as soon as
     /// that is known for sure, as lines by two clocks would be out of order.
@@ -132,10 +134,12 @@ internal sealed partial class IrcSession
         GiveUpOnUnconfirmedSends();
         GiveUpOnQuestions();
         GiveUpOnLogin();
+        GiveUpOnNicks();
         GiveUpOnNetworks();
         PollIfDue();
         AskAboutFriendsIfDue();
         SyncMetadataIfDue();
+        TellTypingIfDue();
         LetGoOfRegistering();
         return Take();
     }
@@ -278,7 +282,7 @@ internal sealed partial class IrcSession
 
                 break;
             case "TAGMSG": Tagged(message, source, context, time); break;
-            case "REDACT": Redacted(message, time); break;
+            case "REDACT": Redacted(message, context, time); break;
             case "MARKREAD" or "READ": ReadUpTo(message, time); break;
             case "RENAME": Renamed(message, time); break;
             case "BOUNCER": HandleBouncer(message, time); break;
@@ -286,10 +290,16 @@ internal sealed partial class IrcSession
             case "METADATA": ToldMetadata(message[0], message[1], message.Parameters.Length > 3 ? message[3] : null, time); break;
             case "REGISTER" or "VERIFY": Registered(message, time); break;
             case "PERSISTENCE":
-                Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), message[2].Equals("ON", StringComparison.OrdinalIgnoreCase)), time);
+                var kept = message[2].Equals("ON", StringComparison.OrdinalIgnoreCase);
+                if (message[0].Equals("STATUS", StringComparison.OrdinalIgnoreCase))
+                {
+                    IsKeptConnected = kept;
+                }
+
+                Raise(new AlwaysOnEvent(message[1].ToUpperInvariant(), kept), time);
                 break;
-            case "CHATHISTORY" when _gathering is not null && message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
-                if (DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
+            case "CHATHISTORY" when message[0].Equals("TARGETS", StringComparison.OrdinalIgnoreCase):
+                if (_gathering is not null && DateTimeOffset.TryParse(message[2], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last))
                 {
                     Raise(new ConversationFoundEvent(message[1]), last);
                 }
@@ -306,7 +316,7 @@ internal sealed partial class IrcSession
 
     private DateTimeOffset TimeOf(IrcMessage message)
     {
-        var isPresent = message.Command is "PING" or "PONG";
+        var isPresent = message.Command.Equals("PING", StringComparison.OrdinalIgnoreCase) || message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase);
         if (!message.Tags.TryGetValue("time", out var text)
             || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
         {
@@ -387,7 +397,7 @@ internal sealed partial class IrcSession
 
         public string? Label { get; } = opening.Tags.GetValueOrDefault("label");
 
-        public long StartedAt { get; } = startedAt;
+        public long LastLineAt { get; set; } = startedAt;
 
         /// <summary>Counts up, since several can start at the same moment.</summary>
         public long Order { get; } = order;
@@ -401,6 +411,8 @@ internal sealed partial class IrcSession
 
         /// <summary>It grew too big or took too long, so its lines are handled as they come.</summary>
         public bool IsReleased { get; set; }
+
+        public bool IsLate { get; set; }
 
         public Context Context
         {
@@ -458,28 +470,36 @@ internal sealed partial class IrcSession
                 return true;
             }
 
-            if (_batches.Remove(name[1..], out var same) && same.Parent is null)
+            if (_batches.Remove(name[1..], out var same))
             {
-                Release(same);
+                Release(same.Outermost, hasEnded: false);
             }
 
             while (_batches.Count >= MostOpenBatches)
             {
                 var (oldest, open) = _batches.MinBy(b => b.Value.Order);
-                Release(open.Outermost);
+                Release(open.Outermost, hasEnded: false);
                 _batches.Remove(oldest);
             }
 
             var batch = new OpenBatch(message, parent, _options.Clock.GetTimestamp(), ++_lastBatchOrder);
+            batch.IsLate = parent is null && batch.Label is null && WasAskedEarlier(batch);
             _batches[name[1..]] = batch;
             if (parent is { Outermost.IsReleased: false })
             {
                 Keep(parent, batch);
             }
         }
-        else if (name.StartsWith('-') && _batches.Remove(name[1..], out var ended) && ended.Parent is null)
+        else if (name.StartsWith('-') && _batches.Remove(name[1..], out var ended))
         {
-            Release(ended);
+            if (ended.Parent is null)
+            {
+                Release(ended, hasEnded: true);
+            }
+            else
+            {
+                ended.Outermost.LastLineAt = _options.Clock.GetTimestamp();
+            }
         }
 
         return true;
@@ -487,13 +507,14 @@ internal sealed partial class IrcSession
 
     private void Keep(OpenBatch batch, object item)
     {
+        batch.Outermost.LastLineAt = _options.Clock.GetTimestamp();
         batch.Items.Add(item);
         _batchedLines += Weight(item);
         if (_batchedLines > MostBatchedLines)
         {
             foreach (var open in _batches.Values.ToList())
             {
-                Release(open.Outermost);
+                Release(open.Outermost, hasEnded: false);
             }
         }
     }
@@ -504,7 +525,7 @@ internal sealed partial class IrcSession
 
     private static int LengthOf(IrcMessage message) => message.Parameters.Sum(p => p.Length) + message.Tags.Sum(t => t.Value.Length);
 
-    private void Release(OpenBatch batch)
+    private void Release(OpenBatch batch, bool hasEnded)
     {
         if (batch.IsReleased)
         {
@@ -514,6 +535,13 @@ internal sealed partial class IrcSession
         batch.IsReleased = true;
         if (AnswerIn(batch) is not { } answer)
         {
+            HandleItems(batch);
+            return;
+        }
+
+        if (!hasEnded || _batches.Values.Any(b => b.Outermost == batch))
+        {
+            Answer([], isEnd: false, "INCOMPLETE", "The answer stopped in the middle.");
             HandleItems(batch);
             return;
         }
@@ -595,12 +623,12 @@ internal sealed partial class IrcSession
 
     private void ReleaseStuckBatches()
     {
-        foreach (var batch in _batches.Values.Where(b => _options.Clock.GetElapsedTime(b.StartedAt) > LongestBatch).ToList())
+        foreach (var batch in _batches.Values.Where(b => b.Parent is null && !b.IsReleased && _options.Clock.GetElapsedTime(b.LastLineAt) > LongestBatch).ToList())
         {
-            Release(batch.Outermost);
+            Release(batch, hasEnded: false);
         }
 
-        foreach (var (name, _) in _batches.Where(b => _options.Clock.GetElapsedTime(b.Value.StartedAt) > ForgetBatchAfter).ToList())
+        foreach (var (name, _) in _batches.Where(b => _options.Clock.GetElapsedTime(b.Value.Outermost.LastLineAt) > ForgetBatchAfter).ToList())
         {
             _batches.Remove(name);
         }

@@ -70,6 +70,71 @@ public sealed class ConnectingTests
     }
 
     [Fact]
+    public async Task A_connection_that_never_opens_times_out()
+    {
+        var timeout = TimeSpan.FromSeconds(12);
+        await using var p = new Pretend(Pretend.Settings() with { ConnectTimeout = timeout, ReconnectsAutomatically = false })
+        {
+            BeforeOpening = stop => Task.Delay(Timeout.Infinite, stop),
+        };
+        p.Network.Connect();
+        await p.Accept();
+        p.Clock.Advance(timeout - TimeSpan.FromSeconds(1));
+        Assert.Equal(ConnectionState.Connecting, p.Network.State);
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+    }
+
+    [Fact]
+    public async Task A_late_connection_cannot_take_the_place_of_a_new_one()
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var p = new Pretend { OwnAddress = IPAddress.Loopback, BeforeOpening = _ => ready.Task.WaitAsync(limit.Token) };
+        p.Network.Connect();
+        var first = await p.Accept();
+        await p.Network.DisconnectAsync().WaitAsync(limit.Token);
+        p.OwnAddress = IPAddress.IPv6Loopback;
+        p.BeforeOpening = null;
+        p.Network.Connect();
+        await p.Arrive();
+
+        ready.SetResult();
+        await first.Closed.WaitAsync(limit.Token);
+        await p.Network.GetChannelAsync("#none").WaitAsync(limit.Token);
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+        Assert.Equal(IPAddress.IPv6Loopback, p.Network.OwnAddress);
+    }
+
+    [Fact]
+    public void Long_lines_cost_more_of_the_sending_time()
+    {
+        static TimeSpan Wait(int bytes)
+        {
+            var queue = new SendQueue(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
+            queue.Add(new([], new byte[bytes], null), SendPriority.User);
+            queue.Add(new([], new byte[bytes], null), SendPriority.User);
+            Assert.NotNull(queue.Take(out _));
+            queue.Take(out var delay);
+            return delay ?? TimeSpan.Zero;
+        }
+
+        Assert.True(Wait(400) > Wait(10));
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(10)]
+    public void The_wait_is_spread_out_even_near_the_limit(int seconds)
+    {
+        var random = new Random(1);
+        var longest = TimeSpan.FromSeconds(10);
+        var waits = Enumerable.Range(0, 40).Select(_ => new ReconnectDelay(random).Next(TimeSpan.FromSeconds(seconds), longest)).ToList();
+        Assert.All(waits, wait => Assert.InRange(wait.TotalSeconds, 0.8 * seconds, 10));
+        Assert.DoesNotContain(longest, waits);
+    }
+
+    [Fact]
     public async Task Waits_no_longer_than_it_may()
     {
         await using var p = new Pretend(new NetworkSettings { Host = "irc.test", Nick = "me", ReconnectDelay = TimeSpan.FromSeconds(5), LongestReconnectDelay = TimeSpan.FromSeconds(10) });
@@ -82,9 +147,31 @@ public sealed class ConnectingTests
         for (var i = 0; i < 5; i++)
         {
             var wait = (await p.Next<DisconnectedEvent>()).RetryIn!.Value.TotalSeconds;
-            Assert.InRange(wait, i == 0 ? 4 : 8, i == 0 ? 6 : 12);
+            Assert.InRange(wait, i == 0 ? 4 : 8, i == 0 ? 6 : 10);
             await p.Pass(13);
         }
+    }
+
+    [Fact]
+    public async Task Checking_again_does_not_give_a_dead_connection_more_time()
+    {
+        await using var p = new Pretend();
+        p.Network.Connect();
+        var server = await p.Arrive();
+        p.Network.MeasureLag();
+        var before = await server.Expect("PING ");
+        await p.Pass(1);
+
+        // The first check after waking asks anew. Further checks wait for that answer.
+        p.Network.CheckNow();
+        Assert.NotEqual(before, await server.Expect("PING "));
+        await p.Pass(9);
+        Assert.Equal(ConnectionState.Connected, p.Network.State);
+        p.Network.CheckNow();
+        await p.Pass(2);
+        Assert.Equal(ConnectionState.WaitingToReconnect, p.Network.State);
+        Assert.Equal(DisconnectReason.TimedOut, (await p.Next<DisconnectedEvent>()).Reason);
+        Assert.Equal(2, server.Transcript.Count(l => l.StartsWith("PING ", StringComparison.Ordinal)));
     }
 
     [Fact]

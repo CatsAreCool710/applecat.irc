@@ -117,6 +117,250 @@ public sealed class BouncerWorkTests
     }
 
     [Theory]
+    [InlineData("extended-monitor away-notify", false)]
+    [InlineData("away-notify", true)]
+    public void A_friend_can_come_back_after_we_part(string capabilities, bool ask)
+    {
+        var t = Tester.Ready(capabilities, "MONITOR=100");
+        t.Do(t.Session.WatchFor(["Ann"]));
+        t.Server(":s 730 me :ann!u@h", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h AWAY :Lunch", ":me!u@h PART #a");
+        if (ask)
+        {
+            t.Do(t.Session.Tick());
+            Assert.Equal("WHOIS Ann", t.Sent[^1]);
+            t.Server(":s 311 me ann u h * :Ann", ":s 318 me ann :End");
+        }
+        else
+        {
+            t.Server(":ann!u@h AWAY");
+        }
+
+        Assert.Equal([true, false], t.Events.OfType<UserChangedEvent>().Select(c => c.After.IsAway));
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_friend_takes_their_away_time_with_them(bool joinedFirst)
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":me!u@h JOIN #a", joinedFirst ? ":ann!u@h JOIN #a" : "", ":s 730 me :ann!u@h",
+            ":ann!u@h AWAY :Lunch", joinedFirst ? ":ann!u@h PART #a" : ":ann!u@h JOIN #a", ":ann!u@h AWAY", joinedFirst ? "" : ":ann!u@h PART #a");
+        t.Clock.Advance(TimeSpan.FromMinutes(10));
+        t.Server(":ann!u@h AWAY :Out");
+        var changes = t.Events.OfType<UserChangedEvent>().ToList();
+        Assert.Equal(["Lunch", null, "Out"], changes.Select(c => c.AwayReason));
+        Assert.Equal(t.Clock.GetUtcNow(), changes[^1].After.Away!.Since);
+        Assert.True(changes[^1].After.Away!.IsExact);
+    }
+
+    [Theory]
+    [InlineData("NICK sue")]
+    [InlineData("QUIT :Bye")]
+    public void Someone_taking_a_friends_nick_does_not_keep_their_away(string change)
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 730 me :ann!u@h", ":ann!u@h AWAY :Out", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h " + change);
+        Assert.False(t.Session.WhoIsAway().People.ContainsKey("ann"));
+    }
+
+    [Fact]
+    public void A_friend_keeps_their_away_under_another_watched_nick()
+    {
+        var t = Tester.Ready("extended-monitor away-notify", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann", "sue"]));
+        t.Server(":s 730 me :ann!u@h", ":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h AWAY :Out",
+            ":ann!u@h NICK Sue", ":s 731 me :ann", ":s 730 me :Sue!u@h", ":Sue!u@h PART #a");
+        Assert.Equal("Sue", Assert.Single(t.Session.WhoIsAway().People).Key);
+        t.Do(t.Session.WatchFor(["ann"]));
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Theory]
+    [InlineData("MONITOR=100", "MONITOR + ann", ":s 730 me :ann!u@h", ":s 731 me :ann")]
+    [InlineData("WATCH=100", "WATCH +ann", ":s 604 me ann u h 1 :online", ":s 601 me ann u h 1 :offline")]
+    public void A_server_can_start_watching_friends_after_its_greeting(string rules, string request, string here, string gone)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Server($":s 005 me {rules} :ok", $":s 005 me {rules} :ok", here);
+        Assert.Equal([request], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Server(gone);
+        Assert.False(t.One<PresenceEvent>().IsOnline);
+    }
+
+    [Fact]
+    public void Watching_adjusts_to_a_new_limit_and_stops_when_withdrawn()
+    {
+        var t = Tester.Ready("", "MONITOR=1");
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        t.Server(":s 730 me :ann!u@h", ":s 303 me :bob");
+        t.Clear();
+        t.Server(":s 005 me MONITOR=2 :ok", ":s 730 me :ann!u@h,bob!u@h");
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Clear();
+        t.Server(":s 005 me MONITOR=1 :ok", ":s 303 me :bob");
+        Assert.Contains("MONITOR + ann", t.Sent);
+        Assert.Contains("ISON bob", t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        t.Clear();
+        t.Server(":s 005 me -MONITOR :ok", ":s 303 me :bob");
+        Assert.Equal(["ISON :ann bob"], t.Sent);
+        var change = t.One<PresenceEvent>();
+        Assert.Equal(("ann", false), (change.Nick, change.IsOnline));
+    }
+
+    [Fact]
+    public void A_refused_monitor_is_tried_again_at_the_next_rules()
+    {
+        var t = Tester.Ready("", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Clear();
+        t.Server(":s 421 me monitor :Unknown command");
+        Assert.Equal(["ISON ann"], t.Sent);
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        Assert.Equal(["ISON :ann bob"], t.Sent);
+        t.Server(":s 303 me :ann bob");
+        Assert.Equal("bob", t.One<PresenceEvent>().Nick);
+        t.Clear();
+        t.Server(":s 005 me MONITOR=100 :ok", ":s 730 me :ann!u@h,bob!u@h");
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_second_greeting_can_end_late_or_never(bool late)
+    {
+        var t = Tester.Ready("", "MONITOR=100");
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Clear();
+        t.Server(":s 001 me :Welcome", ":s 005 me MONITOR=100 :ok");
+        Assert.Empty(t.Sent);
+        if (late)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(9));
+            t.Do(t.Session.Tick());
+            Assert.Empty(t.Sent);
+            t.Clock.Advance(TimeSpan.FromSeconds(2));
+            t.Do(t.Session.Tick());
+            Assert.Equal(["MONITOR + ann"], t.Sent);
+        }
+
+        t.Server(":s 376 me :End");
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(11));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+        Assert.Empty(t.Events.OfType<ReadyEvent>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_users_ison_can_go_before_a_check_for_friends(bool overtakes)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.WatchFor(["ann"]));
+        t.Server(":s 303 me :ann");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        var due = overtakes ? t.Session.Tick() : [];
+        t.Session.Leaving([new IrcMessage("ison", "bob")], null);
+        t.Do(overtakes ? due : t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Server(":s 303 me :", ":s 303 me :ann");
+        Assert.Empty(t.Events.OfType<PresenceEvent>());
+        var reply = t.One<ServerReplyEvent>();
+        Assert.Equal(("303", ""), (reply.Code, reply.Text));
+    }
+
+    [Fact]
+    public void A_slow_answer_about_friends_has_two_minutes_from_sending()
+    {
+        var t = Tester.Ready();
+        var queued = t.Session.WatchFor(["ann"]);
+        t.Clock.Advance(TimeSpan.FromSeconds(121));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Do(queued);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["ISON ann"], t.Sent);
+        t.Server(":s 303 me :ann");
+        Assert.True(t.One<PresenceEvent>().IsOnline);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(2));
+        t.Do(t.Session.Tick());
+        Assert.Contains("ISON ann", t.Sent);
+        t.Server(":s 303 me :");
+        Assert.False(t.One<PresenceEvent>().IsOnline);
+    }
+
+    [Fact]
+    public void A_change_of_rules_does_not_mix_up_the_ison_answers_on_the_way()
+    {
+        var t = Tester.Ready();
+        t.Session.Leaving([new IrcMessage("ISON", "bob")], null);
+        t.Do(t.Session.WatchFor(["ann", "bob"]));
+        t.Server(":s 005 me MONITOR=1 :ok");
+        Assert.Equal(["ISON :ann bob", "MONITOR + ann", "ISON bob"], t.Sent);
+        t.Clear();
+        t.Server(":s 303 me :", ":s 303 me :", ":s 303 me :bob");
+        Assert.Equal("", t.One<ServerReplyEvent>().Text);
+        var change = t.One<PresenceEvent>();
+        Assert.Equal(("bob", true), (change.Nick, change.IsOnline));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Watching_has_room_for_a_thousand_nicks_including_one_we_want_back(bool wantsNick)
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        var nick = wantsNick ? "me2" : "me";
+        t.Server(wantsNick ? ":s 433 * me :in use" : "", $":s 001 {nick} :Hi", $":s 005 {nick} MONITOR :ok", $":s 376 {nick} :End");
+        var friends = Enumerable.Range(1, 1001).Select(i => "n" + i).ToList();
+        t.Do(t.Session.WatchFor([.. friends]));
+        var sent = t.Sent.Where(l => l.StartsWith("MONITOR + ", StringComparison.Ordinal)).SelectMany(l => l["MONITOR + ".Length..].Split(','));
+        Assert.Equal(wantsNick ? friends.Take(999).Prepend("me") : friends.Take(1000), sent);
+        const int limit = IrcNetwork.MostWatched;
+        Assert.Equal(1000, limit);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("WHOX", false)]
+    [InlineData("", true)]
+    [InlineData("WHOX", true)]
+    public void Only_remembers_away_from_who_when_the_server_will_say_when_they_return(string rules, bool tellsAway)
+    {
+        var t = Tester.Ready(tellsAway ? "account-notify away-notify" : "account-notify", rules);
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":s 366 me #a :End");
+        Assert.StartsWith("WHO #a", Assert.Single(t.Sent), StringComparison.Ordinal);
+        t.Server(rules == "WHOX" ? ":s 354 me 717 #a u h ann G abc :Ann" : ":s 352 me #a u h s ann G :0 Ann", ":s 315 me #a :End");
+        var ann = t.Session.Snapshot("#a")!.Members.Single(m => m.User.Nick == "ann").User;
+        Assert.Equal(tellsAway, ann.IsAway);
+        Assert.Equal("Ann", ann.RealName);
+    }
+
+    [Theory]
     [InlineData("draft/pre-away")]
     [InlineData("batch")]
     public async Task Stays_away_after_a_lost_connection(string capabilities)

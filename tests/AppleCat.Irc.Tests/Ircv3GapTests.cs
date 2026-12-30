@@ -21,6 +21,7 @@ using System.Security.Cryptography;
 using AppleCat.Irc.Net;
 using AppleCat.Irc.Protocol;
 using AppleCat.Irc.Session;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace AppleCat.Irc.Tests;
@@ -40,6 +41,90 @@ public sealed class Ircv3GapTests
         t.Server(":me!u@h JOIN #a");
         Assert.Contains("NAMES #a", t.Sent);
         Assert.DoesNotContain(Tester.Ready().Server(":me!u@h JOIN #a").Sent, l => l.StartsWith("NAMES", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("FAIL register invalid_password ann :Too short", "REGISTER", "INVALID_PASSWORD", ReplySeverity.Error)]
+    [InlineData("WARN verify try_again ann :Later", "VERIFY", "TRY_AGAIN", ReplySeverity.Warning)]
+    [InlineData("NOTE * ready :Hello", null, "READY", ReplySeverity.Info)]
+    [InlineData("799 me :Welcome", null, "799", ReplySeverity.Info)]
+    public void A_reply_names_the_command_it_answers(string line, string? command, string code, ReplySeverity severity)
+    {
+        var reply = Tester.Ready().Server(":s " + line).One<ServerReplyEvent>();
+        Assert.Equal((code, severity), (reply.Code, reply.Severity));
+        Assert.Equal(command, reply.Command);
+    }
+
+    [Fact]
+    public void The_server_can_require_an_account_in_small_letters()
+    {
+        var t = new Tester();
+        t.Server(":s fail * account_required :Sign in");
+        Assert.Equal(SessionEnd.LoginFailed, Assert.Single(t.Others.OfType<EndEffect>()).Reason);
+        Assert.Equal("ACCOUNT_REQUIRED", t.One<ServerReplyEvent>().Code);
+    }
+
+    [Theory]
+    [InlineData("926 me #a :Forbidden", "926", "Forbidden")]
+    [InlineData("FAIL JOIN channel_renamed #a #b :Renamed", "CHANNEL_RENAMED", "Renamed (#b)")]
+    [InlineData("FAIL JOIN CHANNEL_RENAMED #a #b :Try #b", "CHANNEL_RENAMED", "Try #b")]
+    [InlineData("FAIL JOIN FULL #a :No room", "FULL", "No room")]
+    public void A_refusal_to_join_names_the_channel(string line, string code, string detail)
+    {
+        var t = Tester.Ready().Server(":s " + line);
+        var refused = t.One<JoinFailedEvent>();
+        Assert.Equal(("#a", code, detail), (refused.Channel, refused.Code, refused.Detail));
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+
+        t.Clear();
+        t.Server(":me!u@h JOIN #a", ":s " + line);
+        Assert.Empty(t.Events.OfType<JoinFailedEvent>());
+        Assert.Equal(code, t.One<ServerReplyEvent>().Code);
+    }
+
+    [Theory]
+    [InlineData("#cats-old was renamed", "#cats-old was renamed (#cats)")]
+    [InlineData("Try #CATS.", "Try #CATS.")]
+    [InlineData("Join #cats2 instead", "Join #cats2 instead (#cats)")]
+    public void A_renamed_channel_is_given_by_its_whole_name(string reason, string expected)
+    {
+        var t = Tester.Ready().Server(":s FAIL JOIN CHANNEL_RENAMED #cats-old #cats :" + reason);
+        Assert.Equal(expected, t.One<JoinFailedEvent>().Detail);
+    }
+
+    [Theory]
+    [InlineData("BOT=B", true)]
+    [InlineData("", false)]
+    public void Whois_includes_a_persons_roles_in_their_details(string rules, bool bot)
+    {
+        var t = Tester.Ready(rules: rules);
+        t.Server(":s 311 me ann user host * :Ann", ":s 313 me ann :An operator", ":s 335 me ann :More information", ":s 318 me ann :End");
+        var whois = t.One<WhoisEvent>();
+        Assert.True(whois.IsOperator);
+        Assert.True(whois.User.IsServerOperator);
+        Assert.Equal(bot, whois.User.IsBot);
+        Assert.Contains("More information", whois.Other);
+    }
+
+    [Theory]
+    [InlineData("echo-message")]
+    [InlineData("-server-time")]
+    public void A_refusal_to_change_a_capability_is_told_each_time(string request)
+    {
+        var t = Tester.Ready("server-time");
+        for (var i = 0; i < 2; i++)
+        {
+            t.Do(t.Session.RequestCapabilities([request]));
+            Assert.Contains("CAP REQ " + request, t.Sent);
+            t.Server(":s CAP me NAK :" + request);
+            var answer = t.One<CapabilitiesChangedEvent>();
+            Assert.Equal([request], answer.Rejected);
+            Assert.Contains("server-time", answer.Enabled);
+            t.Clear();
+            t.Server(":s CAP me DEL :another");
+            Assert.Empty(t.One<CapabilitiesChangedEvent>().Rejected);
+            t.Clear();
+        }
     }
 
     [Fact]
@@ -171,6 +256,54 @@ public sealed class Ircv3GapTests
         t.Server("AUTHENTICATE " + Convert.ToBase64String(challenge));
         var signed = Convert.FromBase64String(Assert.Single(t.Sent)["AUTHENTICATE ".Length..]);
         Assert.True(key.VerifyHash(challenge, signed, DSASignatureFormat.Rfc3279DerSequence));
+    }
+
+    [Theory]
+    [InlineData("DEL :draft/metadata-2")]
+    [InlineData("ACK :-draft/metadata-2")]
+    [InlineData("DEL :batch")]
+    public void Follows_details_only_while_the_server_keeps_telling_them(string change)
+    {
+        var clock = new FakeTimeProvider();
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", Clock = clock, MetadataKeys = ["display-name"] }));
+        t.Server(":s CAP * LS :batch", ":s CAP * ACK :batch", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        t.Server(":s CAP me NEW :draft/metadata-2", ":s CAP me ACK :draft/metadata-2");
+        Assert.Single(t.Sent, "METADATA * SUB display-name");
+        t.Clear();
+        t.Server(":s 774 me #a 4", ":s CAP me " + change, ":s 774 me #b 2", ":s FAIL METADATA KEY_INVALID display-name :Unknown");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        t.Do(t.Session.Tick());
+        t.One<ServerReplyEvent>();
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void Follows_details_when_batches_arrive_later()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", MetadataKeys = ["display-name"] }));
+        t.Server(":s CAP * LS :draft/metadata-2", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.DoesNotContain("CAP REQ draft/metadata-2", t.Sent);
+        t.Server(":s CAP me NEW :batch", ":s CAP me ACK :batch draft/metadata-2");
+        Assert.Single(t.Sent, "METADATA * SUB display-name");
+    }
+
+    [Theory]
+    [InlineData("away-notify")]
+    [InlineData("account-notify")]
+    [InlineData("away-notify account-notify")]
+    public void Asks_about_every_joined_channel_when_notifications_come_later(string names)
+    {
+        var t = Tester.Ready();
+        foreach (var channel in new[] { "#a", "#b" })
+        {
+            t.Server($":me!u@h JOIN {channel}", $":s 353 me = {channel} :me ann", $":s 366 me {channel} :End");
+        }
+
+        t.Clear();
+        t.Server(":s CAP me NEW :" + names, ":s CAP me ACK :" + names);
+        Assert.Single(t.Sent, "WHO #a");
+        Assert.Single(t.Sent, "WHO #b");
     }
 
     [Fact]

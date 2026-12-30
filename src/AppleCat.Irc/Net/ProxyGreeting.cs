@@ -16,7 +16,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers.Binary;
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -87,7 +86,7 @@ internal static class ProxyGreeting
     private static async Task HttpAsync(
         Stream stream, ProxySettings proxy, string host, int port, CancellationToken cancellation)
     {
-        var where = (host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host) + ":" + port.ToString(CultureInfo.InvariantCulture);
+        var where = Protocol.IrcLink.HostAndPort(host, port);
         var request = $"CONNECT {where} HTTP/1.1\r\nHost: {where}\r\n";
         if (!string.IsNullOrEmpty(proxy.UserName))
         {
@@ -98,18 +97,25 @@ internal static class ProxyGreeting
         await stream.WriteAsync(Encoding.ASCII.GetBytes(request + "\r\n"), cancellation).ConfigureAwait(false);
 
         // A byte at a time, so as not to swallow the start of what the server says next.
-        var answer = new StringBuilder();
-        while (!answer.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+        var answer = new byte[8192];
+        var length = 0;
+        do
         {
-            if (answer.Length > 8192)
+            if (length == answer.Length)
             {
                 throw new ProxyException("Invalid reply from the proxy.");
             }
 
-            answer.Append((char)(await ReadAsync(stream, 1, cancellation).ConfigureAwait(false))[0]);
-        }
+            if (await stream.ReadAsync(answer.AsMemory(length, 1), cancellation).ConfigureAwait(false) == 0)
+            {
+                throw new ProxyException("The proxy closed the connection.");
+            }
 
-        var status = answer.ToString().Split("\r\n")[0].Split(' ');
+            length++;
+        }
+        while (!answer.AsSpan(0, length).EndsWith("\r\n\r\n"u8));
+
+        var status = Encoding.ASCII.GetString(answer, 0, length).Split("\r\n")[0].Split(' ');
         if (status.Length < 2 || !status[0].StartsWith("HTTP/1.", StringComparison.Ordinal) || !status[1].StartsWith('2'))
         {
             throw new ProxyException(status.Length > 1 && status[1] == "407"

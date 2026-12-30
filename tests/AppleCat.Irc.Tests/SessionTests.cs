@@ -287,6 +287,199 @@ public sealed class SessionTests
         Assert.Empty(t.Sent);
     }
 
+    [Theory]
+    [InlineData(":s 400 me NICK :Not allowed", "Nick")]
+    [InlineData(":s FAIL NICK RESERVED :Not allowed", "Reserved")]
+    public void A_command_or_a_reason_is_not_the_refused_nick(string line, string second)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Do(t.Session.ChangeNick(second));
+        t.Server(line);
+        Assert.Equal("Ann", t.One<NickRefusedEvent>().Nick);
+        t.Server($":me!u@h NICK {second}");
+        Assert.Equal(second, t.Session.GrantedNick);
+    }
+
+    [Theory]
+    [InlineData(":s 433 me Ann :In use", false)]
+    [InlineData(":s 484 me :Restricted", true)]
+    public void A_refused_nick_and_the_one_we_already_have_do_not_linger(string line, bool wait)
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Do(t.Session.ChangeNick("me"));
+        t.Server(line);
+        if (wait)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(61));
+            t.Do(t.Session.Tick());
+        }
+
+        t.Clear();
+        t.Server(":me!u@h NICK Guest", ":me!x@y QUIT :bye");
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void Each_nick_has_a_minute_to_be_answered()
+    {
+        var t = Tester.Ready();
+        t.Do(t.Session.ChangeNick("Ann"));
+        t.Clock.Advance(TimeSpan.FromSeconds(45));
+        t.Do(t.Session.ChangeNick("Bob"));
+        t.Clock.Advance(TimeSpan.FromSeconds(16));
+        t.Do(t.Session.Tick());
+        t.Server(":s 447 me :No nick changes");
+        Assert.Equal("Bob", t.One<NickRefusedEvent>().Nick);
+        t.Clear();
+        t.Server(":me!u@h NICK Guest");
+        Assert.Empty(t.Sent);
+    }
+
+    [Theory]
+    [InlineData("abcde\U0001F600", 9, "433", "abcde[0-9]{3}")]
+    [InlineData("abcdef\u0301", 9, "433", "abcde[0-9]{3}")]
+    [InlineData("abcdef", 6, "433", "abc[0-9]{3}")]
+    [InlineData("abcdef", 4, "432", "G[0-9]{3}")]
+    [InlineData("abcdef", 2, "433", "a[0-9]")]
+    public void A_generated_nick_has_whole_characters_and_fits_the_limit(string nick, int limit, string code, string expected)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = nick }));
+        t.Server($":s 005 * NICKLEN={limit} :ok", $":s {code} * {nick} :Try another");
+        Assert.Matches("^NICK " + expected + "$", t.Sent[^1]);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void A_nick_lost_in_a_split_is_left_alone_for_ten_minutes(bool monitor, bool batch)
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s CAP * LS :batch", ":s CAP * ACK :batch", ":s 433 * me :in use", ":s 001 me2 :Hi",
+            monitor ? ":s 005 me MONITOR=100 :ok" : "", ":s 376 me2 :End", monitor ? ":s 730 me :me!x@y" : ":s 303 me2 :me",
+            ":me2!u@h JOIN #a", ":me!x@y JOIN #a");
+        t.Clear();
+        if (batch)
+        {
+            t.Server(":s BATCH +s netsplit a.net b.net", "@batch=s :me!x@y QUIT :Gone", ":s BATCH -s");
+        }
+        else
+        {
+            t.Server(":me!x@y QUIT :*.net *.split");
+        }
+
+        Assert.True(t.One<QuitEvent>().IsNetsplit);
+        Assert.Empty(t.Sent);
+        t.Clock.Advance(TimeSpan.FromMinutes(9));
+        t.Do(t.Session.Tick());
+        t.Server(monitor ? ":s 731 me2 :me" : ":s 303 me2 :");
+        Assert.DoesNotContain("NICK me", t.Sent);
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromMinutes(1));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["ISON me"], t.Sent);
+        t.Server(":s 303 me2 :");
+        Assert.Equal(["ISON me", "NICK me"], t.Sent);
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+    }
+
+    [Fact]
+    public void A_nick_back_after_a_split_can_still_be_taken_after_a_real_quit()
+    {
+        var t = new Tester(otherNicks: ["me2"]);
+        t.Server(":s 433 * me :in use", ":s 001 me2 :Hi", ":s 005 me2 MONITOR=100 :ok", ":s 376 me2 :End");
+        t.Clear();
+        t.Server(":me!x@y QUIT :one.net two.net", ":s 731 me2 :me", ":s 730 me2 :me!x@y");
+        t.Clock.Advance(TimeSpan.FromMinutes(11));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Sent);
+        t.Server(":me!x@y QUIT :bye");
+        Assert.Equal(["NICK me"], t.Sent);
+    }
+
+    [Theory]
+    [InlineData(":me!u@h PART #a")]
+    [InlineData(":op!u@h KICK #a me")]
+    [InlineData(":me!u@h JOIN #a")]
+    public void A_list_we_stop_reading_does_not_keep_people_away(string stop)
+    {
+        var t = Tester.Ready("away-notify");
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me ann", ":ann!u@h AWAY :Out");
+        Assert.Contains("ann", t.Session.WhoIsAway().People.Keys);
+        t.Server(stop);
+        Assert.Empty(t.Session.WhoIsAway().People);
+    }
+
+    [Fact]
+    public void A_member_of_an_unfinished_list_stays_known_when_another_channel_closes()
+    {
+        var t = Tester.Ready("away-notify account-notify");
+        t.Server(":me!u@h JOIN #a", ":ann!u@h JOIN #a", ":ann!u@h ACCOUNT abc", ":ann!u@h AWAY :Out",
+            ":me!u@h JOIN #b", ":s 353 me = #b :me ann", ":me!u@h PART #a", ":s 366 me #b :End");
+        var ann = t.Session.Snapshot("#b")!.Members.Single(m => m.User.Nick == "ann").User;
+        Assert.Equal(("abc", "Out"), (ann.Account, ann.Away?.Reason));
+    }
+
+    [Fact]
+    public void A_new_case_mapping_applies_to_names_already_on_the_way()
+    {
+        var t = Tester.Ready();
+        t.Server(":me!u@h JOIN #a", ":s 353 me = #a :me a[", ":s 005 me CASEMAPPING=ascii :ok",
+            ":s 353 me = #a :a{", ":s 366 me #a :End");
+        Assert.Equal(["a[", "a{", "me"], t.Session.Snapshot("#a")!.Members.Select(m => m.User.Nick).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(2036)]
+    [InlineData(2029)]
+    public void Replies_leave_room_for_the_longest_label(int length)
+    {
+        var t = Tester.Ready("message-tags labeled-response batch");
+        var id = new string('a', length);
+        t.Do(t.Session.Say("#a", "hi", MessageKind.Message, id).Effects);
+        var sent = Assert.Single(t.Sent);
+        Assert.True(IrcMessage.TryParse(sent, out var line));
+        Assert.Equal(id, line.Tags["+reply"]);
+        Assert.Equal("s1", line.Tags["label"]);
+        Assert.DoesNotContain("+draft/reply", line.Tags.Keys);
+        Assert.InRange(Encoding.UTF8.GetByteCount(sent[..(sent.IndexOf(' ', StringComparison.Ordinal) + 1)]), 1, 4096);
+    }
+
+    [Theory]
+    [InlineData(5000, 2)]
+    [InlineData(1, 480)]
+    [InlineData(4065, 2)]
+    public void A_reply_that_cannot_fit_leaves_nothing_waiting(int idLength, int targetLength)
+    {
+        var t = Tester.Ready("message-tags labeled-response batch");
+        var id = new string('a', idLength);
+        var target = new string('n', targetLength);
+        Assert.Equal("TOO_LONG", Assert.Throws<RequestFailedException>(() => t.Session.Say(target, "hi", MessageKind.Message, id)).Code);
+        t.Do(t.Session.ConnectionLost());
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+        Assert.Empty(t.Events.OfType<MessageQueuedEvent>());
+        Assert.Empty(t.Sent);
+    }
+
+    [Fact]
+    public void A_nick_that_cannot_fit_is_never_asked_for()
+    {
+        var t = Tester.Ready(rules: "MONITOR=1");
+        Assert.Equal("TOO_LONG", Assert.Throws<RequestFailedException>(() => t.Session.ChangeNick(new string('n', 600))).Code);
+        t.Do(t.Session.WatchFor(["ann"]));
+        Assert.Equal(["MONITOR + ann"], t.Sent);
+    }
+
+    [Fact]
+    public void A_name_that_cannot_fit_in_a_group_is_left_out()
+    {
+        var t = Tester.Ready(rules: "MONITOR=3");
+        t.Do(t.Session.WatchFor(["ann", new string('é', 300), "bob"]));
+        Assert.Equal(["MONITOR + ann,bob"], t.Sent);
+    }
+
     // ---- Channels.
 
     [Fact]
@@ -449,6 +642,18 @@ public sealed class SessionTests
     // ---- History.
 
     [Fact]
+    public void A_deletion_in_private_history_belongs_to_the_same_chat_as_the_message()
+    {
+        var t = Tester.Ready("batch message-tags");
+        t.Server(":s BATCH +p chathistory Ann",
+            "@batch=p :Ann!u@h REDACT oldme m1",
+            "@batch=p :oldme!u@h REDACT Ann m2",
+            ":s BATCH -p", ":Ann!u@h REDACT me m3", ":me!u@h REDACT Ann m4", ":Ann!u@h REDACT #a m5");
+        Assert.Equal([("Ann", "m1", true), ("Ann", "m2", true), ("Ann", "m3", false), ("Ann", "m4", false), ("#a", "m5", false)],
+            t.Events.OfType<RedactedEvent>().Select(e => (e.Conversation, e.MessageId, e.IsHistory)));
+    }
+
+    [Fact]
     public void Replayed_lines_change_nothing_and_get_no_answer()
     {
         var t = Tester.Ready("batch server-time message-tags");
@@ -486,6 +691,268 @@ public sealed class SessionTests
         t.Do(t.Session.Tick());
         t.Server("@batch=1 :ann!u@h PRIVMSG #a :two", ":s BATCH -1");
         Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Select(m => m.Text));
+    }
+
+    [Fact]
+    public void An_unfinished_list_of_conversations_is_not_an_empty_answer()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskConversations(t.Session.Now.AddDays(-1), t.Session.Now, 100).Effects);
+        t.Server(":s BATCH +t draft/chathistory-targets");
+        t.Clock.Advance(TimeSpan.FromSeconds(31));
+        t.Do(t.Session.Tick());
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        t.Server("@batch=t :s CHATHISTORY TARGETS ann 2026-12-26T11:00:00Z", ":s BATCH -t", ":s CHATHISTORY TARGETS bob 2026-12-26T11:00:00Z");
+        Assert.Empty(t.Events);
+        Assert.Single(t.Others);
+    }
+
+    [Fact]
+    public void A_late_list_of_conversations_does_not_fill_the_server_buffer()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Server(":s BATCH +t draft/chathistory-targets", "@batch=t :s CHATHISTORY TARGETS ann 2026-12-26T11:00:00Z", ":s BATCH -t");
+        Assert.Empty(t.Events);
+    }
+
+    [Theory]
+    [InlineData("time")]
+    [InlineData("name")]
+    [InlineData("room")]
+    [InlineData("size")]
+    public void An_unfinished_page_is_shown_but_does_not_count_as_a_page(string why)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server(":s BATCH +a chathistory #a", "@batch=a :ann!u@h PRIVMSG #a :old");
+        switch (why)
+        {
+            case "time":
+                t.Clock.Advance(TimeSpan.FromSeconds(31));
+                t.Do(t.Session.Tick());
+                break;
+            case "name": t.Server(":s BATCH +a chathistory #a"); break;
+            case "room":
+                for (var i = 0; i < 200; i++)
+                {
+                    t.Server($":s BATCH +x{i} chathistory #b");
+                }
+
+                break;
+            case "size":
+                var line = "@batch=a :s NOTICE #a :" + new string('a', 512);
+                for (var i = 0; i < 10_000; i++)
+                {
+                    t.Server(line);
+                }
+
+                break;
+        }
+
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        Assert.Empty(answer.Events);
+        var first = Assert.IsType<MessageEvent>(t.Events[0]);
+        Assert.True(first.IsHistory);
+        Assert.Equal("old", first.Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_page_that_keeps_coming_can_take_more_than_a_minute(bool inside)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        if (inside)
+        {
+            t.Server("@label=q1 :s BATCH +l labeled-response");
+            t.Clock.Advance(TimeSpan.FromSeconds(20));
+            t.Server("@batch=l :s BATCH +a chathistory #a");
+        }
+        else
+        {
+            t.Server(":s BATCH +a chathistory #a");
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            t.Clock.Advance(TimeSpan.FromSeconds(20));
+            t.Do(t.Session.Tick());
+            Assert.Empty(t.Others);
+            t.Server($"@batch=a :ann!u@h PRIVMSG #a :line {i}");
+        }
+
+        t.Clock.Advance(TimeSpan.FromSeconds(10));
+        t.Do(t.Session.Tick());
+        Assert.Empty(t.Others);
+        t.Server(inside ? "@batch=l :s BATCH -a" : ":s BATCH -a", inside ? ":s BATCH -l" : "");
+        var page = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Null(page.Code);
+        Assert.Equal(4, page.Events.Length);
+        Assert.Empty(t.Events);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void History_that_began_before_asking_cannot_answer(bool beforeQueue)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        const string Open = ":s BATCH +old chathistory #a";
+        if (beforeQueue)
+        {
+            t.Server(Open);
+        }
+
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        if (!beforeQueue)
+        {
+            t.Server(Open);
+        }
+
+        t.Do(request.Effects);
+        t.Server("@batch=old :ann!u@h PRIVMSG #a :old", ":s BATCH -old");
+        Assert.Empty(t.Others);
+        Assert.Equal("old", t.One<MessageEvent>().Text);
+        t.Server(":s BATCH +new chathistory #a", "@batch=new :ann!u@h PRIVMSG #a :new", ":s BATCH -new");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal(request.Id, answer.Id);
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text);
+    }
+
+    [Theory]
+    [InlineData("@label=q1 :s ACK")]
+    [InlineData(":s FAIL CHATHISTORY MESSAGE_ERROR #a :No")]
+    [InlineData(":s BATCH +a chathistory #a", ":s BATCH -a")]
+    public void A_queued_question_cannot_be_answered_yet(params string[] lines)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Server(lines);
+        Assert.Empty(t.Others);
+        t.Do(request.Effects);
+        t.Server("@label=q1 :s ACK");
+        Assert.True(Assert.Single(t.Others.OfType<AnswerEffect>()).IsEnd);
+    }
+
+    [Fact]
+    public void A_bouncer_must_wait_until_the_question_goes_out()
+    {
+        var t = Tester.Ready("soju.im/bouncer-networks");
+        var request = t.Session.AskBouncer("CHANGENETWORK", "42", null);
+        Assert.Empty(t.Session.AskBouncer("CHANGENETWORK", "43", null).Effects);
+        t.Server(":s BOUNCER CHANGENETWORK 42");
+        Assert.Empty(t.Others);
+        t.Do(request.Effects);
+        t.Server(":s BOUNCER CHANGENETWORK 42");
+        Assert.Equal(request.Id, Assert.Single(t.Others.OfType<AnswerEffect>()).Id);
+        Assert.Equal("BOUNCER CHANGENETWORK 43", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void A_late_page_without_a_label_is_only_shown()
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        var next = t.Session.AskHistory("#A", HistoryRange.Before, new HistoryPoint(t.Session.Now), 20);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Assert.Single(t.Others.OfType<AnswerEffect>()).Code);
+        t.Clear();
+        t.Server(":s BATCH +b chathistory #b", ":s BATCH -b",
+            ":s BATCH +old chathistory #a", "@batch=old :ann!u@h PRIVMSG #a :old", ":s BATCH -old");
+        Assert.Empty(t.Others);
+        var late = t.One<MessageEvent>();
+        Assert.True(late.IsHistory);
+        Assert.Equal("old", late.Text);
+        t.Server(":s BATCH +new chathistory #a", "@batch=new :ann!u@h PRIVMSG #a :new", ":s BATCH -new");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal(next.Id, answer.Id);
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_old_question_stops_counting_after_its_answer_or_five_minutes(bool answered)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        t.Clear();
+        if (answered)
+        {
+            t.Server(":s BATCH +old chathistory #a", ":s BATCH -old");
+        }
+        else
+        {
+            t.Clock.Advance(TimeSpan.FromMinutes(6));
+        }
+
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Do(request.Effects);
+        t.Server(":s BATCH +new chathistory #a", ":s BATCH -new");
+        Assert.Equal(request.Id, Assert.Single(t.Others.OfType<AnswerEffect>()).Id);
+    }
+
+    [Fact]
+    public void Ending_the_outer_batch_does_not_finish_a_page_inside_it()
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server("@label=q1 :s BATCH +l labeled-response", "@batch=l :s BATCH +a chathistory #a",
+            "@batch=a :ann!u@h PRIVMSG #a :one", ":s BATCH -l");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal("INCOMPLETE", answer.Code);
+        Assert.False(answer.IsEnd);
+        t.Server("@batch=a :ann!u@h PRIVMSG #a :two", "@batch=l :s BATCH -a");
+        Assert.Single(t.Others);
+        Assert.Equal(["one", "two"], t.Events.OfType<MessageEvent>().Where(m => m.IsHistory).Select(m => m.Text));
+    }
+
+    [Theory]
+    [InlineData("421")]
+    [InlineData("461")]
+    public void A_numbered_refusal_starts_the_next_question(string code)
+    {
+        var t = Tester.Ready("batch draft/chathistory");
+        var request = t.Session.AskHistory("#a", HistoryRange.Latest, null, 10);
+        t.Server($":s {code} me CHATHISTORY :Too early");
+        Assert.Empty(t.Others);
+        Assert.Single(t.Events);
+        t.Clear();
+        t.Do(request.Effects);
+        Assert.Empty(t.Session.AskHistory("#b", HistoryRange.Latest, null, 10).Effects);
+        t.Server(":s 421 me FOO :Unknown command", ":s 500 me CHATHISTORY :Something else");
+        Assert.Empty(t.Others);
+        Assert.Equal(2, t.Events.Count);
+        t.Clear();
+        t.Server($":s {code} me chathistory :No history here");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal((request.Id, code, "No history here", false), (answer.Id, answer.Code, answer.Detail, answer.IsEnd));
+        Assert.Empty(t.Events);
+        Assert.Equal("CHATHISTORY LATEST #b * 10", Assert.Single(t.Sent));
+    }
+
+    [Theory]
+    [InlineData("403")]
+    [InlineData("500")]
+    [InlineData("512")]
+    public void A_numbered_error_with_the_questions_label_answers_it(string code)
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        t.Server($"@label=q2 :s {code} me #a :Another question", "@label=q2 :s 421 me CHATHISTORY :Another question");
+        Assert.Empty(t.Others);
+        t.Clear();
+        t.Server($"@label=q1 :s {code} me #a :No");
+        Assert.Equal(code, Assert.Single(t.Others.OfType<AnswerEffect>()).Code);
+        Assert.Empty(t.Events);
     }
 
     [Fact]

@@ -29,6 +29,9 @@ public sealed class ChannelToJoin(string name, string? key = null)
     /// <summary>The channel's name.</summary>
     public string Name { get; } = name;
 
+    /// <summary>We were in this channel before. A server that keeps us connected may have taken us out since.</summary>
+    public bool WasJoined { get; init; }
+
     /// <summary>The key needed to join it.</summary>
     public string? Key { get; } = key;
 

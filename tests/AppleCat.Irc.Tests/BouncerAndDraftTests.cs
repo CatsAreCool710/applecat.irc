@@ -33,7 +33,7 @@ public sealed class BouncerAndDraftTests
     [Theory]
     [InlineData("znc.in/self-message batch echo-message", BouncerKind.Znc)]
     [InlineData("soju.im/bouncer-networks draft/chathistory labeled-response", BouncerKind.Soju)]
-    [InlineData("znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush", BouncerKind.None)]
+    [InlineData("batch znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush", BouncerKind.None)]
     [InlineData("batch sasl=PLAIN", BouncerKind.None)]
     public void Tells_bouncers_from_servers(string capabilities, BouncerKind kind)
     {
@@ -41,6 +41,189 @@ public sealed class BouncerAndDraftTests
         t.Server(":s CAP * LS :" + capabilities);
         Assert.Equal(kind, t.Session.Bouncer);
         Assert.Equal(kind == BouncerKind.Znc, string.Join(' ', t.Sent).Contains("znc.in/", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("znc.in/playback draft/chathistory labeled-response", BouncerKind.None)]
+    [InlineData("soju.im/bouncer-networks", BouncerKind.Soju)]
+    public void Knows_the_server_even_when_its_capabilities_are_unwanted(string offered, BouncerKind kind)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            UnwantedCapabilities = ["draft/chathistory", "labeled-response", "soju.im/bouncer-networks"],
+        }));
+        t.Server(":s CAP * LS :" + offered);
+        Assert.Equal(kind, t.Session.Bouncer);
+    }
+
+    [Fact]
+    public void Uses_the_limits_it_heard_before_multiline_was_wanted()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["draft/multiline"] }));
+        t.Server(":s CAP * LS :batch message-tags draft/multiline=max-bytes=4096,max-lines=3",
+            ":s CAP * ACK :message-tags batch", ":s 001 me :Hi", ":s 376 me :End");
+        t.Session.DoWithout([]);
+        t.Do(t.Session.RequestCapabilities(["draft/multiline"]));
+        t.Server(":s CAP me ACK :draft/multiline");
+        t.Clear();
+        Assert.Single(t.Say("#a", new string('x', 700)));
+        Assert.Equal("BATCH +m1 draft/multiline #a", t.Sent[0]);
+        Assert.Equal("BATCH -m1", t.Sent[^1]);
+    }
+
+    [Fact]
+    public void An_unwanted_soju_list_still_tells_us_about_profiles_and_names()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["soju.im/bouncer-networks"] }));
+        t.Server(":s CAP * LS :batch soju.im/bouncer-networks draft/metadata-2 no-implicit-names");
+        Assert.Contains("CAP REQ :batch draft/metadata-2 no-implicit-names", t.Sent);
+        t.Server(":s CAP * ACK :batch draft/metadata-2 no-implicit-names");
+        Assert.False(t.Session.KeepsProfiles);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("batch ")]
+    public void Leaves_other_playback_available_when_batches_are_missing_or_unwanted(string offer)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["batch"] }));
+        t.Server(":s CAP * LS :" + offer + "znc.in/playback znc.in/self-message draft/chathistory labeled-response soju.im/webpush");
+        Assert.Equal(BouncerKind.None, t.Session.Bouncer);
+        Assert.Equal("CAP REQ :znc.in/self-message znc.in/playback", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Skips_everything_that_needs_batches_if_they_are_turned_off()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions { Nick = "me", UnwantedCapabilities = ["batch"] }));
+        t.Server(":s CAP * LS :batch draft/chathistory draft/event-playback soju.im/search draft/multiline labeled-response draft/metadata-2 server-time");
+        Assert.Equal("CAP REQ server-time", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("DEL :batch")]
+    [InlineData("ACK :-batch")]
+    public void Stops_asking_for_history_when_batches_go_away(string change)
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/chathistory");
+        Assert.Contains("CAP REQ :batch draft/chathistory", t.Sent);
+        t.Server(":s CAP * ACK :batch draft/chathistory", ":s 001 me :Hi", ":s 376 me :End");
+        t.Clear();
+        t.Server(":s CAP me " + change, ":s CAP me " + change);
+        Assert.Equal(["CAP REQ -draft/chathistory"], t.Sent);
+        t.Server(":s CAP me ACK :-draft/chathistory");
+        Assert.False(t.Session.Has("draft/chathistory"));
+    }
+
+    [Theory]
+    [InlineData("ACK")]
+    [InlineData("NAK")]
+    public void Tries_batches_first_if_the_server_refuses_the_whole_request(string answer)
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/chathistory znc.in/playback");
+        t.Clear();
+        t.Server(":s CAP * NAK :batch draft/chathistory");
+        Assert.Equal(["CAP REQ batch"], t.Sent);
+        t.Server($":s CAP * {answer} :batch");
+        var wanted = answer == "ACK" ? "draft/chathistory" : "znc.in/playback";
+        Assert.Equal("CAP REQ " + wanted, t.Sent[^1]);
+        t.Server(":s CAP * ACK :" + wanted);
+        Assert.Single(t.Sent, "CAP END");
+    }
+
+    [Fact]
+    public void Asks_for_the_network_even_when_the_list_is_turned_off()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            BouncerNetworkId = "42",
+            UnwantedCapabilities = ["soju.im/bouncer-networks"],
+        }));
+        t.Clear();
+        t.Server(":s CAP * LS :soju.im/bouncer-networks", ":s CAP * ACK :soju.im/bouncer-networks");
+        Assert.Equal(["CAP REQ soju.im/bouncer-networks", "BOUNCER BIND 42", "CAP END"], t.Sent);
+    }
+
+    [Theory]
+    [InlineData(":s CAP * LS :soju.im/bouncer-networks", ":s CAP * NAK :soju.im/bouncer-networks")]
+    [InlineData(":s CAP * LS :", "")]
+    [InlineData(":s 421 me CAP :Unknown command", ":s 001 me :Hi")]
+    public void Says_when_it_cannot_reach_the_chosen_network(string first, string second)
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            BouncerNetworkId = "42",
+            Login = new LoginDetails { Account = "ann", IsOptional = true },
+        }));
+        t.Server(first, second);
+        var failed = t.One<LoginFailedEvent>();
+        Assert.Equal(LoginFailure.NotOffered, failed.Failure);
+        Assert.Contains("network", failed.Detail, StringComparison.Ordinal);
+        Assert.Equal(SessionEnd.LoginUnavailable, Assert.IsType<EndEffect>(Assert.Single(t.Others)).Reason);
+        Assert.DoesNotContain("CAP END", t.Sent);
+        Assert.False(t.Session.IsRegistered);
+    }
+
+    [Fact]
+    public void Waits_for_the_whole_answer_before_starting_the_login()
+    {
+        var t = new Tester(new LoginDetails { Account = "ann", Password = "pw" });
+        t.Server(":s CAP * LS :batch sasl=PLAIN");
+        Assert.Contains("CAP REQ :batch sasl", t.Sent);
+        t.Server(":s CAP * ACK :sasl");
+        Assert.DoesNotContain("AUTHENTICATE PLAIN", t.Sent);
+        Assert.False(t.Session.Has("sasl"));
+        t.Server(":s CAP * ACK :batch");
+        Assert.True(t.Session.Has("sasl"));
+        Assert.True(t.Session.Has("batch"));
+        Assert.Single(t.Sent, "AUTHENTICATE PLAIN");
+    }
+
+    [Fact]
+    public void A_feature_taken_back_halfway_through_an_answer_stays_off()
+    {
+        var t = new Tester();
+        t.Server(":s CAP * LS :batch draft/extended-isupport", ":s CAP * ACK :draft/extended-isupport");
+        Assert.DoesNotContain("ISUPPORT", t.Sent);
+        t.Server(":s CAP * DEL :draft/extended-isupport", ":s CAP * ACK :batch");
+        Assert.False(t.Session.Has("draft/extended-isupport"));
+        Assert.DoesNotContain("ISUPPORT", t.Sent);
+        Assert.Single(t.Sent, "CAP END");
+    }
+
+    [Fact]
+    public void Keeps_capital_letters_in_the_servers_names_and_matches_what_people_type()
+    {
+        var t = Tester.For(new IrcSession(new SessionOptions
+        {
+            Nick = "me",
+            UnwantedCapabilities = ["ECHO-MESSAGE", "example.org/Test"],
+            WantsCapability = _ => true,
+        }));
+        t.Server(":s CAP * LS :echo-message example.org/test example.org/Test");
+        Assert.Equal("CAP REQ example.org/test", Assert.Single(t.Sent, l => l.StartsWith("CAP REQ", StringComparison.Ordinal)));
+        t.Server(":s CAP * ACK :example.org/test", ":s 001 me :Hi", ":s 376 me :End");
+        Assert.True(t.Session.Has("example.org/test"));
+        Assert.False(t.Session.Has("example.org/Test"));
+        t.Session.DoWithout([]);
+        t.Do(t.Session.RequestCapabilities(["ECHO-MESSAGE", "example.org/Test"]));
+        Assert.Contains("CAP REQ echo-message", t.Sent);
+        Assert.Contains("CAP REQ example.org/Test", t.Sent);
+        t.Server(":s CAP me ACK :echo-message example.org/Test");
+        var enabled = t.Events.OfType<CapabilitiesChangedEvent>().Last();
+        Assert.Contains("example.org/Test", enabled.Enabled);
+        Assert.Contains("example.org/test", enabled.Enabled);
+        t.Server(":s CAP me DEL :example.org/Test");
+        var now = t.Events.OfType<CapabilitiesChangedEvent>().Last();
+        Assert.True(now.Offered.ContainsKey("example.org/test"));
+        Assert.False(now.Offered.ContainsKey("example.org/Test"));
+        Assert.Equal(["example.org/Test"], now.Withdrawn);
+        Assert.True(t.Session.Has("example.org/test"));
     }
 
     [Theory]
@@ -144,14 +327,14 @@ public sealed class BouncerAndDraftTests
         }
 
         var server = await Arrive(await p.Accept());
-        Assert.Equal("ZNC *playback PLAY * 1000.500999", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1000.499999", await server.Expect("ZNC"));
 
         // Something new arrives, then the connection breaks before the rest was played.
         server.Send("@time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new");
         server.Hang();
         await p.Next<DisconnectedEvent>();
         server = await Arrive(await p.AcceptLater());
-        Assert.Equal("ZNC *playback PLAY * 1000.500999", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1000.499999", await server.Expect("ZNC"));
         var mark = await server.Expect("PING");
         server.Send(
             ":s BATCH +1 znc.in/playback #a", "@batch=1;time=2026-12-26T12:00:00.000Z :ann!u@h PRIVMSG #a :new", ":s BATCH -1",
@@ -161,7 +344,7 @@ public sealed class BouncerAndDraftTests
         server.Hang();
         await p.Next<DisconnectedEvent>();
         server = await Arrive(await p.AcceptLater());
-        Assert.Equal("ZNC *playback PLAY * 1798286400.000999", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1798286399.999999", await server.Expect("ZNC"));
     }
 
     [Fact]
@@ -299,6 +482,123 @@ public sealed class BouncerAndDraftTests
     }
 
     [Fact]
+    public void Recognizes_our_message_when_the_server_changed_the_text()
+    {
+        var t = Tester.Ready("echo-message");
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":me!u@h PRIVMSG #a :hi (filtered)");
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        var heard = t.One<MessageEvent>();
+        Assert.Equal(id, heard.SendId);
+        Assert.Equal("hi (filtered)", heard.Text);
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+    }
+
+    [Theory]
+    [InlineData("echo-message", "hi (filtered)")]
+    [InlineData("echo-message batch labeled-response message-tags", "hi (filtered)")]
+    [InlineData("echo-message", "hi")]
+    public void A_changed_message_to_ourselves_is_still_only_one(string capabilities, string secondCopy)
+    {
+        var t = Tester.Ready(capabilities);
+        var id = Assert.Single(t.Say("me", "hi"));
+        var label = t.Session.Has("labeled-response") ? $"@label=s{id} " : "";
+        t.Server($"{label}:me!u@h PRIVMSG me :hi (filtered)", $":me!u@h PRIVMSG me :{secondCopy}");
+        var heard = t.One<MessageEvent>();
+        Assert.Equal(id, heard.SendId);
+        Assert.Equal("hi (filtered)", heard.Text);
+
+        t.Server($":me!u@h PRIVMSG me :{secondCopy}");
+        Assert.Equal(2, t.Events.OfType<MessageEvent>().Count());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Does_not_guess_which_message_changed_or_who_sent_it(bool throughBouncer)
+    {
+        var t = Tester.Ready(throughBouncer ? "echo-message soju.im/bouncer-networks" : "echo-message");
+        t.Say("#a", "hi");
+        if (!throughBouncer)
+        {
+            t.Say("#a", "hey");
+        }
+
+        t.Server(":me!u@h PRIVMSG #a :hi (filtered)");
+        Assert.Null(t.One<MessageEvent>().SendId);
+    }
+
+    [Fact]
+    public void Refusing_typing_does_not_refuse_the_message_we_labelled()
+    {
+        var t = Tester.Ready("echo-message batch message-tags labeled-response");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        var id = Assert.Single(t.Say("#a", "hi"));
+        t.Server(":s 404 me #a :Cannot send", $"@label=s{id} :me!u@h PRIVMSG #a :hi");
+        Assert.Empty(t.Events.OfType<SendFailedEvent>());
+        Assert.Empty(t.Events.OfType<ServerReplyEvent>());
+        Assert.Equal(id, t.One<MessageEvent>().SendId);
+    }
+
+    [Fact]
+    public void Waits_to_say_we_stopped_typing_and_says_only_the_latest()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        t.Do(t.Session.Type("#a", TypingState.Paused));
+        t.Do(t.Session.Type("#a", TypingState.Done));
+        t.Clock.Advance(TimeSpan.FromSeconds(2));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a"], t.Sent);
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a", "@+typing=done TAGMSG #a"], t.Sent);
+    }
+
+    [Fact]
+    public void Changing_channels_does_not_repeat_typing()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("#a", TypingState.Active));
+        t.Do(t.Session.Type("#a", TypingState.Done));
+        t.Do(t.Session.Type("#b", TypingState.Active));
+        t.Do(t.Session.Type("#A", TypingState.Active));
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=active TAGMSG #a", "@+typing=active TAGMSG #b"], t.Sent);
+    }
+
+    [Fact]
+    public void A_message_finishes_typing_only_where_it_was_sent()
+    {
+        var t = Tester.Ready("message-tags");
+        foreach (var target in new[] { "#a", "#b" })
+        {
+            t.Do(t.Session.Type(target, TypingState.Active));
+            t.Do(t.Session.Type(target, TypingState.Paused));
+        }
+
+        t.Say("#A", "hello");
+        t.Clear();
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
+        t.Do(t.Session.Tick());
+        Assert.Equal(["@+typing=paused TAGMSG #b"], t.Sent);
+    }
+
+    [Fact]
+    public void A_reply_about_each_person_is_kept_while_typing_to_both()
+    {
+        var t = Tester.Ready("message-tags");
+        t.Do(t.Session.Type("ann", TypingState.Active));
+        t.Do(t.Session.Type("bob", TypingState.Active));
+        t.Server(":s 401 me ann :No such nick", ":s 401 me bob :No such nick");
+        Assert.Empty(t.Events);
+        t.Server(":s 318 me ann,bob :End");
+        Assert.Equal(["ann", "bob"], t.Events.OfType<ServerReplyEvent>().Select(e => e.Context[0]));
+    }
+
+    [Fact]
     public void Says_typing_no_more_than_it_should()
     {
         var t = Tester.Ready("message-tags");
@@ -308,8 +608,10 @@ public sealed class BouncerAndDraftTests
         Type(TypingState.Active);
         t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Active);
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Paused);
         Type(TypingState.Paused);
+        t.Clock.Advance(TimeSpan.FromSeconds(3));
         Type(TypingState.Done);
         Type(TypingState.Done);
         Assert.Equal(
@@ -320,10 +622,43 @@ public sealed class BouncerAndDraftTests
         Assert.Empty(t.Sent);
 
         var denied = Tester.Ready("message-tags", "CLIENTTAGDENY=*,-draft/react");
+        Assert.False(denied.Session.Rules.AllowsReactions);
         denied.Do(denied.Session.Type("#a", TypingState.Active));
         Assert.Empty(denied.Sent);
-        denied.Do(denied.Session.React("#a", "m1", "x", isAdded: true));
-        Assert.Single(denied.Sent);
+        Assert.Equal("UNSUPPORTED", Assert.Throws<RequestFailedException>(() => denied.Session.React("#a", "m1", "x", isAdded: true)).Code);
+        Assert.Empty(denied.Sent);
+    }
+
+    [Theory]
+    [InlineData("reply")]
+    [InlineData("draft/reply")]
+    public void Reactions_need_a_reply_and_a_way_to_take_them_back(string reply)
+    {
+        var t = Tester.Ready("message-tags", "CLIENTTAGDENY=*,-draft/react,-" + reply);
+        Assert.True(t.Session.Rules.AllowsReactions);
+        t.Do(t.Session.React("#a", "m1", "x", isAdded: true));
+        Assert.True(IrcMessage.TryParse(Assert.Single(t.Sent), out var line));
+        Assert.Equal("m1", line.Tags["+" + reply]);
+        Assert.Equal("x", line.Tags["+draft/react"]);
+        Assert.Equal(2, line.Tags.Count);
+
+        t.Clear();
+        Assert.Equal("UNSUPPORTED", Assert.Throws<RequestFailedException>(() => t.Session.React("#a", "m1", "x", isAdded: false)).Code);
+        Assert.Empty(t.Sent);
+    }
+
+    [Theory]
+    [InlineData("draft/unreact", false, true)]
+    [InlineData("draft/react-removed", true, false)]
+    [InlineData("", true, true)]
+    public void Taking_back_a_reaction_uses_only_the_tags_that_get_through(string denied, bool current, bool old)
+    {
+        var t = Tester.Ready("message-tags", "CLIENTTAGDENY=" + denied);
+        t.Do(t.Session.React("#a", "m1", "x", isAdded: false));
+        Assert.True(IrcMessage.TryParse(Assert.Single(t.Sent), out var line));
+        Assert.Equal("m1", line.Tags["+reply"]);
+        Assert.Equal(current, line.Tags.ContainsKey("+draft/unreact"));
+        Assert.Equal(old, line.Tags.ContainsKey("+draft/react-removed"));
     }
 
     [Fact]
@@ -588,7 +923,7 @@ public sealed class BouncerAndDraftTests
         await p.Next<DisconnectedEvent>();
         server = await p.AcceptLater();
         await Arrive(server);
-        Assert.Equal("ZNC *playback PLAY * 1767225600.000999", await server.Expect("ZNC"));
+        Assert.Equal("ZNC *playback PLAY * 1767225599.999999", await server.Expect("ZNC"));
     }
 
     [Fact]

@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Immutable;
 using AppleCat.Irc.Session;
 
 namespace AppleCat.Irc.Net;
@@ -86,6 +87,9 @@ public enum DisconnectReason
 
 /// <summary>The connection's state changed.</summary>
 public sealed record ConnectionStateEvent(ConnectionState State) : IrcEvent;
+
+/// <summary>Channels we were in before that the server no longer keeps us in.</summary>
+public sealed record ChannelsNotRestoredEvent(ImmutableArray<string> Channels) : IrcEvent;
 
 /// <summary>
 /// A connection ended or couldn't be opened. <paramref name="RetryIn"/> is how long until the

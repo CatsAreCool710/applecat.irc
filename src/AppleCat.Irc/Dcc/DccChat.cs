@@ -17,12 +17,19 @@
 
 using System.Buffers;
 using System.Text;
+using AppleCat.Irc.Text;
 
 namespace AppleCat.Irc.Dcc;
 
 /// <summary>A conversation straight between two people: lines of text over a connection, without a server.</summary>
-public sealed class DccChat(Stream connection) : IAsyncDisposable
+public sealed class DccChat(Stream connection, Encoding? sending = null, Encoding? fallback = null) : IAsyncDisposable
 {
+    /// <summary>Reads and writes UTF-8.</summary>
+    public DccChat(Stream connection)
+        : this(connection, null, null)
+    {
+    }
+
     /// <summary>What is longer comes in pieces, so that nobody can fill the memory with one line.</summary>
     public const int LongestLine = 8192;
 
@@ -64,16 +71,17 @@ public sealed class DccChat(Stream connection) : IAsyncDisposable
     public async Task SayAsync(string text, bool isAction, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(text);
-        var lines = new StringBuilder();
+        List<byte> lines = [];
         foreach (var line in text.Replace("\0", "", StringComparison.Ordinal).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            lines.Append(isAction ? $"{ActionStart}{line}\u0001" : line).Append('\n');
+            lines.AddRange(TextEncodings.EncodeText(isAction ? $"{ActionStart}{line}\u0001" : line, sending ?? TextEncodings.Utf8));
+            lines.Add((byte)'\n');
         }
 
         await _sending.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            await connection.WriteAsync(Encoding.UTF8.GetBytes(lines.ToString()), cancellation).ConfigureAwait(false);
+            await connection.WriteAsync(lines.ToArray(), cancellation).ConfigureAwait(false);
             await connection.FlushAsync(cancellation).ConfigureAwait(false);
         }
         finally
@@ -107,7 +115,8 @@ public sealed class DccChat(Stream connection) : IAsyncDisposable
 
     private (string Text, bool IsAction) Take(int length, int used)
     {
-        var text = Encoding.UTF8.GetString(_buffer, 0, length).TrimEnd('\r').Replace("\0", "", StringComparison.Ordinal);
+        var text = TextEncodings.DecodeText(_buffer.AsSpan(0, length), fallback ?? TextEncodings.Utf8, mayBeCut: false)
+            .TrimEnd('\r').Replace("\0", "", StringComparison.Ordinal);
         _buffer.AsSpan(used, _count - used).CopyTo(_buffer);
         _count -= used;
         return text.StartsWith(ActionStart, StringComparison.OrdinalIgnoreCase) ? (text[ActionStart.Length..].TrimEnd('\u0001'), true) : (text.Trim('\u0001'), false);

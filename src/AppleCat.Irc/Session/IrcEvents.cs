@@ -106,6 +106,9 @@ public sealed record CapabilitiesChangedEvent(ImmutableSortedSet<string> Enabled
     /// <summary>Those that the server offered and then refused.</summary>
     public ImmutableSortedSet<string> Refused { get; init; } = [];
 
+    /// <summary>Changes the server just refused, with a minus for one it wouldn't turn off.</summary>
+    public ImmutableArray<string> Rejected { get; init; } = [];
+
     /// <summary>Those that the server took back since we connected.</summary>
     public ImmutableSortedSet<string> Withdrawn { get; init; } = [];
 }
@@ -266,6 +269,9 @@ public sealed record CtcpReplyEvent(IrcSource Sender, string Command, string Arg
 /// <summary>Someone joined a channel.</summary>
 public sealed record JoinedEvent(string Channel, UserInfo User, bool IsSelf) : IrcEvent
 {
+    /// <summary>We closed this channel before the server let us in, and are leaving it again.</summary>
+    public bool IsUnwanted { get; init; }
+
     /// <summary>They never really left: servers that had lost each other are together again.</summary>
     public bool IsNetjoin { get; init; }
 }
@@ -413,6 +419,9 @@ public enum ReplySeverity
 public sealed record ServerReplyEvent(
     ReplySeverity Severity, string Code, ImmutableArray<string> Context, string Text) : IrcEvent
 {
+    /// <summary>The command a FAIL, WARN or NOTE answers, in capitals. Null for * or a numbered reply.</summary>
+    public string? Command { get; init; }
+
     /// <summary>Who sent it, for a command without a number, such as an operator's WALLOPS.</summary>
     public IrcSource? Source { get; init; }
 

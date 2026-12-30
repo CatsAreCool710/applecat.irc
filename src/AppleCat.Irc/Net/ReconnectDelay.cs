@@ -48,8 +48,12 @@ internal sealed partial class ReconnectDelay(Random random)
         longest = shortest > longest ? shortest : longest;
         Attempts++;
 
-        // Up to a fifth either way, so everyone a server drops doesn't come back at once.
-        return (delay < longest ? delay : longest) * (0.8 + (random.NextDouble() * 0.4));
+        // Spread the wait within the limit, or everyone over it would come back at once.
+        delay = delay < longest ? delay : longest;
+        var earliest = delay * 0.8;
+        var latest = delay * 1.2;
+        latest = latest < longest ? latest : longest;
+        return earliest + ((latest - earliest) * random.NextDouble());
     }
 
     /// <summary>
