@@ -854,6 +854,34 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void A_late_label_cannot_answer_a_question_after_labels_are_turned_off()
+    {
+        var t = Tester.Ready("batch draft/chathistory labeled-response message-tags");
+        t.Do(t.Session.AskHistory("#a", HistoryRange.Latest, null, 10).Effects);
+        Assert.StartsWith("@label=q1 ", Assert.Single(t.Sent), StringComparison.Ordinal);
+        t.Clock.Advance(TimeSpan.FromSeconds(61));
+        t.Do(t.Session.Tick());
+        Assert.Equal("TIMEOUT", Assert.Single(t.Others.OfType<AnswerEffect>()).Code);
+        t.Server(":s CAP me DEL :labeled-response");
+        t.Clear();
+
+        var next = t.Session.AskHistory("#a", HistoryRange.Before, new HistoryPoint(t.Session.Now), 20);
+        t.Do(next.Effects);
+        Assert.StartsWith("CHATHISTORY BEFORE #a ", Assert.Single(t.Sent), StringComparison.Ordinal);
+        t.Server("@label=q1 :s ACK", "@label=q1 :s 421 me CHATHISTORY :Unknown command",
+            "@label=q1 :s BATCH +old chathistory #a", "@batch=old :ann!u@h PRIVMSG #a :old", ":s BATCH -old");
+        Assert.Empty(t.Others);
+        var late = t.One<MessageEvent>();
+        Assert.True(late.IsHistory);
+        Assert.Equal("old", late.Text);
+
+        t.Server(":s BATCH +new chathistory #a", "@batch=new :ann!u@h PRIVMSG #a :new", ":s BATCH -new");
+        var answer = Assert.Single(t.Others.OfType<AnswerEffect>());
+        Assert.Equal(next.Id, answer.Id);
+        Assert.Equal("new", Assert.IsType<MessageEvent>(Assert.Single(answer.Events)).Text);
+    }
+
+    [Fact]
     public void A_late_page_without_a_label_is_only_shown()
     {
         var t = Tester.Ready("batch draft/chathistory");

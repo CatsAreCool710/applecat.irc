@@ -447,8 +447,11 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// Asks ZNC which networks it has. Only for connections to ZNC. Their identifiers are their
     /// names, and "server" among the attributes is what the server calls itself, not its address.
     /// </summary>
-    public async Task<ImmutableArray<BouncerNetwork>> ListZncNetworksAsync() =>
-        [.. (await RequestAsync(s => s.ListZncNetworks()).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
+    public Task<ImmutableArray<BouncerNetwork>> ListZncNetworksAsync() => ListZncNetworksAsync(needsAnswer: false);
+
+    /// <summary>When checking a removal, require a complete table or an explicit answer that there are no networks.</summary>
+    public async Task<ImmutableArray<BouncerNetwork>> ListZncNetworksAsync(bool needsAnswer) =>
+        [.. (await RequestAsync(s => s.ListZncNetworks(needsAnswer)).ConfigureAwait(false)).Events.OfType<BouncerNetworkEvent>().Select(e => e.Network)];
 
     /// <summary>
     /// Asks soju how its networks are doing. Unlike what it tells by itself, this has the ones that

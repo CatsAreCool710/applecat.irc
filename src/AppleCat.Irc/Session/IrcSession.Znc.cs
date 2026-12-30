@@ -29,18 +29,33 @@ internal sealed partial class IrcSession
     private (long Id, long At)? _networksAsked;
     private List<BouncerNetwork>? _networksTold;
 
+    /// <summary>A PONG alone is not proof that a network is gone.</summary>
+    private enum TablePart
+    {
+        Unchecked,
+        Start,
+        Heading,
+        Divider,
+        Rows,
+        Complete,
+        Unclear,
+    }
+
+    private TablePart _table;
+    private string? _border;
+
     /// <summary>What soju's own service is asked. Its list of networks doesn't say which are turned off.</summary>
     private const string StatusQuestion = "network status";
     private const string SojuService = "BouncerServ";
 
     /// <summary>Asks ZNC for its networks.</summary>
-    public (long Id, ImmutableArray<SessionEffect> Effects) ListZncNetworks() => AskNetworks("ZNC", "*status", "ListNetworks");
+    public (long Id, ImmutableArray<SessionEffect> Effects) ListZncNetworks(bool needsAnswer = false) => AskNetworks(needsAnswer, "ZNC", "*status", "ListNetworks");
 
     /// <summary>Asks soju how each of its networks is doing, turned off ones among them.</summary>
     public (long Id, ImmutableArray<SessionEffect> Effects) ListSojuStatus() =>
-        Has("soju.im/bouncer-networks") ? AskNetworks("PRIVMSG", SojuService, StatusQuestion) : throw NotOffered();
+        Has("soju.im/bouncer-networks") ? AskNetworks(false, "PRIVMSG", SojuService, StatusQuestion) : throw NotOffered();
 
-    private (long Id, ImmutableArray<SessionEffect> Effects) AskNetworks(params string[] question)
+    private (long Id, ImmutableArray<SessionEffect> Effects) AskNetworks(bool needsAnswer, params string[] question)
     {
         if (_networksAsked is not null)
         {
@@ -50,6 +65,8 @@ internal sealed partial class IrcSession
         var id = ++_lastQuestionId;
         _networksAsked = (id, _options.Clock.GetTimestamp());
         _networksTold = [];
+        _table = needsAnswer ? TablePart.Start : TablePart.Unchecked;
+        _border = null;
         Send(SendPriority.Automatic, question[0], question[1], question[2]);
 
         // A bouncer answers this itself, and in order, so the answer means that the list is over.
@@ -60,23 +77,65 @@ internal sealed partial class IrcSession
     /// <summary>Takes a line of the table. Returns false for anything else that ZNC says.</summary>
     private bool TakeNetworkRow(string sender, string text)
     {
-        if (_networksTold is not null && sender.Equals(SojuService, StringComparison.OrdinalIgnoreCase))
+        if (_networksTold is not null && _table == TablePart.Unchecked && sender.Equals(SojuService, StringComparison.OrdinalIgnoreCase))
         {
             return TakeSojuRow(_networksTold, text);
         }
 
-        if (_networksTold is null || sender != "*status" || !(text.StartsWith("+-", StringComparison.Ordinal) || (text.StartsWith('|') && text.EndsWith('|'))))
+        if (_networksTold is null || sender != "*status")
         {
+            return false;
+        }
+
+        if (_table != TablePart.Unchecked && text == "No networks")
+        {
+            _table = _table == TablePart.Start ? TablePart.Complete : TablePart.Unclear;
+            return true;
+        }
+
+        if (text.StartsWith("+-", StringComparison.Ordinal))
+        {
+            if (_table != TablePart.Unchecked)
+            {
+                _border ??= text;
+                _table = text != _border || !text.EndsWith("-+", StringComparison.Ordinal) ? TablePart.Unclear : _table switch
+                {
+                    TablePart.Start => TablePart.Heading,
+                    TablePart.Divider => TablePart.Rows,
+                    TablePart.Rows when _networksTold.Count > 0 => TablePart.Complete,
+                    _ => TablePart.Unclear,
+                };
+            }
+
+            return true;
+        }
+
+        if (!text.StartsWith('|') || !text.EndsWith('|'))
+        {
+            if (_table is TablePart.Heading or TablePart.Divider or TablePart.Rows || (_table != TablePart.Unchecked && text.StartsWith('|')))
+            {
+                _table = TablePart.Unclear;
+            }
+
             return false;
         }
 
         // The headings and Yes and No are in the user's language. But only a network has a number
         // of channels, or nothing at all there when ZNC isn't connected to it.
         var cells = text.Trim('|').Split('|', StringSplitOptions.TrimEntries);
-        if (cells is [{ Length: > 0 } name, _, var server, _, var channels] && channels.All(char.IsAsciiDigit))
+        if (_table == TablePart.Heading && cells.Length == 5 && cells.All(c => c.Length > 0) && !cells[4].All(char.IsAsciiDigit))
+        {
+            _table = TablePart.Divider;
+        }
+        else if (cells is [{ Length: > 0 } name, _, var server, _, var channels] && channels.All(char.IsAsciiDigit)
+            && _table is TablePart.Unchecked or TablePart.Rows)
         {
             var attributes = ImmutableSortedDictionary<string, string>.Empty.Add("name", name).Add("state", channels.Length > 0 ? "connected" : "disconnected");
             _networksTold.Add(new BouncerNetwork(name, server.Length > 0 ? attributes.Add("server", server) : attributes));
+        }
+        else if (_table != TablePart.Unchecked)
+        {
+            _table = TablePart.Unclear;
         }
 
         return true;
@@ -108,6 +167,11 @@ internal sealed partial class IrcSession
     {
         if (_networksAsked is { } asked)
         {
+            if (code is null && _table is not (TablePart.Unchecked or TablePart.Complete))
+            {
+                (code, detail) = ("INCOMPLETE", "ZNC didn't send a complete list of networks.");
+            }
+
             ImmutableArray<IrcEvent> found = code is null ? [.. _networksTold!.Select(n => new BouncerNetworkEvent(n, IsRemoved: false) { Time = Now })] : [];
             (_networksAsked, _networksTold) = (null, null);
             _effects.Add(new AnswerEffect(asked.Id, found, IsEnd: true, code, detail));
