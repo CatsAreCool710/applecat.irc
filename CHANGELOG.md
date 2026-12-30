@@ -6,6 +6,10 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- StopRestoringAway cancels the away message on reconnect, now or at a chosen time
+- IrcNetwork.MostWatched gives the limit of 1,000 nicks to watch at once
+- Programs can join a list of channels in groups up to the server's limit
+- `LoginSucceededEvent` tells how a login worked. With that as `NetworkSettings.KnownLoginMethod`, a server that took SCRAM before doesn't get the password itself, and `LoginFailedEvent.KnownMethod` says so
 - Lines without a time of their own get the server's, once a PING or PONG told it, so that all lines are by one clock. `IrcNetwork.Now` is that time, for lines of the program's own.
 - Friends who go away or come back are noticed on servers that don't tell of it: whoever is online is asked about with WHOIS, one at a time (`NetworkSettings.AskAboutFriendsEvery`). `CheckFriendsEvery` is how often to ask who is online where the server can't tell.
 - The account of someone who joins is asked for on servers with WHOX that don't say it (`MostAccountsToAsk`). `UserChangedEvent.IsLookedUp` marks what came of that.
@@ -98,8 +102,64 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 - Server history and search.
 - Replies, reactions, typing, deleting, read position, long messages, channel renames, and watching for friends.
 
+### Changed
+
+- AppleCat uses less memory when a server sends very long lists, greetings or many long messages at once.
+- With `AcceptedCertificates`, files are only sent to the server's own host when it has one of these certificates. `RequestFailedException.Certificate` tells which other one it had
+
 ### Fixed
 
+- With soju and a certificate, a network that is chosen by its name is connected
+- Long lines in direct chats keep their last letter
+- Direct chats can read and send text in old encodings
+- File offers without a size are recognized
+- Deleted messages stay deleted in private history under an old nick
+- Scripts hear about tags that end like one of our own
+- Replies and nick changes that are too long are caught before they go out
+- Reactions and replies work with old encodings
+- Reactions need a server that passes on the message they refer to
+- The wait before connecting again stays within the chosen limit
+- Connecting again while leaving still reports the old connection ending
+- Repeated checks no longer delay noticing a lost connection
+- WHOIS includes bot and operator roles in the user details
+- A refusal to join names the channel and where it moved
+- Notices before the greeting stay in the server buffer
+- A second login can report a refusal right away
+- A refused change of account no longer looks successful
+- Show a message to yourself once even when the server changes the text
+- Keep the right read position and retry joining each channel after login
+- Send fewer typing notices and recognize replies about messages more reliably
+- Reconnecting through ZNC keeps messages from the same millisecond
+- Messages still waiting when quitting are reported as unsent
+- The time of a message stays right after the computer's clock changes
+- People could stay marked as away on a server that never reports their return
+- A list of names still arriving could lose people or keep old details after we left
+- A nick lost in a netsplit is checked after ten minutes before being taken back
+- A nick made up when another was taken could have half a character or be too long
+- A nick change could be refused under the wrong name or still be tried later
+- Using /ison could make a friend seem to go offline
+- Friends could stop being watched after a bouncer reconnected or a server changed its rules
+- A friend who came back could still show as away after leaving a shared channel
+- A channel added back offline is joined even if it was left elsewhere
+- Closing a channel also cancels a pending join forwarded elsewhere
+- Channels left elsewhere stay closed when the server keeps us connected
+- Channels added for a new port wait for the connection to it
+- A failed request to leave a channel no longer stops a later rejoin
+- Closing a channel while joining it keeps it closed after login
+- A slow address no longer uses up all the time for connecting
+- A late connection leaves the new connection's address alone
+- Links with IPv6 addresses work through HTTP proxies
+- Long replies from HTTP proxies take less memory
+- An unreachable proxy is no longer reported as a server failure
+- The login waits for the whole answer to a request for server features
+- Choosing a network by number works even with the list turned off
+- Missed messages can still arrive when batches are off, and details of people are followed when the server offers them later
+- Turning off features no longer changes which servers count as bouncers
+- A refusal of history no longer holds up the next request
+- A page within a batch still needs its own end
+- Late history no longer takes the place of another page
+- History that stops halfway no longer counts as complete
+- Passwords told to BitlBee, and those in AUTH, VHOST and messages to a service and others at once, stay out of raw lines. `LineRedactor` takes whether the network is BitlBee, which `IrcNetwork.IsBitlBee` tells
 - A search, a tag or a fact about someone that is too long is refused with `TOO_LONG`, and `SendAsync` refuses tags of more than 4094 bytes. They went out, for the server to cut or to hang up on.
 - Every friend is asked about in turn on servers that can't watch for them. Only the first hundred were.
 - When the user asks for several nicks in a row, each refusal names the one that it is about, and the last one that worked is kept.
