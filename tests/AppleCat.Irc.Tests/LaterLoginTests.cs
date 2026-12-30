@@ -166,6 +166,69 @@ public class LaterLoginTests
         Assert.Equal("DISCONNECTED", Answer(t).Code);
     }
 
+    [Theory]
+    [InlineData("empty", true)]
+    [InlineData("table", true)]
+    [InlineData("nothing", false)]
+    [InlineData("refused", false)]
+    [InlineData("short", false)]
+    [InlineData("bad row", false)]
+    [InlineData("other sender", false)]
+    public void Checking_a_removal_needs_the_whole_list(string result, bool complete)
+    {
+        var t = Tester.Ready();
+        t.Clear();
+        t.Do(t.Session.ListZncNetworks(needsAnswer: true).Effects);
+        const string From = ":*status!znc@znc.in PRIVMSG me :";
+        const string Border = From + "+--------+--------+-------------------+--------+----------+";
+        switch (result)
+        {
+            case "empty":
+                t.Server(From + "No networks");
+                break;
+            case "refused":
+                t.Server(From + "Request refused.");
+                break;
+            case "other sender":
+                t.Server(":ann!u@h PRIVMSG me :No networks");
+                break;
+            case "table":
+            case "short":
+            case "bad row":
+                t.Server(Border, From + "| Network | Im IRC | IRC-Server | IRC-Benutzer | Channels |", Border,
+                    From + "| oftc | Nein |  |  |  |");
+                if (result == "bad row")
+                {
+                    t.Server(From + "| libera | Yes |");
+                }
+
+                if (result != "short")
+                {
+                    t.Server(Border);
+                }
+
+                break;
+        }
+
+        t.Server(":irc.znc.in PONG irc.znc.in applecat-networks");
+        var answer = Answer(t);
+        Assert.Equal(complete ? null : "INCOMPLETE", answer.Code);
+        if (result == "table")
+        {
+            Assert.Equal("oftc", Assert.Single(answer.Events.OfType<BouncerNetworkEvent>()).Network.Id);
+        }
+        else
+        {
+            Assert.Empty(answer.Events);
+        }
+
+        // A normal request still accepts an empty list.
+        t.Clear();
+        t.Do(t.Session.ListZncNetworks().Effects);
+        t.Server(":irc.znc.in PONG irc.znc.in applecat-networks");
+        Assert.Null(Answer(t).Code);
+    }
+
     [Fact]
     public void Reads_the_networks_that_ZNC_has_in_any_language()
     {
