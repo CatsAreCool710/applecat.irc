@@ -1266,6 +1266,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             KnownLoginMethod = settings.KnownLoginMethod,
             Bouncer = settings.Bouncer?.Kind ?? BouncerKind.None,
             BouncerNetworkId = settings.Bouncer?.NetworkId,
+            BouncerUserName = settings.Bouncer?.UserName,
             IsSecure = useTls,
             IsPrivate = useTls || (settings.Proxy is null && IsThisComputer(settings.Host)),
             CtcpReply = question => _settings.CtcpReply?.Invoke(question),

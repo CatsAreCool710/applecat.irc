@@ -269,6 +269,28 @@ public sealed class BouncerAndDraftTests
     }
 
     [Theory]
+    [InlineData(BouncerKind.Soju, true, "libera", null, "pc", "ann/libera@pc")]
+    [InlineData(BouncerKind.Soju, true, "libera", "42", "pc", "ann@pc")]
+    [InlineData(BouncerKind.Soju, true, "libera", null, null, "ann/libera")]
+    [InlineData(BouncerKind.Soju, true, "my net", null, "", "ann/mynet")]
+    [InlineData(BouncerKind.Soju, true, null, null, null, "ann")]
+    [InlineData(BouncerKind.Soju, false, "libera", null, "pc", "cat")]
+    [InlineData(BouncerKind.Znc, true, "libera", null, "pc", "cat")]
+    public async Task With_a_certificate_soju_is_told_the_network_in_the_user_name(BouncerKind kind, bool useCertificate, string? network, string? id, string? device, string user)
+    {
+        await using var p = new Pretend(new NetworkSettings
+        {
+            Host = "irc.test",
+            Nick = "me",
+            UserName = "cat",
+            Bouncer = new BouncerLogin { Kind = kind, User = "ann", Password = "pw", UseClientCertificate = useCertificate, Network = network, NetworkId = id, Device = device },
+        });
+        p.Network.Connect();
+        var server = await p.Accept();
+        Assert.StartsWith($"USER {user} 0 * ", await server.Expect("USER"), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("draft/persistence sasl=PLAIN,SCRAM-SHA-256", "acc@pc")]
     [InlineData("sasl=PLAIN", "acc")]
     public void Names_the_device_only_where_it_is_understood(string capabilities, string account)

@@ -132,7 +132,8 @@ internal sealed partial class IrcSession
         }
 
         SendNow("NICK", Nick);
-        SendNow("USER", OneWord(_options.UserName, "applecat"), "0", "*", OneLine(_options.RealName, _options.Nick));
+        var named = string.Concat((_options.BouncerUserName ?? "").Where(c => !char.IsWhiteSpace(c) && !char.IsControl(c))).TrimStart(':');
+        SendNow("USER", named.Length > 0 ? named : OneWord(_options.UserName, "applecat"), "0", "*", OneLine(_options.RealName, _options.Nick));
     }
 
     /// <summary>Goes on without what the server should have said by now. Call it every few seconds until it lets us in.</summary>

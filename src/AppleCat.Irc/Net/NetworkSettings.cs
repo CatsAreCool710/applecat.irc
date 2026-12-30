@@ -131,11 +131,20 @@ public sealed class BouncerLogin
     /// <summary>What soju wants. In one place only: it refuses two that differ.</summary>
     internal LoginDetails? Login => Kind != BouncerKind.Soju ? null : new LoginDetails
     {
-        Account = User + (string.IsNullOrEmpty(Network) || NetworkId is not null ? "" : "/" + Network)
-            + (string.IsNullOrEmpty(Device) ? "" : "@" + Device),
+        Account = Place,
         Password = UseClientCertificate ? null : Password,
         UseClientCertificate = UseClientCertificate,
     };
+
+    /// <summary>
+    /// A certificate says who we are, but not which network and device we mean. So soju reads them from the user name
+    /// then. With a password they are only in the account.
+    /// </summary>
+    internal string? UserName => Kind == BouncerKind.Soju && UseClientCertificate ? Place : null;
+
+    /// <summary>The user of soju with the network and the device.</summary>
+    private string Place => User + (string.IsNullOrEmpty(Network) || NetworkId is not null ? "" : "/" + Network)
+        + (string.IsNullOrEmpty(Device) ? "" : "@" + Device);
 }
 
 /// <summary>Where a server is.</summary>

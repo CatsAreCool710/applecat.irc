@@ -111,6 +111,9 @@ internal sealed class SessionOptions
     /// <summary>The network to use, on a soju that has several.</summary>
     public string? BouncerNetworkId { get; init; }
 
+    /// <summary>What a bouncer reads as the user name, with the network and the device in it, or null for the usual one.</summary>
+    public string? BouncerUserName { get; init; }
+
     public Func<CtcpQuestion, string?>? CtcpReply { get; init; }
 
     public Func<Text.SplitMarks>? SplitMarks { get; init; }
