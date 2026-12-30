@@ -109,6 +109,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- A missing list of networks on ZNC is told from a confirmed removal
+- A late page of history no longer replaces the one that was asked for after the server stops labeling replies
 - With soju and a certificate, a network that is chosen by its name is connected
 - Long lines in direct chats keep their last letter
 - Direct chats can read and send text in old encodings
