@@ -486,6 +486,11 @@ public sealed class IrcNetwork : IAsyncDisposable
         var wanted = channels.ToArray();
         return WithConnection(connection =>
         {
+            foreach (var channel in wanted.Where(c => c.Key is not null))
+            {
+                KeepKey(channel.Name, channel.Key);
+            }
+
             Join(connection, wanted, SendPriority.User);
             return true;
         });

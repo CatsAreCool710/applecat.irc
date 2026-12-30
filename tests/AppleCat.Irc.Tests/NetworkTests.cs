@@ -580,6 +580,24 @@ public sealed class NetworkTests
     }
 
     [Fact]
+    public async Task Channels_joined_together_keep_their_keys_for_the_next_connection()
+    {
+        await using var p = new Pretend(Pretend.Settings());
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await p.Network.JoinAsync([new("#a"), new("#b", "secret")]);
+        Assert.Equal("JOIN #b,#a secret", await server.Expect("JOIN"));
+        server.Send(":me!u@h JOIN #a", ":me!u@h JOIN #b");
+        await p.Next<JoinedEvent>();
+        await p.Next<JoinedEvent>();
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #b,#a secret", await server.Expect("JOIN"));
+    }
+
+    [Fact]
     public async Task Comes_back_to_where_it_was()
     {
         await using var p = new Pretend(Pretend.Settings("#a", "#b"));
