@@ -125,8 +125,8 @@ internal sealed class SessionOptions
     /// <summary>Has ZNC's playback module forget what it has played.</summary>
     public bool ClearsPlayback { get; init; }
 
-    /// <summary>We were away before the connection broke, and still are.</summary>
-    public string? AwayReason { get; init; }
+    /// <summary>Asked when logging in, since we might have come back while the connection was opening.</summary>
+    public Func<string?>? AwayReason { get; init; }
 
     public Encoding Encoding { get; init; } = Text.TextEncodings.Utf8;
 

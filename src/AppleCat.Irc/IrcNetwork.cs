@@ -127,6 +127,7 @@ public sealed class IrcNetwork : IAsyncDisposable
 
     /// <summary>Why we are away, to say it again after a reconnect.</summary>
     private string? _away;
+    private DateTimeOffset? _awayUntil;
 
     /// <summary>Makes a network. Nothing happens until <see cref="Connect"/>.</summary>
     public IrcNetwork(NetworkSettings settings, ISecurePromiseStore? promises = null, ConnectionTurns? turns = null, TimeProvider? clock = null)
@@ -498,6 +499,26 @@ public sealed class IrcNetwork : IAsyncDisposable
         }
     });
 
+    /// <summary>Stops repeating the away message on reconnect, now or at the given time. A new AWAY starts afresh.</summary>
+    public void StopRestoringAway(DateTimeOffset? at = null) => Post(() =>
+    {
+        _awayUntil = at;
+        if (at is null)
+        {
+            _away = null;
+        }
+    });
+
+    private string? AwayOnReconnect()
+    {
+        if (_awayUntil is { } until && until <= _clock.GetUtcNow())
+        {
+            _away = null;
+        }
+
+        return _away;
+    }
+
     /// <summary>Changes our nick. It is also the one to get back whenever it was taken.</summary>
     public Task ChangeNickAsync(string nick) => WithConnection(connection =>
     {
@@ -536,6 +557,8 @@ public sealed class IrcNetwork : IAsyncDisposable
             if (message.Command.Equals("AWAY", StringComparison.OrdinalIgnoreCase))
             {
                 _away = message[0].Length > 0 ? message[0] : null;
+                _awayUntil = null;
+                connection.Session.SentAway(_away is not null);
             }
 
             Enqueue(connection, message, SendPriority.User, null);
@@ -1265,7 +1288,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             UnwantedCapabilities = settings.UnwantedCapabilities,
             WantsCapability = settings.WantsCapability,
             ClearsPlayback = settings.ClearsPlayback,
-            AwayReason = _away,
+            AwayReason = AwayOnReconnect,
             AwayBefore = _awayBefore ?? _settings.AwayBefore,
             Encoding = settings.SendEncoding,
             Clock = _clock,
