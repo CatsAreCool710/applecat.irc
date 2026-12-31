@@ -125,6 +125,12 @@ public sealed record OwnAccountChangedEvent(string? Account) : IrcEvent;
 /// </summary>
 public sealed record LoginSucceededEvent(string Account, string Method) : IrcEvent;
 
+/// <summary>
+/// The server refused a login that never shows it the password, with the method in Refused, and gets the
+/// password itself now. Set <see cref="LoginDetails.Method"/> to that method to never send it.
+/// </summary>
+public sealed record LoginFellBackEvent(string Account, string Refused) : IrcEvent;
+
 /// <summary>Why a login didn't work.</summary>
 public enum LoginFailure
 {

@@ -182,6 +182,21 @@ public sealed class OddityTests
         Assert.Equal(!isTriedAgain, t.Events.OfType<LoginFailedEvent>().Any());
     }
 
+    [Theory]
+    [InlineData("=SCRAM-SHA-256,PLAIN", null, "SCRAM-SHA-256")]
+    [InlineData("=SCRAM-SHA-512,SCRAM-SHA-256,PLAIN", null, "SCRAM-SHA-512")]
+    [InlineData("", null, "SCRAM-SHA-256")]
+    [InlineData("=PLAIN", null, null)]
+    [InlineData("=SCRAM-SHA-256", null, null)]
+    [InlineData("=SCRAM-SHA-256,PLAIN", "SCRAM-SHA-256", null)]
+    public void Tells_when_the_password_itself_is_sent_after_all(string methods, string? only, string? refused)
+    {
+        var t = new Tester(new LoginDetails { Account = "acc", Password = "pw", Method = only });
+        t.Server($":s CAP * LS :sasl{methods}", ":s CAP * ACK :sasl", ":s 904 me :No");
+        Assert.Equal(refused, t.Events.OfType<LoginFellBackEvent>().SingleOrDefault()?.Refused);
+        Assert.Equal(refused is not null || methods == "=PLAIN", t.Sent.Contains("AUTHENTICATE PLAIN"));
+    }
+
     private static Tester Known(string method, LoginDetails login) => Tester.For(new IrcSession(new SessionOptions
     {
         Nick = "me",

@@ -871,6 +871,11 @@ internal sealed partial class IrcSession
             LoginFailed(LoginFailure.Refused, detail, time);
         }
 
+        if (_login is PlainExchange && tried.StartsWith("SCRAM", StringComparison.Ordinal) && _details is { } details)
+        {
+            Raise(new LoginFellBackEvent(details.Account, tried), time);
+        }
+
         EndNegotiationIfDone(time);
     }
 

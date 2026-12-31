@@ -6,6 +6,7 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `LoginFellBackEvent` tells when a server refused SCRAM and gets the password itself
 - StopRestoringAway cancels the away message on reconnect, now or at a chosen time
 - IrcNetwork.MostWatched gives the limit of 1,000 nicks to watch at once
 - Programs can join a list of channels in groups up to the server's limit
