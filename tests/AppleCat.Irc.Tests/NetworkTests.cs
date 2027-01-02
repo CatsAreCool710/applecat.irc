@@ -319,6 +319,51 @@ public sealed class NetworkTests
         Assert.Equal(wanted ? "JOIN #keep,#to" : "JOIN #keep", await server.Expect("JOIN"));
     }
 
+    [Theory]
+    [InlineData(RejoinKind.All, false, "JOIN #b,#a")]
+    [InlineData(RejoinKind.None, false, null)]
+    [InlineData(RejoinKind.None, true, "JOIN #a")]
+    public async Task A_channel_that_was_left_can_be_wanted_again_before_the_next_connection(RejoinKind rejoins, bool isAskedFor, string? line)
+    {
+        var settings = Pretend.Settings("#a", "#b") with { Pace = SendPace.None, Rejoins = rejoins };
+        await using var p = new Pretend(settings);
+        p.Network.Connect();
+        var server = await p.Arrive();
+        Assert.Equal("JOIN #a,#b", await server.Expect("JOIN"));
+        server.Send(":me!u@h JOIN #a", ":me!u@h JOIN #b", ":me!u@h PART #a");
+        await p.Next<PartedEvent>();
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+
+        // The settings had it all the time, so they don't say anything new.
+        p.Network.UpdateSettings(settings);
+        p.Network.JoinAgain(new("#A"), isAskedFor);
+        await p.Pass(7);
+        server = await p.Arrive();
+        await p.Settle();
+        Assert.Equal(line?.ToUpperInvariant(), server.Transcript.FirstOrDefault(l => l.StartsWith("JOIN", StringComparison.Ordinal))?.ToUpperInvariant());
+    }
+
+    [Fact]
+    public async Task A_channel_that_refused_us_is_tried_after_logging_in_but_not_at_the_next_connection()
+    {
+        await using var p = new Pretend(Pretend.Settings("#a", "#b") with { Pace = SendPace.None });
+        p.Network.Connect();
+        var server = await p.Arrive();
+        await server.Expect("JOIN");
+        server.Send(":me!u@h JOIN #b", ":s 477 me #a :Log in");
+        await p.Next<JoinFailedEvent>();
+        p.Network.DontJoinAgain("#A");
+        await p.Network.GetChannelAsync("#none");
+        server.Send(":s 900 me me!u@h acc :In");
+        Assert.Equal("JOIN #a", await server.Expect("JOIN"));
+        server.Hang();
+        await p.Next<DisconnectedEvent>();
+        await p.Pass(7);
+        server = await p.Arrive();
+        Assert.Equal("JOIN #b", await server.Expect("JOIN"));
+    }
+
     [Fact]
     public async Task Adding_a_channel_back_to_settings_keeps_its_pending_join()
     {

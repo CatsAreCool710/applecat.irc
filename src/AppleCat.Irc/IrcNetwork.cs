@@ -100,6 +100,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Channels that we asked to leave, until the server says that we did.</summary>
     private readonly List<string> _leaving = [];
 
+    /// <summary>Channels to join at the next chance, whatever the settings say about joining again.</summary>
+    private readonly List<string> _askedFor = [];
+
     /// <summary>Who was away on the last connection that got us in.</summary>
     private AwayMemory? _awayBefore;
 
@@ -241,6 +244,7 @@ public sealed class IrcNetwork : IAsyncDisposable
             _wanted.Clear();
             _joinedBefore = [];
             _leaving.Clear();
+            _askedFor.Clear();
             _wanted.AddRange(_settings.Channels);
             _chosenNick = null;
             _isReturning = false;
@@ -389,6 +393,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 _joinedBefore = [];
                 _keys.Clear();
                 _leaving.Clear();
+                _askedFor.Clear();
                 _readUpTo.Clear();
                 _awayBefore = null;
                 _isReturning = false;
@@ -509,8 +514,7 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// <summary>Doesn't join a channel again after the next reconnect. For leaving one while there is no connection.</summary>
     public void Forget(string channel) => Post(() =>
     {
-        _wanted.RemoveAll(c => SameName(c.Name, channel));
-        _joinedBefore = _joinedBefore.Remove(channel, Rules.CaseMapping);
+        StopWanting(channel);
         DropRetry(_connection, channel);
         if (_connection is { } connection && connection.Asked.Exists(c => SameName(c, channel))
             && !connection.Unwanted.Exists(c => SameName(c, channel)) && connection.Session.Snapshot(channel) is null)
@@ -518,6 +522,49 @@ public sealed class IrcNetwork : IAsyncDisposable
             connection.Unwanted.Add(channel);
         }
     });
+
+    /// <summary>
+    /// The same after joining it failed. Unlike <see cref="Forget"/>, it is still tried once more when that can
+    /// help, as after logging in.
+    /// </summary>
+    public void DontJoinAgain(string channel) => Post(() =>
+    {
+        if (KeyOf(channel) is null && _wanted.Find(c => SameName(c.Name, channel))?.Key is { } key)
+        {
+            KeepKey(channel, key);
+        }
+
+        StopWanting(channel);
+    });
+
+    /// <summary>
+    /// Joins a channel with the others at the next connection, also one that was left or forgotten since it
+    /// was in the settings. The opposite of <see cref="Forget"/>, for while there is no connection.
+    /// </summary>
+    /// <param name="channel">The channel, with its key if it has one.</param>
+    /// <param name="isAskedFor">The user wants to go there now, so it is joined also when <see cref="NetworkSettings.Rejoins"/> leaves it out.</param>
+    public void JoinAgain(ChannelToJoin channel, bool isAskedFor = false)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        Post(() =>
+        {
+            _leaving.RemoveAll(c => SameName(c, channel.Name));
+            _connection?.Unwanted.RemoveAll(c => SameName(c, channel.Name));
+            _joinedBefore = _joinedBefore.Remove(channel.Name, Rules.CaseMapping);
+            Want(channel);
+            if (isAskedFor && !_askedFor.Exists(c => SameName(c, channel.Name)))
+            {
+                _askedFor.Add(channel.Name);
+            }
+        });
+    }
+
+    private void StopWanting(string channel)
+    {
+        _wanted.RemoveAll(c => SameName(c.Name, channel));
+        _askedFor.RemoveAll(c => SameName(c, channel));
+        _joinedBefore = _joinedBefore.Remove(channel, Rules.CaseMapping);
+    }
 
     /// <summary>Stops repeating the away message on reconnect, now or at the given time. A new AWAY starts afresh.</summary>
     public void StopRestoringAway(DateTimeOffset? at = null) => Post(() =>
@@ -2140,8 +2187,11 @@ public sealed class IrcNetwork : IAsyncDisposable
 
         if (_isReturning && _settings.Rejoins != RejoinKind.All)
         {
-            _wanted.RemoveAll(c => _settings.Rejoins == RejoinKind.None || !_settings.Channels.Any(s => SameName(s.Name, c.Name)));
+            _wanted.RemoveAll(c => !_askedFor.Exists(a => SameName(a, c.Name))
+                && (_settings.Rejoins == RejoinKind.None || !_settings.Channels.Any(s => SameName(s.Name, c.Name))));
         }
+
+        _askedFor.Clear();
 
         var isReturning = _isReturning;
         _isReturning = false;
