@@ -47,6 +47,13 @@ internal sealed partial class IrcSession
     // The server's time, and ours when it was that. Ours can be wrong, and be put right.
     private (DateTimeOffset Time, long At, bool IsSure)? _serverTime;
 
+    /// <summary>
+    /// The newest time in lines about other people, once the bouncer has played what we missed. They are by
+    /// the clock of the network's server, and only the bouncer's answers to PING are by its own.
+    /// </summary>
+    private DateTimeOffset? _newestThere;
+    private bool _isPastFirstPlayback;
+
     public IrcSession(SessionOptions options)
     {
         _options = options;
@@ -211,6 +218,10 @@ internal sealed partial class IrcSession
     private void Handle(IrcMessage message, Context context)
     {
         var time = TimeOf(message);
+        if (IsBouncer && !context.InHistory)
+        {
+            LearnNetworkTime(message, time);
+        }
 
         if (context.InHistory)
         {
@@ -349,9 +360,26 @@ internal sealed partial class IrcSession
     /// <summary>Takes the server's present from a line that wasn't given to <see cref="Receive"/>.</summary>
     public void LearnTime(IrcMessage message) => TimeOf(message);
 
-    /// <summary>True for a line sent long before the server's present, replayed without saying so.</summary>
+    private void LearnNetworkTime(IrcMessage message, DateTimeOffset time)
+    {
+        if (IsReady && message.Command.Equals("PONG", StringComparison.OrdinalIgnoreCase))
+        {
+            // It answers in turn, so all that it plays when we come is through.
+            _isPastFirstPlayback = true;
+        }
+        else if (message.Source is { Host.Length: > 0 } who && !IsMe(who.Name) && !LineRedactor.IsKnownService(who.Name, who.Host)
+            && message.Tags.ContainsKey("time") && !(time < _newestThere))
+        {
+            _newestThere = time;
+        }
+    }
+
+    /// <summary>
+    /// True for a line sent long before the server's present, replayed without saying so. Behind a bouncer
+    /// the network's clock can be slow, which makes nothing old: only what is before others from there is.
+    /// </summary>
     private bool IsOld(IrcMessage message, DateTimeOffset time) =>
-        message.Tags.ContainsKey("time") && ServerTime - time > OldAge;
+        message.Tags.ContainsKey("time") && (_isPastFirstPlayback ? _newestThere : ServerTime) - time > OldAge;
 
     private static string? LabelOf(IrcMessage message, Context context) =>
         message.Tags.TryGetValue("label", out var label) ? label : context.Label;

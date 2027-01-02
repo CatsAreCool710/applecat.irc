@@ -682,6 +682,30 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void Behind_a_bouncer_a_slow_clock_of_the_network_makes_nothing_old()
+    {
+        var t = Tester.Ready("server-time", "BOUNCER_NETID=1");
+        t.Server(":s CAP me NEW :soju.im/bouncer-networks", "@time=2026-12-26T12:00:00.000Z :s PONG s :x");
+        Assert.True(t.Session.IsBouncer);
+
+        // The bouncer's own clock is right, and the one of the network's server is a quarter of an hour slow.
+        t.Server("@time=2026-12-26T11:45:00.000Z :ann!u@h PRIVMSG #a :now", "@time=2026-12-26T11:45:01.000Z :bob!u@h PRIVMSG #a :and now",
+            "@time=2026-12-26T12:00:02.000Z :BouncerServ!b@bouncer.host NOTICE me :mine", "@time=2026-12-26T11:45:03.000Z :ann!u@h PRIVMSG #a :still",
+            "@time=2026-12-26T11:20:00.000Z :ann!u@h PRIVMSG #a :before");
+        Assert.Equal([("now", false), ("and now", false), ("mine", false), ("still", false), ("before", true)],
+            t.Events.OfType<MessageEvent>().Select(m => (m.Text, m.IsHistory)));
+    }
+
+    [Fact]
+    public void What_a_bouncer_plays_on_arrival_without_a_batch_is_old()
+    {
+        var t = Tester.Ready("server-time", "BOUNCER_NETID=1");
+        t.Server(":s CAP me NEW :soju.im/bouncer-networks", "@time=2026-12-26T12:00:00.000Z :*status!s@znc.in NOTICE me :hi",
+            "@time=2026-12-26T10:00:00.000Z :ann!u@h PRIVMSG #a :one", "@time=2026-12-26T11:00:00.000Z :ann!u@h PRIVMSG #a :two");
+        Assert.Equal([false, true, true], t.Events.OfType<MessageEvent>().Select(m => m.IsHistory));
+    }
+
+    [Fact]
     public void A_batch_that_never_ends_is_still_shown()
     {
         var t = Tester.Ready("batch message-tags");
