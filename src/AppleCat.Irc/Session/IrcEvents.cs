@@ -60,6 +60,12 @@ public sealed record UserInfo(
     /// <summary>They run the network.</summary>
     public bool IsServerOperator { get; init; }
 
+    /// <summary>
+    /// Where they connect from, when the answer to WHOIS says so beside a host that hides it. Servers
+    /// tell people that about themselves, and operators about everyone.
+    /// </summary>
+    public System.Net.IPAddress? Address { get; init; }
+
     /// <summary>They say that they are a bot, where the server has a mode for that.</summary>
     public bool IsBot { get; init; }
 }

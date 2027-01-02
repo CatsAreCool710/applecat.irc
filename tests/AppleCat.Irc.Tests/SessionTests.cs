@@ -997,6 +997,18 @@ public sealed class SessionTests
         Assert.True(whois.IsSecure);
     }
 
+    [Theory]
+    [InlineData(":s 378 me ann :is connecting from *@host.example.org 203.0.113.9", "203.0.113.9")]
+    [InlineData(":s 338 me ann 2001:db8::9 :actually using host", "2001:db8::9")]
+    [InlineData(":s 378 me ann :is connecting from 3 places", null)]
+    public void Knows_the_address_that_an_answer_to_whois_has(string line, string? address)
+    {
+        var t = Tester.Ready();
+        t.Server(":s 311 me ann ann user/ann * :Ann", line, ":s 318 me ann :End");
+        Assert.Equal(address, t.One<WhoisEvent>().User.Address?.ToString());
+        Assert.Single(t.One<WhoisEvent>().Other);
+    }
+
     [Fact]
     public void No_line_a_server_could_send_breaks_it()
     {

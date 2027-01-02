@@ -17,6 +17,7 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Net;
 using System.Text.RegularExpressions;
 using AppleCat.Irc.Protocol;
 
@@ -516,6 +517,13 @@ internal sealed partial class IrcSession
                 whois.User = whois.User with { IsAway = true };
                 break;
             default:
+                // In words that differ between servers, and a number alone is no address.
+                if (code is "338" or "378" && message.Parameters.Skip(2).SelectMany(p => p.Split(' ')).Where(w => w.AsSpan().ContainsAny('.', ':'))
+                    .Select(w => IPAddress.TryParse(w, out var found) ? found : null).FirstOrDefault(a => a is not null) is { } address)
+                {
+                    whois.User = whois.User with { Address = address };
+                }
+
                 if (whois.Other.Count < MostWhoisLines)
                 {
                     whois.Other.Add(string.Join(' ', message.Parameters.Skip(2)));
