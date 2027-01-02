@@ -6,6 +6,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Added
 
+- `FileUpload`, `DccConnection` and the connection of a network leave from a local address when one is given, and say so when it can't be used
+- The answer to WHOIS has the address that the server shows for a person
 - `LoginFellBackEvent` tells when a server refused SCRAM and gets the password itself
 - StopRestoringAway cancels the away message on reconnect, now or at a chosen time
 - IrcNetwork.MostWatched gives the limit of 1,000 nicks to watch at once
@@ -110,6 +112,8 @@ What programs using the library would notice, in the style of [Keep a Changelog]
 
 ### Fixed
 
+- Messages are no longer taken for old ones because the clock of a network behind a bouncer is slow
+- A channel that was left while the connection is down can be asked for again and is joined at the next one
 - A missing list of networks on ZNC is told from a confirmed removal
 - A late page of history no longer replaces the one that was asked for after the server stops labeling replies
 - With soju and a certificate, a network that is chosen by its name is connected
