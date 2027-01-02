@@ -276,6 +276,46 @@ public sealed class SharingTests
         Assert.Contains("the file", await asked.WaitAsync(TimeSpan.FromSeconds(10), stop));
     }
 
+    [Theory]
+    [InlineData("Upload-Limit: maxsize=52000000\r\n", "The file is too big for the server. It takes files up to 52 MB.")]
+    [InlineData("Upload-Limit: max-append-size=5, max-size=900\r\n", "The file is too big for the server. It takes files up to 900 bytes.")]
+    [InlineData("Upload-Limit: maxsize=many\r\n", "The file is too big for the server.")]
+    [InlineData("Upload-Limit: maxsize\r\n", "The file is too big for the server.")]
+    [InlineData("", "The file is too big for the server.")]
+    public async Task Says_how_big_a_file_may_be(string limit, string expected)
+    {
+        var stop = TestContext.Current.CancellationToken;
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            // First the question about types, and then the file. As soju does, it answers once it knows the length, and doesn't take the rest.
+            for (var n = 0; n < 2; n++)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stop);
+                var stream = client.GetStream();
+                var all = "";
+                var piece = new byte[4096];
+                while (!all.Contains("\r\n\r\n", StringComparison.Ordinal))
+                {
+                    all += Encoding.ASCII.GetString(piece, 0, await stream.ReadAsync(piece, stop));
+                }
+
+                var answer = n == 0 ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    : $"HTTP/1.1 413 Request Entity Too Large\r\n{limit}Connection: close\r\nContent-Length: 0\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(answer), stop);
+                client.Client.Shutdown(System.Net.Sockets.SocketShutdown.Send);
+                await Task.Delay(500, stop);
+            }
+        }, stop);
+
+        using var content = new MemoryStream(new byte[60_000_000]);
+        var refused = await Assert.ThrowsAsync<RequestFailedException>(() => FileUpload.SendAsync(
+            new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/upload"), Settings("localhost"), false, content, "a.mp4", "video/mp4", stop));
+        Assert.Equal(("TOO_BIG", expected), (refused.Code, refused.Message));
+        await server;
+    }
+
     [Fact]
     public async Task Sends_no_password_to_another_computer_without_encryption()
     {

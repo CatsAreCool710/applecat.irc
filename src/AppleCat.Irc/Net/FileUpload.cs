@@ -15,6 +15,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
@@ -70,6 +71,10 @@ internal static class FileUpload
         {
             // Everything that matters is in the headers. The rest could be of any size.
             using var question = new HttpRequestMessage(HttpMethod.Post, place) { Content = body };
+
+            // A server that won't have a big file says so and hangs up before all of it is there. While the file is still
+            // going out, the reason would be lost. So the file waits a moment for the server to want it.
+            question.Headers.ExpectContinue = content.CanSeek && content.Length > 1_000_000;
             using var answer = await client.SendAsync(question, HttpCompletionOption.ResponseHeadersRead, patience.Token).ConfigureAwait(false);
             if (answer.StatusCode == HttpStatusCode.Created && answer.Headers.Location is { } location)
             {
@@ -85,7 +90,8 @@ internal static class FileUpload
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden when login is not null && !isPrivate => new RequestFailedException(
                     "INSECURE", $"{place.IdnHost} wants your password without encryption."),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new RequestFailedException("NOT_ALLOWED", "The server doesn't let you send files."),
-                HttpStatusCode.RequestEntityTooLarge => new RequestFailedException("TOO_BIG", "The file is too big for the server."),
+                HttpStatusCode.RequestEntityTooLarge => new RequestFailedException("TOO_BIG", "The file is too big for the server." + (MostOf(answer) is { } most
+                    ? $" It takes files up to {most}." : "")),
                 HttpStatusCode.UnsupportedMediaType => new RequestFailedException("WRONG_TYPE", $"The server doesn't take {type} files."),
                 var code => new RequestFailedException("REFUSED", $"The server answered {(int)code} {answer.ReasonPhrase}.".Replace(" .", ".", StringComparison.Ordinal)),
             };
@@ -215,6 +221,27 @@ internal static class FileUpload
         var all = ranges.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(r => r.Split(';')[0].Trim()).Where(r => r.Length > 0).ToList();
         return all.Count == 0 || all.Exists(r => r == "*/*" || r.Equals(type, StringComparison.OrdinalIgnoreCase)
             || (r.EndsWith("/*", StringComparison.Ordinal) && type.StartsWith(r[..^1], StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>How big a file may be, when the server says so with what it refuses. soju writes maxsize, and the draft for such a header max-size.</summary>
+    private static string? MostOf(HttpResponseMessage answer)
+    {
+        if (!answer.Headers.TryGetValues("Upload-Limit", out var values))
+        {
+            return null;
+        }
+
+        var most = values.SelectMany(v => v.Split(',')).Select(v => v.Split('=', 2, StringSplitOptions.TrimEntries))
+            .Where(v => v.Length == 2 && v[0].ToUpperInvariant() is "MAXSIZE" or "MAX-SIZE")
+            .Select(v => long.TryParse(v[1], NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : 0).FirstOrDefault();
+        return most switch
+        {
+            <= 0 => null,
+            < 1000 => $"{most} bytes",
+            < 1_000_000 => string.Create(CultureInfo.CurrentCulture, $"{most / 1000d:0.#} KB"),
+            < 1_000_000_000 => string.Create(CultureInfo.CurrentCulture, $"{most / 1_000_000d:0.#} MB"),
+            _ => string.Create(CultureInfo.CurrentCulture, $"{most / 1_000_000_000d:0.##} GB"),
+        };
     }
 
     // Without the folders it came from, and with nothing that could end the header early.
