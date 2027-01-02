@@ -177,6 +177,10 @@ internal static class FileUpload
                 Credentials = proxy.UserName is null ? null : new NetworkCredential(proxy.UserName, proxy.Password),
             };
         }
+        else if (settings.LocalAddress is { } from)
+        {
+            handler.ConnectCallback = async (to, stop) => await LocalConnection.OpenAsync(to.DnsEndPoint.Host, to.DnsEndPoint.Port, from, stop).ConfigureAwait(false);
+        }
 
         return handler;
     }

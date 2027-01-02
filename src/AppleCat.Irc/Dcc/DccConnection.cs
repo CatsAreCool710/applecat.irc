@@ -112,19 +112,29 @@ public static class DccConnection
     private const int BlockSize = 64 * 1024;
     private static readonly TimeSpan ConnectWithin = TimeSpan.FromSeconds(45);
 
-    /// <summary>Connects to someone, through the proxy if there is one.</summary>
-    public static async Task<NetworkStream> OpenAsync(IPAddress address, int port, ProxySettings? proxy, CancellationToken cancellation)
+    /// <summary>
+    /// Connects to someone, through the proxy if there is one. When it fails, the exception or the one
+    /// inside it is a <see cref="SocketException"/> that tells why, unless its text already does.
+    /// </summary>
+    /// <param name="address">Where they are.</param>
+    /// <param name="port">The port there.</param>
+    /// <param name="proxy">What to go through, or null.</param>
+    /// <param name="from">The address of this computer that the user chose, or null for any. A proxy is reached without it.</param>
+    /// <param name="cancellation">Stops it.</param>
+    public static async Task<NetworkStream> OpenAsync(IPAddress address, int port, ProxySettings? proxy, IPAddress? from, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(address);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         limit.CancelAfter(ConnectWithin);
+        var host = (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).ToString();
         try
         {
-            return await TcpTransportFactory.OpenStreamAsync(address.ToString(), port, proxy, limit.Token).ConfigureAwait(false);
+            return await (proxy is null && from is not null ? LocalConnection.OpenAsync(host, port, from, limit.Token)
+                : TcpTransportFactory.OpenStreamAsync(host, port, proxy, limit.Token)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
-            throw new IOException("There was no answer.");
+            throw new IOException("There was no answer.", new SocketException((int)SocketError.TimedOut));
         }
     }
 

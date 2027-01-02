@@ -195,6 +195,42 @@ internal sealed class StreamTransport(Stream stream, bool isVouchedFor = false, 
     public ValueTask DisposeAsync() => stream.DisposeAsync();
 }
 
+/// <summary>
+/// Connections from one address of this computer, for what goes out beside the connection to the server:
+/// files, direct chats and uploads. Another way out would show an address that the user didn't choose.
+/// </summary>
+public static class LocalConnection
+{
+    /// <summary>Throws an <see cref="IOException"/> that says why when this address can't be used, and a <see cref="SocketException"/> for the rest.</summary>
+    /// <param name="host">A name or an address.</param>
+    /// <param name="port">The port there.</param>
+    /// <param name="from">The address of this computer.</param>
+    /// <param name="cancellation">Stops it.</param>
+    public static async Task<NetworkStream> OpenAsync(string host, int port, IPAddress from, CancellationToken cancellation)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(from);
+        var kind = from.AddressFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
+        if (IPAddress.TryParse(host, out var literal) && literal.AddressFamily != from.AddressFamily)
+        {
+            throw new IOException($"{host} can't be reached from the local address in the settings, {from}, which is {kind}");
+        }
+
+        try
+        {
+            return new NetworkStream(await TcpTransportFactory.OpenAsync(TcpTransportFactory.ToAscii(host), port, from.AddressFamily, from, cancellation).ConfigureAwait(false), ownsSocket: true);
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressNotAvailable)
+        {
+            throw new IOException($"This computer doesn't have the local address in the settings, {from}, at the moment", e);
+        }
+        catch (SocketException e) when (literal is null && e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData)
+        {
+            throw new IOException($"{host} wasn't found over {kind}, which the local address in the settings is, {from}", e);
+        }
+    }
+}
+
 /// <summary>Opens real connections.</summary>
 internal sealed class TcpTransportFactory : ITransportFactory
 {
@@ -305,7 +341,7 @@ internal sealed class TcpTransportFactory : ITransportFactory
         return OpenAsync(host, options.Port, family, options.LocalAddress, cancellation);
     }
 
-    private static async Task<Socket> OpenAsync(
+    internal static async Task<Socket> OpenAsync(
         string host, int port, AddressFamily family, IPAddress? local, CancellationToken cancellation)
     {
         var addresses = IPAddress.TryParse(host, out var literal)
@@ -519,5 +555,5 @@ internal sealed class TcpTransportFactory : ITransportFactory
         return all.Count > 0 ? string.Join(", and ", all) : "none was sent";
     }
 
-    private static string ToAscii(string host) => Ascii.IsValid(host) ? host : new IdnMapping().GetAscii(host);
+    internal static string ToAscii(string host) => Ascii.IsValid(host) ? host : new IdnMapping().GetAscii(host);
 }

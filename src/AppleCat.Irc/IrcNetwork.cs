@@ -175,6 +175,9 @@ public sealed class IrcNetwork : IAsyncDisposable
     /// </summary>
     public System.Net.IPAddress? OwnAddress { get; private set; }
 
+    /// <summary>The address of this computer that the latest connection was told to go out from, or null for any.</summary>
+    public System.Net.IPAddress? LocalAddress { get; private set; }
+
     /// <summary>
     /// The time up to which nothing was missed, for <see cref="NetworkSettings.SeenUpTo"/> the next
     /// time. It stays behind while a bouncer still plays what it kept.
@@ -1390,6 +1393,7 @@ public sealed class IrcNetwork : IAsyncDisposable
                 }
 
                 OwnAddress = connection.OwnAddress = own;
+                LocalAddress = options.LocalAddress;
                 if (fresh is not null)
                 {
                     connection.Session.Use(connection.KeepsServerPassword ? new FreshSecrets { AccountPassword = fresh.AccountPassword } : fresh);

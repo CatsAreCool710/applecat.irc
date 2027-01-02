@@ -235,6 +235,20 @@ public sealed class SharingTests
     }
 
     [Fact]
+    public async Task A_file_goes_from_the_chosen_address_or_not_at_all()
+    {
+        var stop = TestContext.Current.CancellationToken;
+        using var content = new MemoryStream("the file"u8.ToArray());
+        var (place, _) = await Raw("HTTP/1.1 201 Created\r\nLocation: /1\r\nContent-Length: 0\r\n\r\n", stop);
+        var own = Settings("localhost") with { LocalAddress = IPAddress.Parse("192.0.2.77") };
+        var refused = await Assert.ThrowsAsync<RequestFailedException>(() => FileUpload.SendAsync(place, own, false, content, "a", "text/plain", stop));
+        Assert.Contains("192.0.2.77", refused.Message, StringComparison.Ordinal);
+        own = own with { LocalAddress = IPAddress.Loopback };
+        using var again = new MemoryStream("the file"u8.ToArray());
+        Assert.Equal(new Uri(place, "/1"), await FileUpload.SendAsync(place, own, false, again, "a", "text/plain", stop));
+    }
+
+    [Fact]
     public async Task Does_not_wait_for_an_answer_without_end()
     {
         var stop = TestContext.Current.CancellationToken;

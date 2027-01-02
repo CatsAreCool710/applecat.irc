@@ -111,11 +111,36 @@ public sealed class DccTests
         Assert.Null(DccMessage.WhyNot(IPAddress.Parse("2001:db8::1"), 5000));
     }
 
+    /// <summary>Macs have only the first of the addresses that start with 127.</summary>
+    public static bool HasTwoAddresses => !OperatingSystem.IsMacOS();
+
+    [Fact(Skip = "This system has one address of its own", SkipUnless = nameof(HasTwoAddresses))]
+    public async Task Goes_out_from_the_chosen_address()
+    {
+        using var listener = DccListener.Open(0, 0);
+        var accepting = listener.AcceptAsync(Stop);
+        await using var b = await DccConnection.OpenAsync(IPAddress.Loopback, listener.Port, null, IPAddress.Parse("127.0.0.2"), Stop);
+        await using var a = await accepting;
+        Assert.Equal("127.0.0.2", ((IPEndPoint)a.Socket.RemoteEndPoint!).Address.MapToIPv4().ToString());
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", "::1", "is IPv6")]
+    [InlineData("::1", "127.0.0.1", "is IPv4")]
+    [InlineData("127.0.0.1", "192.0.2.77", "doesn't have the local address")]
+    public async Task Refuses_to_go_another_way_than_from_the_chosen_address(string to, string from, string why)
+    {
+        using var listener = DccListener.Open(0, 0);
+        var e = await Assert.ThrowsAsync<IOException>(() => DccConnection.OpenAsync(IPAddress.Parse(to), listener.Port, null, IPAddress.Parse(from), Stop));
+        Assert.Contains(why, e.Message, StringComparison.Ordinal);
+        Assert.Contains(from, e.Message, StringComparison.Ordinal);
+    }
+
     private static async Task<(NetworkStream A, NetworkStream B)> Connect()
     {
         using var listener = DccListener.Open(0, 0);
         var accepting = listener.AcceptAsync(Stop);
-        var b = await DccConnection.OpenAsync(IPAddress.Loopback, listener.Port, null, Stop);
+        var b = await DccConnection.OpenAsync(IPAddress.Loopback, listener.Port, null, null, Stop);
         return (await accepting, b);
     }
 
